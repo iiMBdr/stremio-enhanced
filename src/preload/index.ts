@@ -33,6 +33,7 @@ import { setupStatsOverlay } from "./ui/player/statsOverlay";
 import { setupThumbnailPreview, setThumbnailPreviewEnabledState } from "./ui/player/thumbnailPreview";
 import { setupSubtitleSizeControl, setSubtitleScaleState, setSubtitleSizeStepState } from "./ui/player/subtitleSizeControl";
 import { setupKeyboardNavigationFix } from "./ui/keyboardNavFix";
+import { setupCustomShortcuts } from "./ui/customShortcuts";
 import { setupControllerShim, setNativeGamepadSuppressed } from "./ui/controller/controllerShim";
 import { controllerEngine } from "./ui/controller/controllerEngine";
 import { setupControllerBadges } from "./ui/controller/controllerBadges";
@@ -73,6 +74,7 @@ webFrame.executeJavaScript(`
 `);
 
 setupKeyboardNavigationFix();
+setupCustomShortcuts();
 setupControllerShim();
 
 // For some reason with the new Stremio Web version they made it so window.core functions aren't available when the user watches a stream. This caches the functions permanently so we can still use them in our injected code.
