@@ -19,7 +19,8 @@ class Updater {
     ): Promise<void> {
         if (typeof document !== "undefined") {
             try {
-                Helpers.createToast("enhancedUpdateToast", title, message, type, 4500);
+                const toastType = type === "error" ? "fail" : "info";
+                Helpers.createToast("enhancedUpdateToast", title, message, toastType, 4500);
                 return;
             } catch {
                 // fallback below
