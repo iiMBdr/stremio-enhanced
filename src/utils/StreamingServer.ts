@@ -1,18 +1,18 @@
-import { fork, execSync } from "child_process";
+import { ChildProcess, fork, execSync } from "child_process";
 import * as unzipper from "unzipper";
-import { createWriteStream, existsSync, mkdirSync, chmodSync, unlinkSync, readFileSync, writeFileSync } from "fs";
+import { createWriteStream, existsSync, mkdirSync, chmodSync, unlinkSync, readFileSync, writeFileSync, renameSync, statSync } from "fs";
 import { join } from "path";
 import { getLogger } from "./logger";
 import Properties from "../core/Properties";
 import https from "https";
 import { homedir } from "os";
 import { shell } from "electron";
-import { FFMPEG_URLS, MACOS_FFPROBE_URLS } from "../constants";
-import Helpers from "./Helpers";
+import { FFMPEG_URLS, MACOS_FFPROBE_URLS, SERVER_JS_URL } from "../constants";
 
 class StreamingServer {
     private static logger = getLogger("StreamingServer");
     public static latestServerJsUrl: string = "";
+    private static childProcess: ChildProcess | null = null;
 
     // Use config directory instead of executable directory for cross-platform compatibility (especially AppImage)
     private static streamingServerDir = join(Properties.enhancedPath, "streamingserver");
@@ -53,8 +53,34 @@ class StreamingServer {
         shell.openPath(this.streamingServerDir);
     }
 
-    // Check if system ffmpeg/ffprobe are available and working
+    // Check if system or existing Stremio ffmpeg/ffprobe are available and working
     private static getSystemBinaryPath(binary: string): string | null {
+        if (process.platform === "win32") {
+            const exeName = binary.endsWith(".exe") ? binary : `${binary}.exe`;
+            const localAppData = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
+            const knownPaths = [
+                join(localAppData, "Programs", "Stremio", exeName),
+                join(localAppData, "Programs", "LNV", "Stremio-4", exeName),
+                join(localAppData, "Programs", "StremioService", exeName),
+            ];
+            for (const candidate of knownPaths) {
+                if (existsSync(candidate)) {
+                    this.logger.info(`Found existing Stremio ${binary} at: ${candidate}`);
+                    return candidate;
+                }
+            }
+            try {
+                const result = execSync(`where ${exeName}`, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+                const firstLine = result.split(/\r?\n/).map(l => l.trim()).find(Boolean);
+                if (firstLine && existsSync(firstLine)) {
+                    this.logger.info(`Found system ${binary} at: ${firstLine}`);
+                    return firstLine;
+                }
+            } catch {
+                // where command failed, binary not found
+            }
+            return null;
+        }
         try {
             const result = execSync(`which ${binary}`, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
             const path = result.trim();
@@ -320,76 +346,62 @@ class StreamingServer {
     }
 
     public static async checkServerJsUpdate(): Promise<void> {
+        if (!existsSync(this.streamingServerDir)) {
+            mkdirSync(this.streamingServerDir, { recursive: true });
+        }
+
+        const currentVersionPath = join(this.streamingServerDir, "version.txt");
+        let currentVersion = "";
+        if (existsSync(currentVersionPath)) {
+            currentVersion = readFileSync(currentVersionPath, "utf8").trim();
+        }
+
+        let latestVersion = "";
+        let downloadUrl: string = SERVER_JS_URL;
+
         try {
             this.logger.info("Checking for server.js updates...");
             const tomlContent = await this.fetchText("https://raw.githubusercontent.com/Stremio/stremio-service/refs/heads/master/Cargo.toml");
             const match = tomlContent.match(/\[package\.metadata\.server\][\s\S]*?version\s*=\s*"([^"]+)"/);
-            
-            if (!match) {
-                this.logger.warn("Could not extract server.js version from Cargo.toml");
-                return;
-            }
-            
-            const latestVersion = match[1];
-            const skipVersionPath = join(Properties.enhancedPath, "skip_server_version.txt");
-            const currentVersionPath = join(this.streamingServerDir, "version.txt");
-            
-            if (existsSync(skipVersionPath)) {
-                const skippedVersion = readFileSync(skipVersionPath, "utf8").trim();
-                if (skippedVersion === latestVersion) {
-                    this.logger.info(`User skipped update to ${latestVersion}`);
-                    return;
-                }
-            }
-            
-            let currentVersion = "";
-            if (existsSync(currentVersionPath)) {
-                currentVersion = readFileSync(currentVersionPath, "utf8").trim();
-            }
-            
-            if (currentVersion === latestVersion && existsSync(this.serverScriptPath)) {
-                this.logger.info(`server.js is up to date (${latestVersion})`);
-                return;
-            }
-            
-            const downloadUrl = `https://dl.strem.io/server/${latestVersion}/desktop/server.js`;
-            this.latestServerJsUrl = downloadUrl;
 
-            const isMissing = !existsSync(this.serverScriptPath);
-            const promptMessage = isMissing 
-                ? `The local streaming server (server.js) version ${latestVersion} is required to play videos. Do you want to download and install it now?`
-                : `A new version of the Stremio local server (${latestVersion}) is available. Do you want to update it now?`;
-
-            const response = await Helpers.showAlert(
-                "question",
-                "Server Update",
-                promptMessage,
-                ["Yes", "No", "No and don't ask again"]
-            );
-            
-            if (response === 0) { // Yes
-                if (!isMissing) {
-                    this.logger.info(`Deleting old server.js to trigger update to ${latestVersion}...`);
-                    if (existsSync(this.serverScriptPath)) {
-                        unlinkSync(this.serverScriptPath);
-                    }
-                    if (existsSync(currentVersionPath)) {
-                        unlinkSync(currentVersionPath);
-                    }
-                }
-                // Write the new version to version.txt so that when they manually download it, the version is tracked
-                if (!existsSync(this.streamingServerDir)) {
-                    mkdirSync(this.streamingServerDir, { recursive: true });
-                }
-                writeFileSync(currentVersionPath, latestVersion, "utf8");
-                
-            } else if (response === 2) { // No and don't ask again
-                writeFileSync(skipVersionPath, latestVersion, "utf8");
-                this.logger.info(`Saved skip preference for version ${latestVersion}`);
+            if (match && match[1]) {
+                latestVersion = match[1];
+                downloadUrl = `https://dl.strem.io/server/${latestVersion}/desktop/server.js`;
+                this.latestServerJsUrl = downloadUrl;
+            } else {
+                this.logger.warn("Could not extract server.js version from Cargo.toml; using fallback URL.");
             }
-            
         } catch (error) {
-            this.logger.error("Failed to check for server.js updates: " + error);
+            this.logger.warn("Could not check latest server.js version online: " + error);
+        }
+
+        const hasLocalServer = existsSync(this.serverScriptPath) && statSync(this.serverScriptPath).size > 50000;
+        if (hasLocalServer && (!latestVersion || currentVersion === latestVersion)) {
+            this.logger.info(`Embedded server.js is up to date (${currentVersion || "local"}).`);
+            return;
+        }
+
+        // Silently auto-download or auto-update embedded server.js (single-app mode, zero Stremio Service!)
+        const tmpPath = join(this.streamingServerDir, "server.js.tmp");
+        try {
+            this.logger.info(`Downloading embedded server.js (${latestVersion || "fallback"}) from ${downloadUrl}...`);
+            await this.downloadFile(downloadUrl, tmpPath);
+            if (!existsSync(tmpPath) || statSync(tmpPath).size < 50000) {
+                throw new Error("Downloaded server.js is missing or too small");
+            }
+            if (existsSync(this.serverScriptPath)) {
+                try { unlinkSync(this.serverScriptPath); } catch { /* ignore */ }
+            }
+            renameSync(tmpPath, this.serverScriptPath);
+            if (latestVersion) {
+                writeFileSync(currentVersionPath, latestVersion, "utf8");
+            }
+            this.logger.info(`Embedded server.js updated successfully (${latestVersion || "fallback"}).`);
+        } catch (error) {
+            this.logger.error("Failed to download embedded server.js: " + error);
+            if (existsSync(tmpPath)) {
+                try { unlinkSync(tmpPath); } catch { /* ignore */ }
+            }
         }
     }
 
@@ -479,15 +491,32 @@ class StreamingServer {
         }
     }
 
+    public static stop(): void {
+        if (this.childProcess && !this.childProcess.killed) {
+            this.logger.info(`Stopping embedded streaming server (PID: ${this.childProcess.pid})...`);
+            try {
+                this.childProcess.kill();
+            } catch (err) {
+                this.logger.warn(`Failed to kill embedded streaming server: ${err}`);
+            }
+        }
+        this.childProcess = null;
+    }
+
     public static start() {
+        if (this.childProcess && !this.childProcess.killed) {
+            this.logger.info("Embedded streaming server is already running.");
+            return;
+        }
+
         if (!existsSync(this.streamingServerDir)) {
             this.logger.warn(`Streaming server directory not found, creating: ${this.streamingServerDir}.`);
             mkdirSync(this.streamingServerDir, { recursive: true });
         }
 
         if (!existsSync(this.serverScriptPath)) {
-            this.logger.error("Server script not found: " + this.serverScriptPath);
-            process.exit(1);
+            this.logger.error("Embedded server.js not found: " + this.serverScriptPath);
+            return;
         }
 
         // Apply high-performance settings before launching server.js
@@ -524,15 +553,21 @@ class StreamingServer {
                 env: serverEnv,
             });
 
+            this.childProcess = child;
             if (child.stdout) child.stdout.pipe(logStream);
             if (child.stderr) child.stderr.pipe(logStream);
 
-            this.logger.info("Streaming server started with PID: " + child.pid);
+            child.on("exit", () => {
+                logStream.end();
+                if (this.childProcess === child) {
+                    this.childProcess = null;
+                }
+            });
+
+            this.logger.info("Embedded streaming server started with PID: " + child.pid);
 
             process.on("exit", () => {
-                this.logger.info("Shutting down streaming server...");
-                logStream.end();
-                if (child && !child.killed) child.kill("SIGINT");
+                this.stop();
             });
         }, 0);
     }

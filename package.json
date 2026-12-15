@@ -21,7 +21,7 @@
 		"lint:flatpak": "bash ./scripts/lint-flatpak.sh",
 		"flathub:prepare": "node ./scripts/prepare-flathub-pr.js"
 	},
-	"repository": "https://github.com/REVENGE977/stremio-enhanced.git",
+	"repository": "https://github.com/iiMBdr/stremio-enhanced.git",
 	"publish": {
 		"provider": "github",
 		"releaseType": "release"
@@ -69,7 +69,7 @@
 		},
 		"publish": {
 			"provider": "github",
-			"owner": "REVENGE977",
+			"owner": "iiMBdr",
 			"repo": "stremio-enhanced"
 		},
 		"asarUnpack": [

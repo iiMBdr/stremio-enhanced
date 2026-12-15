@@ -1,17 +1,16 @@
 import { join } from "path";
-import { mkdirSync, existsSync, writeFileSync } from "fs";
+import { mkdirSync, existsSync } from "fs";
 import Updater from "./core/Updater";
 import Properties from "./core/Properties";
 import logger from "./utils/logger";
-import { IPC_CHANNELS, URLS, SERVER_JS_URL } from "./constants";
+import { IPC_CHANNELS, URLS } from "./constants";
 
 // Fix GTK 2/3 and GTK 4 conflict on Linux
 import { app } from 'electron';
 if (process.platform === 'linux') app.commandLine.appendSwitch('gtk-version', '3');
 
-import { BrowserWindow, ipcMain, Menu, MenuItemConstructorOptions, shell } from "electron";
+import { BrowserWindow, ipcMain, Menu, MenuItemConstructorOptions } from "electron";
 import StreamingServer from "./utils/StreamingServer";
-import Helpers from "./utils/Helpers";
 import StremioService from "./utils/StremioService";
 import { WindowStateManager } from "./utils/WindowState";
 import { isWindowFullscreen, onWindowFullscreenChange, setWindowFullscreen } from "./utils/WindowFullscreen";
@@ -43,8 +42,6 @@ const userDataPath = app.getPath('userData');
 export let mainWindow: BrowserWindow | null;
 const gotLock = app.requestSingleInstanceLock();
 const transparencyFlagPath = join(app.getPath("userData"), "transparency");
-const useStremioServiceFlagPath = join(app.getPath("userData"), "use_stremio_service_for_streaming");
-const useServerJSFlagPath = join(app.getPath("userData"), "use_server_js_for_streaming");
 const transparencyEnabled = existsSync(transparencyFlagPath);
 let escExitFullscreenEnabled = true;
 
@@ -231,29 +228,9 @@ async function createWindow() {
 
     mainWindow.on('closed', () => {
         mainWindow = null;
+        StreamingServer.stop();
         terminateStremioServiceIfEnabled();
     });
-}
-
-// Use Stremio Service for streaming
-async function useStremioService() {
-    StreamingServer.optimizeServerSettings();
-    if (await StremioService.isServiceInstalled()) {
-        logger.info("Found installation of Stremio Service.");
-        await StremioService.start();
-    } else {
-        const result = await Helpers.showAlert(
-            "warning",
-            "Stremio Service not found",
-            `Stremio Service is required for streaming features. Do you want to download it now? ${process.platform == "linux" ? "This will install the service via Flatpak (if available)." : ""}`,
-            ["YES", "NO"]
-        );
-        if (result === 0) {
-            await StremioService.downloadAndInstallService();
-        } else {
-            logger.info("User declined to download Stremio Service.");
-        }
-    }
 }
 
 app.on("ready", async () => {
@@ -284,21 +261,9 @@ app.on("ready", async () => {
 
     if (!process.argv.includes("--no-stremio-server")) {
         if (!await StremioService.isProcessRunning()) {
-            const platform = process.platform;
-
-            // If the user is on Windows, give the option to either use Stremio Service or server.js
-            if (platform === "win32") {
-                if (existsSync(useStremioServiceFlagPath)) {
-                    await useStremioService();
-                } else if (existsSync(useServerJSFlagPath)) {
-                    await useServerJS();
-                } else {
-                    await chooseStreamingServer();
-                }
-                // For macOS and Linux, just give the instruction to use server.js
-            } else if (platform === "darwin" || platform === "linux") {
-                useServerJS();
-            }
+            // Single-app embedded mode: always run server.js directly inside Stremio Enhanced
+            // (never launches a separate StremioService app or second tray icon!)
+            await useServerJS();
         } else {
             logger.info("Stremio Service is already running.");
         }
@@ -352,98 +317,18 @@ app.on("ready", async () => {
     });
 });
 
-// Handle the choice of streaming server on Windows. This is only used for Windows. macOS and Linux will always use server.js to avoid problems.
-async function chooseStreamingServer() {
-    const result = await Helpers.showAlert(
-        "info",
-        "Stremio Streaming Server",
-        "Stremio Enhanced requires a Stremio Streaming Server for playback to function properly. You can either use the Stremio Service or set up a local streaming server manually.\nThis is a one-time setup. The option you choose will be saved for future app launches.\n\n" +
-        "Would you like to use the Stremio Service for streaming?\n\n" +
-        "Click 'No' to attempt using server.js directly",
-        ["Yes, use Stremio Service (recommended on Windows)", "No, use server.js directly (manual setup required)"]
-    );
-
-    if (result === 0) {
-        logger.info("User chose to use Stremio Service for streaming. User's choice will be saved for future launches.");
-        await useStremioService();
-        writeFileSync(useStremioServiceFlagPath, "1");
-    } else if (result === 1) {
-        logger.info("User chose to use server.js for streaming. User's choice will be saved for future launches.");
-        useServerJS();
-        writeFileSync(useServerJSFlagPath, "1");
-    } else {
-        logger.info("User closed the streaming server choice dialog. Closing app...");
-        app.quit();
-    }
-}
-
+// Single-app embedded streaming server: auto-downloads/updates server.js & ffmpeg silently
 async function useServerJS() {
-    // Check for server.js updates from Cargo.toml first
     await StreamingServer.checkServerJsUpdate();
 
-    // First, try to ensure streaming server files are available
-    logger.info("Checking for streaming server files...");
+    logger.info("Checking for embedded streaming server files...");
     const filesStatus = await StreamingServer.ensureStreamingServerFiles();
 
     if (filesStatus === "ready") {
-        logger.info("Running server.js directly...");
+        logger.info("Running embedded server.js directly (single-app mode)...");
         StreamingServer.start();
-    } else if (filesStatus === "missing_server_js") {
-        // server.js is missing - show instructions to the user in a loop
-        logger.info("server.js not found. Showing download instructions to user...");
-        const serverDir = StreamingServer.getStreamingServerDir();
-        const downloadUrl = StreamingServer.latestServerJsUrl || SERVER_JS_URL;
-
-        let serverJsFound = false;
-        while (!serverJsFound) {
-            const result = await Helpers.showAlert(
-                "info",
-                "Streaming Server Setup Required",
-                `To enable video playback, you need to download the Stremio streaming server file (server.js).\n\n` +
-                `1. Download server.js from:\n${downloadUrl}\n\n` +
-                `2. Right click the page and select "Save As" and save it as "server.js".\n\n` +
-                `3. Place it in:\n${serverDir}\n\n` +
-                `Click "Open Folder" to open the destination folder, or "Download" to open the download link in your browser. Click "Close" when you have placed the file in the correct location and FFmpeg will be downloaded automatically if needed.`,
-                ["Open Folder", "Download", "Close"]
-            );
-
-            if (result === 0) {
-                StreamingServer.openStreamingServerDir();
-            } else if (result === 1) {
-                shell.openExternal(downloadUrl);
-            } else {
-                if (StreamingServer.serverJsExists()) {
-                    serverJsFound = true;
-                    logger.info("server.js found after user action. Proceeding with streaming server setup...");
-                    const retryStatus = await StreamingServer.ensureStreamingServerFiles();
-                    if (retryStatus === "ready") {
-                        logger.info("Launching local streaming server.");
-                        await Helpers.showAlert("info", "Streaming Server Setup Complete", "The streaming server has been set up successfully and will now start. You may need to reload the streaming server from the settings.", ["OK"]);
-                        StreamingServer.start();
-                    } else {
-                        logger.info("FFmpeg not available after server.js setup. Falling back to Stremio Service...");
-                        await Helpers.showAlert("error", "Failed to download FFmpeg", "Failed to automatically download FFmpeg. FFmpeg is required for the streaming server to function properly. The app will now use Stremio Service for streaming instead for this instance.", ["OK"]);
-                        await useStremioService();
-                    }
-                } else {
-                    const warnResult = await Helpers.showAlert(
-                        "warning",
-                        "File Not Found",
-                        `server.js was not found in:\n${serverDir}\n\nPlease download the file and place it in the correct location. Do you want to try again or fallback to Stremio Service?`,
-                        ["Try Again", "Use Stremio Service"]
-                    );
-
-                    if (warnResult === 1) {
-                        serverJsFound = true;
-                        logger.info("User abandoned server.js setup. Falling back to Stremio Service...");
-                        await useStremioService();
-                    }
-                }
-            }
-        }
     } else {
-        logger.info("FFmpeg not available. Falling back to Stremio Service...");
-        await useStremioService();
+        logger.error(`Embedded streaming server could not start (status: ${filesStatus}). Continuing without local server.`);
     }
 }
 
@@ -458,6 +343,7 @@ app.on("before-quit", (event) => {
     mpvPlayerController.destroy();
     gamepadController.destroy();
     subtitleProxyController.stop();
+    StreamingServer.stop();
     terminateStremioServiceIfEnabled();
 });
 
