@@ -59,9 +59,9 @@ jobs:
         run: npm run dist
 
       - name: Build Windows installer with electron-builder
-        run: npm run build:win:x64 -- --publish never
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node ./scripts/bundle-libmpv.js --platform win --arch x64
+          npx electron-builder --win --x64 --publish never
 
       - name: Prepare Windows artifacts
         shell: pwsh
