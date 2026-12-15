@@ -1,6 +1,7 @@
-import { homedir } from "os";
-import { shell } from "electron"
-import { readFileSync, writeFileSync } from "fs";
+import { homedir, tmpdir } from "os";
+import https from "https";
+import { shell } from "electron";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "fs";
 import { getLogger } from "../utils/logger";
 import { join } from "path";
 import { getUpdateModalTemplate } from "../components/update-modal/updateModal";
@@ -11,6 +12,139 @@ class Updater {
     private static logger = getLogger("Updater");
     private static versionCache: string | null = null;
 
+    private static async notify(
+        type: "info" | "error",
+        title: string,
+        message: string
+    ): Promise<void> {
+        if (typeof document !== "undefined") {
+            try {
+                Helpers.createToast("enhancedUpdateToast", title, message, type, 4500);
+                return;
+            } catch {
+                // fallback below
+            }
+        }
+        await Helpers.showAlert(type, title, message, ["OK"]);
+    }
+
+    private static async httpsGetText(url: string, maxRedirects = 8): Promise<string> {
+        return new Promise((resolve, reject) => {
+            const doReq = (targetUrl: string, redirectsLeft: number) => {
+                https
+                    .get(
+                        targetUrl,
+                        {
+                            headers: {
+                                "User-Agent": "Stremio-Enhanced",
+                                Accept: "application/vnd.github+json, text/plain, */*",
+                            },
+                        },
+                        (res) => {
+                            const status = res.statusCode || 0;
+                            if (status >= 300 && status < 400 && res.headers.location) {
+                                res.resume();
+                                if (redirectsLeft <= 0) {
+                                    reject(new Error("Too many redirects"));
+                                    return;
+                                }
+                                const nextUrl = new URL(res.headers.location, targetUrl).toString();
+                                doReq(nextUrl, redirectsLeft - 1);
+                                return;
+                            }
+                            if (status !== 200) {
+                                res.resume();
+                                reject(new Error(`HTTP ${status}: ${res.statusMessage || ""}`));
+                                return;
+                            }
+                            let body = "";
+                            res.setEncoding("utf8");
+                            res.on("data", (chunk) => (body += chunk));
+                            res.on("end", () => resolve(body));
+                            res.on("error", reject);
+                        }
+                    )
+                    .on("error", reject);
+            };
+            doReq(url, maxRedirects);
+        });
+    }
+
+    private static async streamDownloadToFile(
+        url: string,
+        destPath: string,
+        onProgress?: (percent: number) => void,
+        maxRedirects = 10
+    ): Promise<void> {
+        return new Promise((resolve, reject) => {
+            const doReq = (targetUrl: string, redirectsLeft: number) => {
+                https
+                    .get(
+                        targetUrl,
+                        {
+                            headers: {
+                                "User-Agent": "Stremio-Enhanced",
+                                Accept: "application/octet-stream, */*",
+                            },
+                        },
+                        (res) => {
+                            const status = res.statusCode || 0;
+                            if (status >= 300 && status < 400 && res.headers.location) {
+                                res.resume();
+                                if (redirectsLeft <= 0) {
+                                    reject(new Error("Too many redirects while downloading update"));
+                                    return;
+                                }
+                                const nextUrl = new URL(res.headers.location, targetUrl).toString();
+                                doReq(nextUrl, redirectsLeft - 1);
+                                return;
+                            }
+                            if (status !== 200) {
+                                res.resume();
+                                reject(new Error(`Download HTTP ${status}: ${res.statusMessage || ""}`));
+                                return;
+                            }
+
+                            const totalBytes = parseInt(res.headers["content-length"] || "0", 10) || 0;
+                            let receivedBytes = 0;
+                            let lastPct = -1;
+
+                            const fileStream = createWriteStream(destPath);
+                            res.on("data", (chunk: Buffer) => {
+                                receivedBytes += chunk.length;
+                                if (totalBytes > 0 && onProgress) {
+                                    const pct = Math.min(100, Math.floor((receivedBytes / totalBytes) * 100));
+                                    if (pct !== lastPct) {
+                                        lastPct = pct;
+                                        onProgress(pct);
+                                    }
+                                }
+                            });
+
+                            res.pipe(fileStream);
+
+                            fileStream.on("finish", () => {
+                                fileStream.close((err) => {
+                                    if (err) reject(err);
+                                    else resolve();
+                                });
+                            });
+                            fileStream.on("error", (err) => {
+                                fileStream.close();
+                                reject(err);
+                            });
+                            res.on("error", (err) => {
+                                fileStream.close();
+                                reject(err);
+                            });
+                        }
+                    )
+                    .on("error", reject);
+            };
+            doReq(url, maxRedirects);
+        });
+    }
+
     /**
      * Check for updates and show update modal if available
      * @param showNoUpdatePrompt - Whether to show a message if no update is available
@@ -19,11 +153,10 @@ class Updater {
         if (process.env.FLATPAK_ID) {
             if (showNoUpdatePrompt) {
                 const currentVersion = this.getCurrentVersion();
-                await Helpers.showAlert(
+                await this.notify(
                     "info",
                     "Managed by Flatpak",
-                    `You're running Stremio Enhanced v${currentVersion} as a Flatpak.\n\nUpdates are delivered through Flathub / your software center (or via: flatpak update io.github.revenge977.stremio-enhanced).`,
-                    ["OK"]
+                    `You're running Stremio Enhanced v${currentVersion} as a Flatpak.`
                 );
             }
             return false;
@@ -31,23 +164,25 @@ class Updater {
         try {
             const latestVersion = await this.getLatestVersion();
             const currentVersion = this.getCurrentVersion();
-            
+
             if (Helpers.isNewerVersion(latestVersion, currentVersion)) {
                 this.logger.info(`Update available: v${latestVersion} (current: v${currentVersion})`);
 
-                if (typeof document !== "undefined") {
-                    const modalsContainer =
-                        document.getElementsByClassName("modals-container")[0] || document.body;
-                    if (modalsContainer) {
-                        const modalHtml = await getUpdateModalTemplate(currentVersion, latestVersion);
-                        if (modalsContainer === document.body) {
-                            const wrap = document.createElement("div");
-                            wrap.className = "modals-container";
-                            wrap.innerHTML = modalHtml;
-                            document.body.appendChild(wrap);
-                        } else {
-                            modalsContainer.innerHTML = modalHtml;
-                        }
+                if (typeof document !== "undefined" && document.body) {
+                    document.getElementById("updateModalContainer")?.remove();
+                    const modalHtml = await getUpdateModalTemplate(currentVersion, latestVersion);
+                    const host = document.createElement("div");
+                    host.innerHTML = modalHtml.trim();
+                    const modalEl = host.firstElementChild as HTMLElement | null;
+                    if (modalEl) {
+                        modalEl.style.position = "fixed";
+                        modalEl.style.inset = "0";
+                        modalEl.style.zIndex = "999999";
+                        modalEl.style.display = "flex";
+                        modalEl.style.alignItems = "center";
+                        modalEl.style.justifyContent = "center";
+                        modalEl.style.background = "rgba(0, 0, 0, 0.65)";
+                        document.body.appendChild(modalEl);
 
                         const downloadBtn = document.getElementById("download-update");
                         downloadBtn?.addEventListener("click", () => {
@@ -69,22 +204,20 @@ class Updater {
                 }
                 return true;
             } else if (showNoUpdatePrompt) {
-                await Helpers.showAlert(
-                    "info", 
-                    "No update available!", 
-                    `You're running the latest version (v${currentVersion}).`, 
-                    ["OK"]
+                await this.notify(
+                    "info",
+                    "No Update Available",
+                    `You're running the latest version (v${currentVersion}).`
                 );
             }
             return false;
         } catch (error) {
             this.logger.error(`Failed to check for updates: ${(error as Error).message}`);
             if (showNoUpdatePrompt) {
-                await Helpers.showAlert(
+                await this.notify(
                     "error",
-                    "Update check failed",
-                    "Could not check for updates. Please check your internet connection.",
-                    ["OK"]
+                    "Update Check Failed",
+                    `Could not check for updates: ${(error as Error).message}`
                 );
             }
             return false;
@@ -95,13 +228,8 @@ class Updater {
      * Fetch the latest version from GitHub
      */
     public static async getLatestVersion(): Promise<string> {
-        const response = await fetch(`${URLS.VERSION_CHECK}?_t=${Date.now()}`, { cache: "no-store" });
-        
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-        
-        const version = (await response.text()).trim();
+        const text = await this.httpsGetText(`${URLS.VERSION_CHECK}?_t=${Date.now()}`);
+        const version = text.trim();
         this.logger.info(`Latest version available: v${version}`);
         return version;
     }
@@ -113,10 +241,10 @@ class Updater {
         if (this.versionCache) {
             return this.versionCache;
         }
-        
+
         try {
             this.versionCache = readFileSync(
-                join(__dirname, "../", "../", "version"), 
+                join(__dirname, "../", "../", "version"),
                 "utf-8"
             ).trim();
             return this.versionCache;
@@ -131,13 +259,8 @@ class Updater {
      */
     public static async getReleaseNotes(): Promise<string> {
         try {
-            const response = await fetch(URLS.RELEASES_API);
-            
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-            }
-            
-            const data = await response.json();
+            const raw = await this.httpsGetText(`${URLS.RELEASES_API}?_t=${Date.now()}`);
+            const data = JSON.parse(raw);
             return data.body || "No release notes available.";
         } catch (error) {
             this.logger.error(`Failed to fetch release notes: ${(error as Error).message}`);
@@ -145,77 +268,101 @@ class Updater {
         }
     }
 
+    private static setBtnLabel(btnElement: HTMLElement | undefined, text: string): void {
+        if (!btnElement) return;
+        const label = btnElement.querySelector<HTMLElement>(".label-wbfsE") || btnElement;
+        label.innerText = text;
+    }
+
     public static async downloadAndExecuteUpdate(btnElement?: HTMLElement): Promise<void> {
+        let filePath = "";
         try {
-            if (btnElement) {
-                btnElement.innerText = "Finding Download...";
-                btnElement.style.pointerEvents = "none";
-            }
+            this.setBtnLabel(btnElement, "Finding Download...");
+            if (btnElement) btnElement.style.pointerEvents = "none";
 
             const asset = await this.getDownloadUrl();
             if (!asset) {
                 throw new Error("Could not find a valid download for your Operating System.");
             }
 
-            this.logger.info(`Downloading update: ${asset.name}...`);
-            if (btnElement) btnElement.innerText = "Downloading...";
-            
-            const downloadsPath = join(homedir(), 'Downloads');
-            const filePath = join(downloadsPath, asset.name);
+            this.logger.info(`Downloading update: ${asset.name} from ${asset.url}`);
+            this.setBtnLabel(btnElement, "Downloading 0%...");
 
-            const response = await fetch(asset.url);
-            if (!response.ok) throw new Error(`Download failed: ${response.statusText}`);
-            
-            const buffer = Buffer.from(await response.arrayBuffer());
-            writeFileSync(filePath, buffer);
+            let targetDir = join(homedir(), "Downloads");
+            try {
+                if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true });
+            } catch {
+                targetDir = tmpdir();
+            }
+            filePath = join(targetDir, asset.name);
+            if (existsSync(filePath)) {
+                try {
+                    unlinkSync(filePath);
+                } catch {
+                    // Use unique filename if old installer is locked
+                    filePath = join(targetDir, `${Date.now()}-${asset.name}`);
+                }
+            }
+
+            await this.streamDownloadToFile(asset.url, filePath, (pct) => {
+                this.setBtnLabel(btnElement, `Downloading ${pct}%...`);
+            });
+
+            if (!existsSync(filePath) || statSync(filePath).size < 100_000) {
+                throw new Error("Downloaded installer file is incomplete.");
+            }
 
             this.logger.info(`Download complete: ${filePath}`);
-            if (btnElement) btnElement.innerText = "Downloaded!";
+            this.setBtnLabel(btnElement, "Launching Installer...");
 
             const isSetupOrMac = asset.name.includes("Setup") || asset.name.endsWith(".dmg");
-
             if (isSetupOrMac) {
-                this.logger.info("Installer or DMG detected. Executing/Mounting...");
-                shell.openPath(filePath); 
+                const openErr = await shell.openPath(filePath);
+                if (openErr) {
+                    this.logger.warn(`shell.openPath returned error: ${openErr}; revealing in folder.`);
+                    shell.showItemInFolder(filePath);
+                }
+                this.setBtnLabel(btnElement, "Installer Opened!");
             } else {
-                this.logger.info("Non-setup file detected. Highlighting in file explorer...");
-                shell.showItemInFolder(filePath); 
+                shell.showItemInFolder(filePath);
+                this.setBtnLabel(btnElement, "Downloaded!");
             }
-
+            if (btnElement) btnElement.style.pointerEvents = "auto";
         } catch (error) {
-            this.logger.error(`Update failed: ${(error as Error).message}`);
-            if (btnElement) {
-                btnElement.innerText = "Download Failed";
-                btnElement.style.pointerEvents = "auto";
+            const msg = (error as Error).message || String(error);
+            this.logger.error(`Update download failed: ${msg}`);
+            if (filePath && existsSync(filePath)) {
+                try { unlinkSync(filePath); } catch { /* ignore */ }
             }
+            this.setBtnLabel(btnElement, "Download Failed (Retry)");
+            if (btnElement) btnElement.style.pointerEvents = "auto";
+            await this.notify("error", "Update Download Failed", msg);
         }
     }
 
-    private static async getDownloadUrl(): Promise<{ url: string, name: string } | null> {
+    private static async getDownloadUrl(): Promise<{ url: string; name: string } | null> {
         try {
-            const response = await fetch(URLS.RELEASES_API);
-            if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-            
-            const data = await response.json();
+            const raw = await this.httpsGetText(`${URLS.RELEASES_API}?_t=${Date.now()}`);
+            const data = JSON.parse(raw);
             const assets = data.assets;
-            
+            if (!Array.isArray(assets)) return null;
+
             const currentPlatform = process.platform;
             const currentArch = process.arch;
-            
+
             let targetAsset;
 
             if (currentPlatform === "win32") {
-                targetAsset = assets.find((a: any) => a.name.includes("Setup") && a.name.endsWith(".exe")) 
-                           || assets.find((a: any) => a.name.endsWith(".exe"));
-            } 
-            else if (currentPlatform === "darwin") {
+                targetAsset =
+                    assets.find((a: any) => a.name.includes("Setup") && a.name.endsWith(".exe")) ||
+                    assets.find((a: any) => a.name.endsWith(".exe"));
+            } else if (currentPlatform === "darwin") {
                 if (currentArch === "arm64") {
                     targetAsset = assets.find((a: any) => a.name.includes("arm64") && a.name.endsWith(".dmg"));
                 } else {
                     targetAsset = assets.find((a: any) => !a.name.includes("arm64") && a.name.endsWith(".dmg"));
                 }
-            } 
-            else if (currentPlatform === "linux") {
+            } else if (currentPlatform === "linux") {
                 if (currentArch === "arm64") {
                     targetAsset = assets.find((a: any) => a.name.includes("arm64") && a.name.endsWith(".AppImage"));
                 } else {
@@ -227,7 +374,6 @@ class Updater {
                 return { url: targetAsset.browser_download_url, name: targetAsset.name };
             }
             return null;
-
         } catch (error) {
             this.logger.error(`Failed to fetch release assets: ${(error as Error).message}`);
             return null;

@@ -9,18 +9,30 @@ import { gpuRendererAPI } from "../../api/gpuRenderer";
 import { externalPlayerAPI } from "../../api/externalPlayer";
 import { alertAPI } from "../../api/alert";
 
+let checkUpdatesDelegated = false;
+
 export function setupCheckUpdatesButton(): void {
-    Helpers.waitForElm('#checkforupdatesBtn').then(() => {
-        const btn = document.getElementById("checkforupdatesBtn");
-        btn?.addEventListener("click", async () => {
-            if (btn) btn.style.pointerEvents = "none";
-            try {
-                await Updater.checkForUpdates(true);
-            } finally {
-                if (btn) btn.style.pointerEvents = "all";
-            }
-        });
-    }).catch(() => {});
+    if (checkUpdatesDelegated) return;
+    checkUpdatesDelegated = true;
+
+    document.addEventListener("click", async (ev) => {
+        const target = ev.target as HTMLElement | null;
+        const btn = target?.closest?.("#checkforupdatesBtn") as HTMLElement | null;
+        if (!btn) return;
+        if (btn.getAttribute("data-checking") === "1") return;
+
+        btn.setAttribute("data-checking", "1");
+        btn.style.pointerEvents = "none";
+        const origText = btn.textContent || "Check For Updates";
+        btn.textContent = "Checking...";
+        try {
+            await Updater.checkForUpdates(true);
+        } finally {
+            btn.textContent = origText;
+            btn.style.pointerEvents = "all";
+            btn.removeAttribute("data-checking");
+        }
+    });
 }
 
 export function setupCheckUpdatesOnStartupToggle(): void {
