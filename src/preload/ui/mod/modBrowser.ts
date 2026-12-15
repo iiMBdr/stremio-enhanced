@@ -4,7 +4,7 @@ import Helpers from "../../../utils/Helpers";
 import ExtractMetaData from "../../../utils/ExtractMetaData";
 import { getModsTabTemplate } from "../../../components/marketplace-tab/marketplaceTab";
 import { createMarketplaceCard, type ModMetaData } from "../../../components/marketplace-item/marketplaceItem";
-import { CLASSES, ENHANCED_ROUTE } from "../../../constants";
+import { CLASSES, ENHANCED_ROUTE, STORAGE_KEYS } from "../../../constants";
 import { modController } from "./modController";
 import { settingsBuilder } from "../settings/settingsBuilder";
 import { getLogger } from "../../../utils/logger";
@@ -28,22 +28,76 @@ async function fetchRegistry(): Promise<MarketplaceRegistry> {
     return cachedRegistry;
 }
 
-function setupSearchBar(): void {
+let activeFilter: string = "all";
+
+function applyMarketplaceFilters(): void {
     const searchInput = document.getElementById("marketplace-search-input") as HTMLInputElement | null;
     const modsList = document.getElementById("mods-list");
-    if (!searchInput || !modsList) return;
+    if (!modsList) return;
 
-    searchInput.addEventListener("input", () => {
-        const query = searchInput.value.trim().toLowerCase();
-        const items = modsList.querySelectorAll<HTMLElement>(".marketplace-item-card, [class*='addon-container-']");
+    const query = (searchInput?.value || "").trim().toLowerCase();
+    const items = modsList.querySelectorAll<HTMLElement>(".marketplace-item-card, [class*='addon-container-']");
 
-        items.forEach((item) => {
-            const name = item.querySelector(".marketplace-title")?.textContent?.toLowerCase() || "";
-            const desc = item.textContent?.toLowerCase() || "";
-            const matches = !query || name.includes(query) || desc.includes(query);
-            item.style.display = matches ? "" : "none";
-        });
+    items.forEach((item) => {
+        const name = item.querySelector(".marketplace-title")?.textContent?.toLowerCase() || "";
+        const desc = item.textContent?.toLowerCase() || "";
+        const matchesSearch = !query || name.includes(query) || desc.includes(query);
+        const isHub = item.getAttribute("data-hub") === "true";
+        const kind = item.getAttribute("data-kind") || "";
+        const matchesFilter =
+            activeFilter === "all" ||
+            (activeFilter === "hub" && isHub) ||
+            activeFilter === kind;
+        item.style.display = matchesSearch && matchesFilter ? "" : "none";
     });
+}
+
+function setupSearchBar(): void {
+    const searchInput = document.getElementById("marketplace-search-input") as HTMLInputElement | null;
+    if (searchInput) {
+        searchInput.addEventListener("input", () => applyMarketplaceFilters());
+    }
+
+    const filterBar = document.getElementById("marketplace-filter-bar");
+    if (filterBar) {
+        const buttons = filterBar.querySelectorAll<HTMLButtonElement>(".mp-filter-btn");
+        buttons.forEach((btn) => {
+            btn.addEventListener("click", () => {
+                activeFilter = btn.getAttribute("data-filter") || "all";
+                buttons.forEach((b) => {
+                    const isActive = b === btn;
+                    b.classList.toggle("active", isActive);
+                    b.style.background = isActive ? "rgba(115,91,242,0.3)" : "rgba(255,255,255,0.06)";
+                    b.style.borderColor = isActive ? "rgba(115,91,242,0.55)" : "rgba(255,255,255,0.12)";
+                    b.style.color = isActive ? "#fff" : "rgba(255,255,255,0.85)";
+                });
+                applyMarketplaceFilters();
+            });
+        });
+    }
+
+    const refreshBtn = document.getElementById("marketplace-refresh-btn");
+    if (refreshBtn) {
+        refreshBtn.addEventListener("click", () => {
+            cachedRegistry = null;
+            renderMarketplaceInline(true);
+        });
+    }
+}
+
+function getDismissedDefaults(): string[] {
+    try {
+        const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.HUB_DISMISSED_DEFAULTS) || "[]");
+        return Array.isArray(raw) ? raw : [];
+    } catch {
+        return [];
+    }
+}
+
+function setDefaultDismissed(fileName: string, dismissed: boolean): void {
+    const list = getDismissedDefaults().filter((f) => f !== fileName);
+    if (dismissed) list.push(fileName);
+    localStorage.setItem(STORAGE_KEYS.HUB_DISMISSED_DEFAULTS, JSON.stringify(list));
 }
 
 export function syncMarketplaceInstalledState(): void {
@@ -135,6 +189,10 @@ export async function renderMarketplaceInline(forceReload = false): Promise<void
                         settingsBuilder.removeItem(savedFileName);
                         settingsBuilder.addItem(typeLower, savedFileName, { ...metaData });
                     }
+                    if (typeLower === "plugin") {
+                        setDefaultDismissed(savedFileName, false);
+                        modController.loadPlugin(savedFileName);
+                    }
 
                     btn.classList.remove(CLASSES.INSTALL_BUTTON);
                     btn.classList.add(CLASSES.UNINSTALL_BUTTON);
@@ -152,6 +210,10 @@ export async function renderMarketplaceInline(forceReload = false): Promise<void
                 btn.style.pointerEvents = "none";
 
                 try {
+                    if (typeLower === "plugin") {
+                        modController.unloadPlugin(fileName);
+                        setDefaultDismissed(fileName, true);
+                    }
                     modController.removeModUI(fileName, typeLower);
                     settingsBuilder.removeItem(fileName);
 
@@ -180,6 +242,7 @@ export async function renderMarketplaceInline(forceReload = false): Promise<void
             modsList.appendChild(createMarketplaceCard(theme, "Theme", installed, handleAction));
         }
 
+        applyMarketplaceFilters();
         container.setAttribute("data-loaded", "true");
     } catch (err: any) {
         logger.error(`Failed to load community marketplace: ${err?.message || err}`);

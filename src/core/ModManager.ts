@@ -44,9 +44,57 @@ class ModManager {
         });
     }
 
+    public static async fetchCustomHubMods(): Promise<{ plugins: unknown[]; themes: unknown[] }> {
+        try {
+            const cacheBust = `?_t=${Date.now()}`;
+            const response = await fetch(`${URLS.CUSTOM_HUB_REGISTRY}${cacheBust}`, { cache: "no-store" });
+            if (!response.ok) return { plugins: [], themes: [] };
+            const data = await response.json();
+            const plugins = Array.isArray(data?.plugins)
+                ? data.plugins.map((p: Record<string, unknown>) => ({ ...p, isHub: true }))
+                : [];
+            const themes = Array.isArray(data?.themes)
+                ? data.themes.map((t: Record<string, unknown>) => ({ ...t, isHub: true }))
+                : [];
+            return { plugins, themes };
+        } catch (err) {
+            this.logger.warn(`Failed to fetch custom hub registry: ${(err as Error).message}`);
+            return { plugins: [], themes: [] };
+        }
+    }
+
     public static async fetchMods(): Promise<{ plugins: unknown[]; themes: unknown[] }> {
-        const response = await fetch(URLS.REGISTRY);
-        return response.json();
+        const [hubResult, officialResult] = await Promise.allSettled([
+            this.fetchCustomHubMods(),
+            fetch(URLS.REGISTRY).then((r) => {
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                return r.json();
+            }),
+        ]);
+
+        const hubData = hubResult.status === "fulfilled" ? hubResult.value : { plugins: [], themes: [] };
+        const officialRaw = officialResult.status === "fulfilled" ? officialResult.value : { plugins: [], themes: [] };
+
+        const mergeLists = (hubItems: unknown[], officialItems: unknown[]): unknown[] => {
+            const seen = new Set<string>();
+            const merged: unknown[] = [];
+            for (const item of [...hubItems, ...officialItems]) {
+                const mod = item as { download?: string; name?: string };
+                const key = (mod?.download ? Helpers.getFileNameFromUrl(mod.download) : mod?.name || "").toLowerCase();
+                if (key && seen.has(key)) continue;
+                if (key) seen.add(key);
+                merged.push(item);
+            }
+            return merged;
+        };
+
+        const officialPlugins = Array.isArray(officialRaw?.plugins) ? officialRaw.plugins : [];
+        const officialThemes = Array.isArray(officialRaw?.themes) ? officialRaw.themes : [];
+
+        return {
+            plugins: mergeLists(hubData.plugins, officialPlugins),
+            themes: mergeLists(hubData.themes, officialThemes),
+        };
     }
 
     public static async downloadMod(modLink: string, type: "plugin" | "theme"): Promise<string> {

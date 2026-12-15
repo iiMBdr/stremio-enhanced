@@ -79,6 +79,7 @@ export const STORAGE_KEYS = {
     LIST_COLUMNS: 'enhanced_list_columns',
     LIST_WIDTH: 'enhanced_list_width',
     CONTROLLER_CONFIG: 'enhanced_controller_config',
+    HUB_DISMISSED_DEFAULTS: 'hubDismissedDefaults',
 } as const;
 
 /** Maps a player name to its custom-path storage key. */
@@ -150,6 +151,8 @@ export const URLS = {
     STREMIO_WEB: 'https://web.stremio.com/',
     STREMIO_WEB_ADD_ADDON: 'https://web.stremio.com/#/addons?addon=',
     REGISTRY: 'https://raw.githubusercontent.com/REVENGE977/stremio-enhanced-registry/refs/heads/main/registry.json',
+    CUSTOM_HUB_REGISTRY: 'https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/registry.json',
+    CUSTOM_HUB_REPO: 'https://github.com/iiMBdr/stremio-enhanced/tree/main/hub',
     VERSION_CHECK: 'https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/version',
     RELEASES_API: 'https://api.github.com/repos/iiMBdr/stremio-enhanced/releases/latest',
     RELEASES_PAGE: 'https://github.com/iiMBdr/stremio-enhanced/releases/latest',

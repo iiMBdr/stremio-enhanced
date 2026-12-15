@@ -9,6 +9,8 @@ export interface ModMetaData {
     preview?: string;
     download: string;
     repo?: string;
+    isHub?: boolean;
+    default?: boolean;
 }
 
 function escapeHtml(text: string): string {
@@ -58,6 +60,9 @@ export function getModItemTemplate(
 
     const actionbtnTitle = installed ? 'Uninstall' : 'Install';
     const actionbtnClass = installed ? CLASSES.UNINSTALL_BUTTON : CLASSES.INSTALL_BUTTON;
+    const hubBadge = metaData.isHub
+        ? `<span style="font-size: 0.7rem; text-transform: uppercase; font-weight: 700; padding: 0.15rem 0.45rem; border-radius: 0.25rem; background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45); white-space: nowrap;">HUB</span>`
+        : '';
 
     const replacements: Record<string, string> = {
         name: escapeHtml(metaData.name),
@@ -70,6 +75,8 @@ export function getModItemTemplate(
         download: escapeHtml(metaData.download),
         logoBlock,
         repoBlock,
+        hubBadge,
+        isHub: metaData.isHub ? 'true' : 'false',
     };
 
     return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (_match, key: string) => replacements[key] ?? '');

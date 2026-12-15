@@ -1,0 +1,24 @@
+{
+  "plugins": [
+    {
+      "name": "QuickShortcuts",
+      "author": "iiMBdr",
+      "description": "Press \"/\" anywhere in Stremio to focus the search bar instantly.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/QuickShortcuts.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/QuickShortcuts.plugin.js",
+      "default": false
+    }
+  ],
+  "themes": [
+    {
+      "name": "Pure Black OLED",
+      "author": "iiMBdr",
+      "description": "Clean pitch-black OLED theme for Stremio Enhanced.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/themes/PureBlack.theme.css",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/themes/PureBlack.theme.css",
+      "default": false
+    }
+  ]
+}

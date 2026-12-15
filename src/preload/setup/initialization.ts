@@ -1,7 +1,9 @@
 import { readdirSync, existsSync } from "fs";
-import { join } from "path";
+import { basename, join } from "path";
 import { pathToFileURL } from "url";
 import properties from "../../core/Properties";
+import ModManager from "../../core/ModManager";
+import ExtractMetaData from "../../utils/ExtractMetaData";
 import Helpers from "../../utils/Helpers";
 import logger from "../../utils/logger";
 import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
@@ -65,4 +67,64 @@ export function loadEnabledPlugins(): void {
             modController.loadPlugin(plugin);
         }
     });
+
+    // Silently sync @default true plugins & update installed Hub plugins in background
+    void syncHubPlugins();
+}
+
+async function syncHubPlugins(): Promise<void> {
+    try {
+        const hub = await ModManager.fetchCustomHubMods();
+        const plugins = Array.isArray(hub.plugins)
+            ? (hub.plugins as Array<{ name?: string; version?: string; download?: string; default?: boolean }>)
+            : [];
+        if (plugins.length === 0) return;
+
+        let dismissed: string[] = [];
+        try {
+            const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.HUB_DISMISSED_DEFAULTS) || "[]");
+            if (Array.isArray(raw)) dismissed = raw;
+        } catch {
+            dismissed = [];
+        }
+
+        const enabledPlugins: string[] = JSON.parse(
+            localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]"
+        );
+
+        for (const mod of plugins) {
+            if (!mod?.download) continue;
+            const fileName = Helpers.getFileNameFromUrl(mod.download);
+            const installed = ModManager.isPluginInstalled(fileName);
+
+            if (!installed && mod.default && !dismissed.includes(fileName)) {
+                try {
+                    const savedPath = await ModManager.downloadMod(mod.download, "plugin");
+                    const savedName = basename(savedPath);
+                    modController.loadPlugin(savedName);
+                    logger.info(`Auto-installed default Hub plugin: ${savedName}`);
+                } catch (err) {
+                    logger.warn(`Failed to auto-install default Hub plugin ${fileName}: ${(err as Error).message}`);
+                }
+            } else if (installed && mod.version) {
+                try {
+                    const localPath = join(properties.pluginsPath, fileName);
+                    const localMeta = ExtractMetaData.extractMetadataFromFile(localPath);
+                    if (localMeta?.version && Helpers.isNewerVersion(mod.version, localMeta.version)) {
+                        const savedPath = await ModManager.downloadMod(mod.download, "plugin");
+                        const savedName = basename(savedPath);
+                        if (enabledPlugins.includes(savedName)) {
+                            modController.unloadPlugin(savedName);
+                            modController.loadPlugin(savedName);
+                        }
+                        logger.info(`Auto-updated Hub plugin ${savedName}: v${localMeta.version} -> v${mod.version}`);
+                    }
+                } catch (err) {
+                    logger.warn(`Failed to auto-update Hub plugin ${fileName}: ${(err as Error).message}`);
+                }
+            }
+        }
+    } catch (err) {
+        logger.warn(`Hub startup sync skipped: ${(err as Error).message}`);
+    }
 }

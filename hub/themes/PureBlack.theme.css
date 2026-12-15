@@ -1,0 +1,19 @@
+/**
+ * @name Pure Black OLED
+ * @description Clean pitch-black OLED theme for Stremio Enhanced.
+ * @version 1.0.0
+ * @author iiMBdr
+ * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/themes/PureBlack.theme.css
+ */
+
+:root {
+    --primary-background-color: #000000 !important;
+    --secondary-background-color: #08080c !important;
+}
+
+body,
+#app,
+[class*="main-nav-bars-container-"],
+[class*="nav-content-container-"] {
+    background-color: #000000 !important;
+}
