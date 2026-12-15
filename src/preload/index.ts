@@ -77,6 +77,22 @@ setupKeyboardNavigationFix();
 setupCustomShortcuts();
 setupControllerShim();
 
+// Permanently hide injected "Customize Subtitles" 4th column (e.g. from enhanced-player plugin)
+webFrame.executeJavaScript(`
+    (() => {
+        if (document.getElementById('se-hide-subtitle-customizer')) return;
+        const inject = () => {
+            if (!document.head || document.getElementById('se-hide-subtitle-customizer')) return;
+            const st = document.createElement('style');
+            st.id = 'se-hide-subtitle-customizer';
+            st.textContent = '.enhanced-subtitle-customize-section { display: none !important; width: 0 !important; min-width: 0 !important; max-width: 0 !important; padding: 0 !important; margin: 0 !important; border: 0 !important; overflow: hidden !important; pointer-events: none !important; }';
+            document.head.appendChild(st);
+        };
+        if (document.head) inject();
+        else document.addEventListener('DOMContentLoaded', inject, { once: true });
+    })();
+`).catch(() => {});
+
 // For some reason with the new Stremio Web version they made it so window.core functions aren't available when the user watches a stream. This caches the functions permanently so we can still use them in our injected code.
 const PermanentCore = {
     getState: null as Function | null,
