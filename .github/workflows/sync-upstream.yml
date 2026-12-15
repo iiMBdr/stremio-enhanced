@@ -40,7 +40,7 @@ jobs:
           # Merge upstream updates while preserving fork-specific files on conflict
           if ! git merge upstream/main --no-edit; then
             echo "Resolving conflicts in favor of fork customizations on fork-owned files..."
-            for f in src/main.ts src/utils/StreamingServer.ts src/constants/index.ts src/core/ModManager.ts src/components/marketplace-item/marketplaceItem.ts src/components/marketplace-item/marketplace-item.html src/components/marketplace-tab/marketplace-tab.html src/preload/ui/mod/modBrowser.ts src/preload/setup/initialization.ts package.json .github/workflows/build.yml .github/workflows/sync-upstream.yml .github/workflows/update-hub.yml; do
+            for f in src/main.ts src/utils/StreamingServer.ts src/constants/index.ts src/core/ModManager.ts src/core/Updater.ts src/preload/ui/settings/settingsToggles.ts src/components/marketplace-item/marketplaceItem.ts src/components/marketplace-item/marketplace-item.html src/components/marketplace-tab/marketplace-tab.html src/preload/ui/mod/modBrowser.ts src/preload/setup/initialization.ts package.json .github/workflows/build.yml .github/workflows/sync-upstream.yml .github/workflows/update-hub.yml; do
               if git diff --name-only --diff-filter=U | grep -qx "$f"; then
                 git checkout --ours "$f"
                 git add "$f"

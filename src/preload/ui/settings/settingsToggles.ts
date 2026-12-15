@@ -1,6 +1,7 @@
 import { ipcRenderer } from "electron";
 import Helpers from "../../../utils/Helpers";
 import logger from "../../../utils/logger";
+import Updater from "../../../core/Updater";
 import DiscordPresence from "../../../core/DiscordPresence";
 import { discordTracker } from "../discordTracker";
 import { STORAGE_KEYS, IPC_CHANNELS, CLASSES, PLAYER_PATH_STORAGE_KEY } from "../../../constants";
@@ -13,8 +14,11 @@ export function setupCheckUpdatesButton(): void {
         const btn = document.getElementById("checkforupdatesBtn");
         btn?.addEventListener("click", async () => {
             if (btn) btn.style.pointerEvents = "none";
-            ipcRenderer.send(IPC_CHANNELS.UPDATE_CHECK_USER);
-            if (btn) btn.style.pointerEvents = "all";
+            try {
+                await Updater.checkForUpdates(true);
+            } finally {
+                if (btn) btn.style.pointerEvents = "all";
+            }
         });
     }).catch(() => {});
 }

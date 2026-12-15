@@ -34,15 +34,38 @@ class Updater {
             
             if (Helpers.isNewerVersion(latestVersion, currentVersion)) {
                 this.logger.info(`Update available: v${latestVersion} (current: v${currentVersion})`);
-                
-                const modalsContainer = document.getElementsByClassName("modals-container")[0];
-                if (modalsContainer) {
-                    modalsContainer.innerHTML = await getUpdateModalTemplate(currentVersion, latestVersion);
-                    
-                    let downloadBtn = document.getElementById("download-update")
-                    downloadBtn?.addEventListener("click", () => {
-                        this.downloadAndExecuteUpdate(downloadBtn as HTMLElement);
-                    })
+
+                if (typeof document !== "undefined") {
+                    const modalsContainer =
+                        document.getElementsByClassName("modals-container")[0] || document.body;
+                    if (modalsContainer) {
+                        const modalHtml = await getUpdateModalTemplate(currentVersion, latestVersion);
+                        if (modalsContainer === document.body) {
+                            const wrap = document.createElement("div");
+                            wrap.className = "modals-container";
+                            wrap.innerHTML = modalHtml;
+                            document.body.appendChild(wrap);
+                        } else {
+                            modalsContainer.innerHTML = modalHtml;
+                        }
+
+                        const downloadBtn = document.getElementById("download-update");
+                        downloadBtn?.addEventListener("click", () => {
+                            this.downloadAndExecuteUpdate(downloadBtn as HTMLElement);
+                        });
+                        return true;
+                    }
+                }
+
+                // Main-process fallback (when document is not available)
+                const choice = await Helpers.showAlert(
+                    "info",
+                    "Update Available",
+                    `A new version of Stremio Enhanced (v${latestVersion}) is available! You are currently running v${currentVersion}.\n\nDo you want to download and install it now?`,
+                    ["Download & Install", "Later"]
+                );
+                if (choice === 0) {
+                    await this.downloadAndExecuteUpdate();
                 }
                 return true;
             } else if (showNoUpdatePrompt) {
@@ -72,7 +95,7 @@ class Updater {
      * Fetch the latest version from GitHub
      */
     public static async getLatestVersion(): Promise<string> {
-        const response = await fetch(URLS.VERSION_CHECK);
+        const response = await fetch(`${URLS.VERSION_CHECK}?_t=${Date.now()}`, { cache: "no-store" });
         
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -122,10 +145,12 @@ class Updater {
         }
     }
 
-    public static async downloadAndExecuteUpdate(btnElement: HTMLElement): Promise<void> {
+    public static async downloadAndExecuteUpdate(btnElement?: HTMLElement): Promise<void> {
         try {
-            btnElement.innerText = "Finding Download...";
-            btnElement.style.pointerEvents = "none";
+            if (btnElement) {
+                btnElement.innerText = "Finding Download...";
+                btnElement.style.pointerEvents = "none";
+            }
 
             const asset = await this.getDownloadUrl();
             if (!asset) {
@@ -133,7 +158,7 @@ class Updater {
             }
 
             this.logger.info(`Downloading update: ${asset.name}...`);
-            btnElement.innerText = "Downloading...";
+            if (btnElement) btnElement.innerText = "Downloading...";
             
             const downloadsPath = join(homedir(), 'Downloads');
             const filePath = join(downloadsPath, asset.name);
@@ -145,7 +170,7 @@ class Updater {
             writeFileSync(filePath, buffer);
 
             this.logger.info(`Download complete: ${filePath}`);
-            btnElement.innerText = "Downloaded!";
+            if (btnElement) btnElement.innerText = "Downloaded!";
 
             const isSetupOrMac = asset.name.includes("Setup") || asset.name.endsWith(".dmg");
 
@@ -159,8 +184,10 @@ class Updater {
 
         } catch (error) {
             this.logger.error(`Update failed: ${(error as Error).message}`);
-            btnElement.innerText = "Download Failed";
-            btnElement.style.pointerEvents = "auto";
+            if (btnElement) {
+                btnElement.innerText = "Download Failed";
+                btnElement.style.pointerEvents = "auto";
+            }
         }
     }
 
