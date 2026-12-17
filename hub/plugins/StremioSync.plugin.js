@@ -1,8 +1,8 @@
 /**
  * @name StremioSync
- * @description Watch Stremio together with built-in Friends list & 1-click in-app Room Invites (E2EE over Nostr, zero servers).
+ * @description Watch Stremio together with Username Friend Search, Friends list & 1-click in-app Room Invites (E2EE over Nostr, zero servers).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 1.5.0
+ * @version 1.6.0
  * @author LogicalKarma & iiMBdr
  * @default true
  * @license AGPL-3.0-or-later
@@ -3520,8 +3520,12 @@
       // seconds; "0" = never
       logLevel: "warn",
       // "warn", "info" or "debug"
-      friends: []
-      // [{ pub, name, avatar, status: "friend"|"outgoing"|"incoming", addedAt }]
+      username: "",
+      // public searchable handle (e.g. "mbdr")
+      friends: [],
+      // [{ pub, username, name, avatar, status: "friend"|"outgoing"|"incoming", addedAt }]
+      removedFriends: {}
+      // pub -> epoch seconds when removed/declined (prevents stale stored 30078 replays)
     }, safeParse(localStorage.getItem(STORE_KEY)));
     applyLogLevel();
     delete settings.lastCode;
@@ -3553,8 +3557,10 @@
     for (const [u, k] of Object.entries(settings.passKeys)) if (!k || typeof k !== "object" || typeof k.ck !== "string") delete settings.passKeys[u];
     if (settings.server && !settings.servers.some((x) => x.addr === settings.server)) settings.servers.push({ addr: settings.server });
     if (!/^[0-9a-f]{64}$/.test(settings.nostrSeed || "")) settings.nostrSeed = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+    if (typeof settings.username !== "string") settings.username = "";
     if (!Array.isArray(settings.friends)) settings.friends = [];
     settings.friends = settings.friends.filter((f) => f && typeof f.pub === "string" && /^[0-9a-f]{64}$/.test(f.pub));
+    if (!settings.removedFriends || typeof settings.removedFriends !== "object") settings.removedFriends = {};
     const AVATAR_URL = (n) => "https://www.stremio.com/images/avatars/avatar-" + n + ".png";
     const CURRENT_AVATAR_SPOTS = [
       '[class*="trigger-avatar-"] img',
@@ -8911,6 +8917,11 @@ ${SERVERS_CSS}
 .fr-btn.del:hover{color:#f87171;background:rgba(239,68,68,.15)}
 .fr-id-box{display:flex;align-items:center;gap:6px;margin-top:6px}
 .fr-id-code{flex:1;min-width:0;font-family:monospace;font-size:11.5px;color:var(--ss-dim);background:rgba(0,0,0,.25);padding:7px 9px;border-radius:6px;border:1px solid var(--ss-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:all}
+.fr-me-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;margin-top:12px;border-radius:var(--ss-radius);background:color-mix(in srgb,var(--ss-accent,#7b5bf5) 14%,transparent);border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 40%,var(--ss-line))}
+.fr-me-tag{font-size:13px;font-weight:800;color:var(--ss-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fr-setup{margin-top:12px;padding:12px;border-radius:var(--ss-radius);background:var(--ss-surface,rgba(255,255,255,.04));border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 45%,var(--ss-line))}
+.fr-setup-title{font-size:13.5px;font-weight:800;color:var(--ss-fg);margin-bottom:4px}
+.fr-search-box{margin-top:8px}
 .fr-popups{position:fixed;top:70px;right:20px;z-index:2147483003;display:flex;flex-direction:column;gap:10px;width:min(320px,calc(100vw - 32px));pointer-events:none}
 .fr-pop{pointer-events:auto;background:color-mix(in srgb,var(--ss-modal,#141320) 92%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--ss-accent,#7b5bf5) 55%,var(--ss-line));border-radius:var(--ss-radius,10px);padding:13px 14px;color:var(--ss-fg);box-shadow:0 12px 32px rgba(0,0,0,.55);animation:rise 200ms ease-out}
 .fr-pop-hd{display:flex;align-items:center;gap:10px}
@@ -8922,19 +8933,48 @@ ${SERVERS_CSS}
     let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "";
     const Friends = (function() {
       const KIND = 20692;
+      const DIR_KIND = 30078;
       const TAG = "ss-friends-v1";
+      const DIR_TAG = "ss-user-v1";
+      const INBOX_TAG = "ss-inbox-v1";
+      const SOCIAL_RELAYS = [
+        "wss://nos.lol",
+        "wss://relay.damus.io",
+        "wss://relay.primal.net",
+        "wss://nostr.mom",
+        "wss://relay.snort.social",
+        "wss://relay.ditto.pub"
+      ];
       const HEX64 = /^[0-9a-f]{64}$/;
       const ONLINE_TTL = 55e3;
       const INVITE_TTL = 10 * 60e3;
       const sockets = new Map();
       const seenEvents = new Map();
-      const online = new Map(); // pub -> { at, name, avatar, watching, inRoom }
+      const online = new Map(); // pub -> { at, name, username, avatar, watching, inRoom }
       const incomingInvites = new Map(); // id -> { id, pub, name, avatar, invite, title, at }
       const dismissedPopups = new Set();
       const invitedAt = new Map(); // pub -> ms timestamp
       const pendingInvitePubs = new Set();
+      const searchSubs = new Map(); // subId -> { query, results: Map<pub, entry>, doneCount, total }
+      let searchState = { query: "", loading: false, results: [], error: "" };
+      let editingUsername = false;
       let mySk = null, myPub = "", started = false;
       const enc = new TextEncoder();
+
+      function normalizeUsername(raw) {
+        return String(raw || "")
+          .trim()
+          .replace(/^@+/, "")
+          .toLowerCase()
+          .replace(/\s+/g, "_")
+          .replace(/[^\p{L}\p{N}._-]/gu, "")
+          .slice(0, 24);
+      }
+
+      function suggestedUsername() {
+        const base = normalizeUsername(settings.name || settings.profileName || "");
+        return base.length >= 2 ? base : "";
+      }
 
       function parseFriendId(raw) {
         const s = String(raw || "").trim();
@@ -8964,9 +9004,17 @@ ${SERVERS_CSS}
       function upsertFriend(pub, patch) {
         let f = findFriend(pub);
         if (!f) {
-          f = { pub, name: patch.name || "Friend", avatar: patch.avatar ?? null, status: patch.status || "outgoing", addedAt: Date.now() };
+          f = {
+            pub,
+            username: patch.username || "",
+            name: patch.name || (patch.username ? "@" + patch.username : "Friend"),
+            avatar: patch.avatar ?? null,
+            status: patch.status || "outgoing",
+            addedAt: Date.now()
+          };
           settings.friends.push(f);
         } else {
+          if (patch.username) f.username = patch.username;
           if (patch.name) f.name = patch.name;
           if (patch.avatar !== undefined && patch.avatar !== null) f.avatar = patch.avatar;
           if (patch.status) f.status = patch.status;
@@ -8977,6 +9025,7 @@ ${SERVERS_CSS}
 
       function removeFriendLocal(pub) {
         settings.friends = settings.friends.filter((f) => f.pub !== pub);
+        settings.removedFriends[pub] = Math.floor(Date.now() / 1e3);
         online.delete(pub);
         for (const [id, inv] of incomingInvites) {
           if (inv.pub === pub) incomingInvites.delete(id);
@@ -8985,7 +9034,7 @@ ${SERVERS_CSS}
       }
 
       function relaysList() {
-        const list = [...Nostr.DEFAULT_RELAYS];
+        const list = [...SOCIAL_RELAYS];
         const raw = (settings.server || "").trim();
         if (raw && /wss?:\/\//i.test(raw)) {
           for (const part of raw.split(",")) {
@@ -8993,38 +9042,110 @@ ${SERVERS_CSS}
             if (/^wss?:\/\//i.test(u) && !list.includes(u)) list.push(u);
           }
         }
-        return list.slice(0, 6);
+        return list.slice(0, 7);
       }
 
-      function sendDirect(targetPub, payload) {
+      function broadcastEvent(ev) {
+        const frame = JSON.stringify(["EVENT", ev]);
+        let sent = 0;
+        for (const ws2 of sockets.values()) {
+          if (ws2 && ws2.readyState === 1) {
+            try { ws2.send(frame); sent++; } catch (e) {}
+          }
+        }
+        return sent > 0;
+      }
+
+      function sendDirect(targetPub, payload, persistTag) {
         if (!mySk || !myPub || !HEX64.test(targetPub) || targetPub === myPub) return false;
         try {
           const ck = getConversationKey(mySk, targetPub);
           const content = v2.encrypt(JSON.stringify(payload), ck);
-          const ev = finalizeEvent({
-            created_at: Math.floor(Date.now() / 1e3),
+          const nowSec = Math.floor(Date.now() / 1e3);
+          const evLive = finalizeEvent({
+            created_at: nowSec,
             kind: KIND,
             tags: [["p", targetPub], ["t", TAG]],
             content
           }, mySk);
-          const frame = JSON.stringify(["EVENT", ev]);
-          let sent = 0;
-          for (const ws2 of sockets.values()) {
-            if (ws2 && ws2.readyState === 1) {
-              try { ws2.send(frame); sent++; } catch (e) {}
-            }
+          let ok = broadcastEvent(evLive);
+          if (persistTag) {
+            const evStored = finalizeEvent({
+              created_at: nowSec,
+              kind: DIR_KIND,
+              tags: [["d", persistTag + "-" + targetPub], ["p", targetPub], ["t", INBOX_TAG]],
+              content
+            }, mySk);
+            ok = broadcastEvent(evStored) || ok;
           }
-          return sent > 0;
+          return ok;
         } catch (err) {
           log.warn("Friends sendDirect failed:", err);
           return false;
         }
       }
 
+      function publishProfile() {
+        const u = normalizeUsername(settings.username);
+        if (!mySk || !myPub || u.length < 2) return false;
+        try {
+          const tags = [
+            ["d", "stremiosync-profile-v1"],
+            ["t", DIR_TAG],
+            ["t", "ss-u-" + u]
+          ];
+          const chars = Array.from(u);
+          if (chars.length >= 2) tags.push(["t", "ss-p-" + chars.slice(0, 2).join("")]);
+          if (chars.length >= 3) tags.push(["t", "ss-p-" + chars.slice(0, 3).join("")]);
+          const ev = finalizeEvent({
+            created_at: Math.floor(Date.now() / 1e3),
+            kind: DIR_KIND,
+            tags,
+            content: JSON.stringify({
+              u,
+              n: String(settings.name || u).slice(0, 32),
+              a: myAvatar(),
+              v: 1
+            })
+          }, mySk);
+          return broadcastEvent(ev);
+        } catch (err) {
+          log.warn("Friends publishProfile failed:", err);
+          return false;
+        }
+      }
+
+      function setUsername(raw) {
+        const u = normalizeUsername(raw);
+        if (u.length < 2) return { err: "Username must be at least 2 characters (letters, numbers, . _ -)" };
+        settings.username = u;
+        editingUsername = false;
+        save();
+        publishProfile();
+        broadcastPresence();
+        toast("Username saved: @" + u, true);
+        lastView = "";
+        renderSoon();
+        return { ok: true, username: u };
+      }
+
+      function startEditUsername() {
+        editingUsername = true;
+        lastView = "";
+        render();
+      }
+
+      function cancelEditUsername() {
+        editingUsername = false;
+        lastView = "";
+        render();
+      }
+
       function myProfilePayload() {
         const rm = inRoom() && S.room && S.room.media;
         return {
-          name: settings.name || "Friend",
+          username: normalizeUsername(settings.username),
+          name: settings.name || settings.username || "Friend",
           avatar: myAvatar(),
           watching: rm && rm.title ? String(rm.title).slice(0, 80) : "",
           inRoom: !!(inRoom() && S.conn === "connected")
@@ -9038,20 +9159,134 @@ ${SERVERS_CSS}
           if (f.status === "friend") {
             sendDirect(f.pub, { t: "presence", ...prof });
           } else if (f.status === "outgoing") {
-            sendDirect(f.pub, { t: "friend_req", name: prof.name, avatar: prof.avatar });
+            sendDirect(f.pub, { t: "friend_req", username: prof.username, name: prof.name, avatar: prof.avatar });
           }
         }
       }
 
+      function handleSearchEvent(subId, ev) {
+        const job = searchSubs.get(subId);
+        if (!job || !ev || ev.kind !== DIR_KIND || !ev.pubkey || ev.pubkey === myPub) return;
+        try { if (!verifyEvent(ev)) return; } catch (e) { return; }
+        let data;
+        try { data = JSON.parse(String(ev.content || "")); } catch (e) { return; }
+        if (!data || typeof data.u !== "string") return;
+        const u = normalizeUsername(data.u);
+        const n = String(data.n || u).slice(0, 32);
+        const q = job.query;
+        if (!u || (!u.includes(q) && !n.toLowerCase().includes(q))) return;
+        const prev = job.results.get(ev.pubkey);
+        if (prev && prev.createdAt >= (ev.created_at || 0)) return;
+        job.results.set(ev.pubkey, {
+          pub: ev.pubkey,
+          username: u,
+          name: n,
+          avatar: data.a !== undefined ? data.a : null,
+          createdAt: ev.created_at || 0
+        });
+        updateSearchStateFromJob(job, false);
+      }
+
+      function updateSearchStateFromJob(job, done) {
+        if (searchState.query !== job.rawQuery) return;
+        const q = job.query;
+        const sorted = [...job.results.values()].sort((a, b) => {
+          const aExact = a.username === q ? 2 : a.username.startsWith(q) ? 1 : 0;
+          const bExact = b.username === q ? 2 : b.username.startsWith(q) ? 1 : 0;
+          if (bExact !== aExact) return bExact - aExact;
+          return b.createdAt - a.createdAt;
+        });
+        searchState = {
+          query: job.rawQuery,
+          loading: !done,
+          results: sorted.slice(0, 12),
+          error: ""
+        };
+        renderSoon();
+      }
+
+      function searchUsers(rawQuery) {
+        const trimmed = String(rawQuery || "").trim();
+        if (!trimmed) {
+          searchState = { query: "", loading: false, results: [], error: "" };
+          renderSoon();
+          return;
+        }
+        // Still allow pasting an SS-... Friend ID directly into search!
+        const directPub = parseFriendId(trimmed);
+        if (directPub) {
+          const res = addFriendByPub(directPub, "", "");
+          if (res.err) {
+            searchState = { query: trimmed, loading: false, results: [], error: res.err };
+          } else {
+            searchState = { query: "", loading: false, results: [], error: "" };
+            toast(res.msg || "Friend request sent!", true);
+          }
+          renderSoon();
+          return;
+        }
+
+        const q = normalizeUsername(trimmed);
+        if (q.length < 2) {
+          searchState = { query: trimmed, loading: false, results: [], error: "Type at least 2 letters to search." };
+          renderSoon();
+          return;
+        }
+
+        // Cancel previous search subs
+        for (const [oldId] of searchSubs) {
+          searchSubs.delete(oldId);
+          const closeFrame = JSON.stringify(["CLOSE", oldId]);
+          for (const ws2 of sockets.values()) {
+            if (ws2 && ws2.readyState === 1) try { ws2.send(closeFrame); } catch (e) {}
+          }
+        }
+
+        const openRelays = [...sockets.values()].filter((w) => w && w.readyState === 1);
+        if (openRelays.length === 0) {
+          searchState = { query: trimmed, loading: false, results: [], error: "Connecting to relays… try again in a second." };
+          renderSoon();
+          return;
+        }
+
+        const subId = "ssq-" + Math.random().toString(36).slice(2, 8);
+        const chars = Array.from(q);
+        const tags = ["ss-u-" + q, DIR_TAG];
+        if (chars.length >= 2) tags.push("ss-p-" + chars.slice(0, 2).join(""));
+        if (chars.length >= 3) tags.push("ss-p-" + chars.slice(0, 3).join(""));
+
+        const job = { rawQuery: trimmed, query: q, results: new Map(), doneCount: 0, total: openRelays.length };
+        searchSubs.set(subId, job);
+        searchState = { query: trimmed, loading: true, results: [], error: "" };
+        renderSoon();
+
+        const reqFrame = JSON.stringify(["REQ", subId, { kinds: [DIR_KIND], "#t": tags, limit: 80 }]);
+        for (const ws2 of openRelays) {
+          try { ws2.send(reqFrame); } catch (e) {}
+        }
+
+        setTimeout(() => {
+          const cur = searchSubs.get(subId);
+          if (!cur) return;
+          searchSubs.delete(subId);
+          const closeFrame = JSON.stringify(["CLOSE", subId]);
+          for (const ws2 of sockets.values()) {
+            if (ws2 && ws2.readyState === 1) try { ws2.send(closeFrame); } catch (e) {}
+          }
+          updateSearchStateFromJob(cur, true);
+        }, 3200);
+      }
+
       function handleEvent(ev) {
-        if (!ev || ev.kind !== KIND || !ev.id || ev.pubkey === myPub) return;
+        if (!ev || (ev.kind !== KIND && ev.kind !== DIR_KIND) || !ev.id || ev.pubkey === myPub) return;
         if (seenEvents.has(ev.id)) return;
         seenEvents.set(ev.id, Date.now());
-        if (seenEvents.size > 400) {
+        if (seenEvents.size > 500) {
           const now = Date.now();
           for (const [k, ts] of seenEvents) if (now - ts > 120e3) seenEvents.delete(k);
         }
-        if (Math.abs(Date.now() / 1e3 - (ev.created_at || 0)) > 600) return;
+        const isStored = ev.kind === DIR_KIND;
+        if (!isStored && Math.abs(Date.now() / 1e3 - (ev.created_at || 0)) > 600) return;
         try { if (!verifyEvent(ev)) return; } catch (e) { return; }
 
         let msg;
@@ -9064,35 +9299,40 @@ ${SERVERS_CSS}
         if (!msg || typeof msg.t !== "string") return;
 
         const from = ev.pubkey;
-        const fromName = String(msg.name || "Friend").slice(0, 32);
+        const evSec = Number(ev.created_at || 0);
+        const removedAt = Number(settings.removedFriends[from] || 0);
+        if (isStored && removedAt && evSec <= removedAt) return;
+
+        const fromUser = normalizeUsername(msg.username || "");
+        const fromName = String(msg.name || (fromUser ? "@" + fromUser : "Friend")).slice(0, 32);
         const fromAvatar = msg.avatar !== undefined ? msg.avatar : null;
         const existing = findFriend(from);
 
         if (msg.t === "friend_req") {
-          online.set(from, { at: Date.now(), name: fromName, avatar: fromAvatar, watching: "", inRoom: false });
+          if (!isStored) online.set(from, { at: Date.now(), username: fromUser, name: fromName, avatar: fromAvatar, watching: "", inRoom: false });
           if (existing && existing.status === "friend") {
-            // Re-confirm acceptance in case friend missed our accept
             const prof = myProfilePayload();
-            sendDirect(from, { t: "friend_acc", name: prof.name, avatar: prof.avatar });
+            if (!isStored) sendDirect(from, { t: "friend_acc", username: prof.username, name: prof.name, avatar: prof.avatar });
+            if (fromUser && existing.username !== fromUser) { existing.username = fromUser; save(); }
             if (fromName && existing.name !== fromName) { existing.name = fromName; save(); }
             return;
           }
           if (existing && existing.status === "outgoing") {
-            // Mutual add! Auto-accept immediately
-            upsertFriend(from, { name: fromName, avatar: fromAvatar, status: "friend" });
+            upsertFriend(from, { username: fromUser, name: fromName, avatar: fromAvatar, status: "friend" });
             const prof = myProfilePayload();
-            sendDirect(from, { t: "friend_acc", name: prof.name, avatar: prof.avatar });
-            toast(fromName + " is now your friend!", true);
+            sendDirect(from, { t: "friend_acc", username: prof.username, name: prof.name, avatar: prof.avatar }, "ss-acc");
+            toast((fromUser ? "@" + fromUser : fromName) + " is now your friend!", true);
             renderPopups();
             renderSoon();
             return;
           }
           if (!existing) {
-            upsertFriend(from, { name: fromName, avatar: fromAvatar, status: "incoming" });
-            toast("Friend request from " + fromName, true);
+            upsertFriend(from, { username: fromUser, name: fromName, avatar: fromAvatar, status: "incoming" });
+            toast("Friend request from " + (fromUser ? "@" + fromUser : fromName), true);
             renderPopups();
             renderSoon();
           } else {
+            if (fromUser) existing.username = fromUser;
             existing.name = fromName;
             if (fromAvatar !== null) existing.avatar = fromAvatar;
             save();
@@ -9103,10 +9343,10 @@ ${SERVERS_CSS}
         }
 
         if (msg.t === "friend_acc") {
-          online.set(from, { at: Date.now(), name: fromName, avatar: fromAvatar, watching: "", inRoom: false });
+          if (!isStored) online.set(from, { at: Date.now(), username: fromUser, name: fromName, avatar: fromAvatar, watching: "", inRoom: false });
           if (existing && existing.status !== "friend") {
-            upsertFriend(from, { name: fromName, avatar: fromAvatar, status: "friend" });
-            toast(fromName + " accepted your friend request!", true);
+            upsertFriend(from, { username: fromUser, name: fromName, avatar: fromAvatar, status: "friend" });
+            toast((fromUser ? "@" + fromUser : fromName) + " accepted your friend request!", true);
             broadcastPresence();
             renderPopups();
             renderSoon();
@@ -9115,7 +9355,7 @@ ${SERVERS_CSS}
         }
 
         if (msg.t === "friend_rem") {
-          if (existing) {
+          if (existing && (!isStored || evSec > Math.floor((existing.addedAt || 0) / 1e3))) {
             removeFriendLocal(from);
             renderPopups();
             renderSoon();
@@ -9127,11 +9367,13 @@ ${SERVERS_CSS}
           if (!existing || existing.status !== "friend") return;
           online.set(from, {
             at: Date.now(),
+            username: fromUser || existing.username || "",
             name: fromName,
             avatar: fromAvatar,
             watching: String(msg.watching || "").slice(0, 80),
             inRoom: !!msg.inRoom
           });
+          if (fromUser && existing.username !== fromUser) { existing.username = fromUser; save(); }
           if (fromName && existing.name !== fromName) { existing.name = fromName; save(); }
           if (fromAvatar !== null && existing.avatar !== fromAvatar) { existing.avatar = fromAvatar; save(); }
           renderSoon();
@@ -9144,12 +9386,12 @@ ${SERVERS_CSS}
           if (!invStr || !readInvite(invStr, true)) return;
           const invId = from.slice(0, 12) + ":" + String(msg.nonce || ev.id.slice(0, 12));
           if (incomingInvites.has(invId)) return;
-          online.set(from, { at: Date.now(), name: fromName, avatar: fromAvatar, watching: String(msg.title || "").slice(0, 80), inRoom: true });
-          // Replace any older invite from same friend
+          online.set(from, { at: Date.now(), username: fromUser || existing.username || "", name: fromName, avatar: fromAvatar, watching: String(msg.title || "").slice(0, 80), inRoom: true });
           for (const [k, v2inv] of incomingInvites) if (v2inv.pub === from) incomingInvites.delete(k);
           incomingInvites.set(invId, {
             id: invId,
             pub: from,
+            username: fromUser || existing.username || "",
             name: fromName,
             avatar: fromAvatar,
             invite: invStr,
@@ -9167,17 +9409,36 @@ ${SERVERS_CSS}
         let ws2;
         try { ws2 = new WebSocket(url); } catch (e) { return; }
         sockets.set(url, ws2);
-        const subId = "ssf-" + Math.random().toString(36).slice(2, 8);
+        const subLive = "ssf-" + Math.random().toString(36).slice(2, 8);
+        const subInbox = "ssi-" + Math.random().toString(36).slice(2, 8);
         ws2.onopen = () => {
           try {
-            ws2.send(JSON.stringify(["REQ", subId, { kinds: [KIND], "#p": [myPub] }]));
+            ws2.send(JSON.stringify(["REQ", subLive, { kinds: [KIND], "#p": [myPub] }]));
+            ws2.send(JSON.stringify(["REQ", subInbox, { kinds: [DIR_KIND], "#p": [myPub], "#t": [INBOX_TAG], limit: 50 }]));
           } catch (e) {}
-          setTimeout(broadcastPresence, 400);
+          setTimeout(() => {
+            if (settings.username) publishProfile();
+            broadcastPresence();
+          }, 400);
         };
         ws2.onmessage = (m) => {
           try {
             const arr = JSON.parse(m.data);
-            if (Array.isArray(arr) && arr[0] === "EVENT" && arr[2]) handleEvent(arr[2]);
+            if (!Array.isArray(arr)) return;
+            if (arr[0] === "EVENT" && arr[2]) {
+              if (typeof arr[1] === "string" && arr[1].startsWith("ssq-")) {
+                handleSearchEvent(arr[1], arr[2]);
+              } else {
+                handleEvent(arr[2]);
+              }
+            } else if (arr[0] === "EOSE" && typeof arr[1] === "string" && searchSubs.has(arr[1])) {
+              const job = searchSubs.get(arr[1]);
+              job.doneCount++;
+              if (job.doneCount >= job.total) {
+                searchSubs.delete(arr[1]);
+                updateSearchStateFromJob(job, true);
+              }
+            }
           } catch (e) {}
         };
         ws2.onclose = () => {
@@ -9215,38 +9476,41 @@ ${SERVERS_CSS}
         }
       }
 
-      function addFriend(rawId) {
-        const pub = parseFriendId(rawId);
-        if (!pub) return { err: "Invalid Friend ID. Paste the full SS-… ID from your friend." };
-        if (pub === myPub) return { err: "That's your own Friend ID!" };
+      function addFriendByPub(pub, username, displayName, avatar) {
+        if (!HEX64.test(pub)) return { err: "Invalid user." };
+        if (pub === myPub) return { err: "You can't add yourself!" };
         const ex = findFriend(pub);
         if (ex && ex.status === "friend") return { err: "Already in your friends list." };
         if (ex && ex.status === "incoming") {
           acceptFriend(pub);
           return { ok: true, msg: "Accepted friend request!" };
         }
-        upsertFriend(pub, { name: "Pending (" + pub.slice(0, 6) + ")", status: "outgoing" });
+        delete settings.removedFriends[pub];
+        const u = normalizeUsername(username || "");
+        const nm = displayName || (u ? "@" + u : "Pending (" + pub.slice(0, 6) + ")");
+        upsertFriend(pub, { username: u, name: nm, avatar: avatar ?? null, status: "outgoing" });
         const prof = myProfilePayload();
-        sendDirect(pub, { t: "friend_req", name: prof.name, avatar: prof.avatar });
+        sendDirect(pub, { t: "friend_req", username: prof.username, name: prof.name, avatar: prof.avatar }, "ss-req");
         renderSoon();
-        return { ok: true, msg: "Friend request sent! They'll get it as soon as they open Stremio." };
+        return { ok: true, msg: "Friend request sent to " + (u ? "@" + u : nm) + "!" };
       }
 
       function acceptFriend(pub) {
         const f = findFriend(pub);
         if (!f) return;
+        delete settings.removedFriends[pub];
         upsertFriend(pub, { status: "friend" });
         const prof = myProfilePayload();
-        sendDirect(pub, { t: "friend_acc", name: prof.name, avatar: prof.avatar });
+        sendDirect(pub, { t: "friend_acc", username: prof.username, name: prof.name, avatar: prof.avatar }, "ss-acc");
         sendDirect(pub, { t: "presence", ...prof });
-        toast("Added " + f.name + " as a friend", true);
+        toast("Added " + (f.username ? "@" + f.username : f.name) + " as a friend", true);
         renderPopups();
         renderSoon();
       }
 
       function declineFriend(pub) {
         removeFriendLocal(pub);
-        sendDirect(pub, { t: "friend_rem" });
+        sendDirect(pub, { t: "friend_rem" }, "ss-rem");
         renderPopups();
         renderSoon();
       }
@@ -9254,8 +9518,8 @@ ${SERVERS_CSS}
       function removeFriend(pub) {
         const f = findFriend(pub);
         removeFriendLocal(pub);
-        sendDirect(pub, { t: "friend_rem" });
-        if (f) toast("Removed " + f.name);
+        sendDirect(pub, { t: "friend_rem" }, "ss-rem");
+        if (f) toast("Removed " + (f.username ? "@" + f.username : f.name));
         renderPopups();
         renderSoon();
       }
@@ -9263,10 +9527,11 @@ ${SERVERS_CSS}
       function inviteFriend(pub) {
         const f = findFriend(pub);
         if (!f || f.status !== "friend") return false;
+        const label = f.username ? "@" + f.username : f.name;
         if (!inRoom() || S.conn !== "connected") {
           pendingInvitePubs.add(pub);
           if (!S.session) {
-            toast("Creating room & inviting " + f.name + "…", true);
+            toast("Creating room & inviting " + label + "…", true);
             resolveTarget(settings.server).then((u) => {
               if (u.err) {
                 pendingInvitePubs.delete(pub);
@@ -9276,7 +9541,7 @@ ${SERVERS_CSS}
               startSession(u.nostr ? Object.assign(nostrSession("", u.relays), { create: true, mode: settings.createMode }, newRoomRules()) : { url: u.url, label: u.label, code: Nostr.newCode(), create: true, mode: settings.createMode });
             });
           } else {
-            toast("Will invite " + f.name + " as soon as the room connects…", true);
+            toast("Will invite " + label + " as soon as the room connects…", true);
           }
           return true;
         }
@@ -9289,12 +9554,13 @@ ${SERVERS_CSS}
           t: "room_invite",
           invite: INVITE_PAGE + inv,
           title: rm && rm.title ? rm.title : "",
+          username: prof.username,
           name: prof.name,
           avatar: prof.avatar,
           nonce: Math.random().toString(36).slice(2, 10)
         });
         invitedAt.set(pub, Date.now());
-        toast(ok ? "Invited " + f.name + " to your room!" : "Reconnecting to relays — try again in a moment", true);
+        toast(ok ? "Invited " + label + " to your room!" : "Reconnecting to relays — try again in a moment", true);
         renderSoon();
         setTimeout(renderSoon, 4200);
         return ok;
@@ -9306,7 +9572,7 @@ ${SERVERS_CSS}
         incomingInvites.delete(invId);
         dismissedPopups.delete(invId);
         renderPopups();
-        toast("Joining " + inv.name + "'s room…", true);
+        toast("Joining " + (inv.username ? "@" + inv.username : inv.name) + "'s room…", true);
         useInvite(inv.invite);
         renderSoon();
       }
@@ -9336,16 +9602,24 @@ ${SERVERS_CSS}
         return reqs + incomingInvites.size;
       }
 
+      function displayLabel(f) {
+        if (f.username && f.name && f.name.toLowerCase() !== f.username.toLowerCase() && f.name !== "@" + f.username) {
+          return f.name + " (@" + f.username + ")";
+        }
+        return f.username ? "@" + f.username : f.name || shortId(f.pub);
+      }
+
       function renderPopups() {
         if (!frPopups) return;
         const cards = [];
         for (const inv of incomingInvites.values()) {
           if (dismissedPopups.has(inv.id)) continue;
+          const who = inv.username ? "@" + inv.username : inv.name;
           cards.push(`<div class="fr-pop">
             <div class="fr-pop-hd">
-              <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""></div>
+              <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || inv.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""></div>
               <div class="fr-info">
-                <div class="fr-pop-title">${esc(inv.name)} invited you to watch</div>
+                <div class="fr-pop-title">${esc(who)} invited you to watch</div>
                 <div class="fr-pop-sub">${inv.title ? esc(inv.title) : "Watch Together room"}</div>
               </div>
             </div>
@@ -9359,11 +9633,12 @@ ${SERVERS_CSS}
           if (f.status !== "incoming") continue;
           const pid = "req:" + f.pub;
           if (dismissedPopups.has(pid)) continue;
+          const who = f.username ? "@" + f.username : f.name;
           cards.push(`<div class="fr-pop">
             <div class="fr-pop-hd">
-              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
+              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
               <div class="fr-info">
-                <div class="fr-pop-title">Friend request from ${esc(f.name)}</div>
+                <div class="fr-pop-title">Friend request from ${esc(who)}</div>
                 <div class="fr-pop-sub">Accept to invite each other directly in-app</div>
               </div>
             </div>
@@ -9380,20 +9655,49 @@ ${SERVERS_CSS}
         }
       }
 
+      function searchResultsHTML() {
+        if (!searchState.query && !searchState.error) return "";
+        if (searchState.error) return `<div class="note" style="margin-top:6px;color:#f87171">${esc(searchState.error)}</div>`;
+        if (searchState.loading && searchState.results.length === 0) {
+          return `<div class="note" style="margin-top:8px">Searching for "${esc(searchState.query)}"…</div>`;
+        }
+        if (!searchState.loading && searchState.results.length === 0) {
+          return `<div class="note" style="margin-top:8px">No user found for "${esc(searchState.query)}". Make sure your friend set their username in the Friends tab.</div>`;
+        }
+        return `<div class="fr-list" style="margin-top:8px">` +
+          searchState.results.map((r) => {
+            const ex = findFriend(r.pub);
+            let btn;
+            if (ex && ex.status === "friend") btn = `<button class="fr-btn ok" disabled>Friends ✓</button>`;
+            else if (ex && ex.status === "outgoing") btn = `<button class="fr-btn ghost" disabled>Sent</button>`;
+            else if (ex && ex.status === "incoming") btn = `<button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(r.pub)}">Accept</button>`;
+            else btn = `<button class="fr-btn" data-a="addfound" data-pub="${esc(r.pub)}" data-u="${esc(r.username)}" data-n="${esc(r.name)}" data-av="${esc(r.avatar == null ? "" : String(r.avatar))}">Add</button>`;
+            return `<div class="fr-row">
+              <div class="fr-av" style="background:${colorFor(r.pub)}33;color:${colorFor(r.pub)}">${esc((r.username || r.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(r.avatar))}" alt=""></div>
+              <div class="fr-info"><div class="fr-name">@${esc(r.username)}</div><div class="fr-sub">${esc(r.name)}</div></div>
+              <div class="fr-acts">${btn}</div>
+            </div>`;
+          }).join("") + `</div>`;
+      }
+
       function friendsSectionHTML(compactForRoom) {
         const accepted = settings.friends
           .filter((f) => f.status === "friend")
-          .sort((a, b) => Number(isOnline(b.pub)) - Number(isOnline(a.pub)) || a.name.localeCompare(b.name));
+          .sort((a, b) => Number(isOnline(b.pub)) - Number(isOnline(a.pub)) || displayLabel(a).localeCompare(displayLabel(b)));
         const incoming = settings.friends.filter((f) => f.status === "incoming");
         const outgoing = settings.friends.filter((f) => f.status === "outgoing");
         const invs = [...incomingInvites.values()];
         let out = "";
 
+        if (!compactForRoom) {
+          out += searchResultsHTML();
+        }
+
         if (!compactForRoom && invs.length) {
           out += `<div class="sec" style="margin-top:12px">Room invites (${invs.length})</div><div class="fr-list">` +
             invs.map((inv) => `<div class="fr-row">
-              <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""><span class="fr-st watch"></span></div>
-              <div class="fr-info"><div class="fr-name">${esc(inv.name)}</div><div class="fr-sub">${inv.title ? esc(inv.title) : "Invited you to a room"}</div></div>
+              <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || inv.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""><span class="fr-st watch"></span></div>
+              <div class="fr-info"><div class="fr-name">${esc(inv.username ? "@" + inv.username : inv.name)}</div><div class="fr-sub">${inv.title ? esc(inv.title) : "Invited you to a room"}</div></div>
               <div class="fr-acts"><button class="fr-btn ok" data-a="acceptinvite" data-id="${esc(inv.id)}">Join</button><button class="fr-btn del" data-a="declineinvite" data-id="${esc(inv.id)}" title="Dismiss">✕</button></div>
             </div>`).join("") + `</div>`;
         }
@@ -9401,8 +9705,8 @@ ${SERVERS_CSS}
         if (!compactForRoom && incoming.length) {
           out += `<div class="sec" style="margin-top:14px">Friend requests (${incoming.length})</div><div class="fr-list">` +
             incoming.map((f) => `<div class="fr-row">
-              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
-              <div class="fr-info"><div class="fr-name">${esc(f.name)}</div><div class="fr-sub">Wants to be friends</div></div>
+              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
+              <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">Wants to be friends</div></div>
               <div class="fr-acts"><button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button><button class="fr-btn del" data-a="declinefriend" data-pub="${esc(f.pub)}" title="Decline">✕</button></div>
             </div>`).join("") + `</div>`;
         }
@@ -9413,20 +9717,20 @@ ${SERVERS_CSS}
               const st = statusOf(f.pub);
               const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
               return `<div class="fr-row">
-                <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""><span class="fr-st ${st.cls}"></span></div>
-                <div class="fr-info"><div class="fr-name">${esc(f.name)}</div><div class="fr-sub">${esc(st.label)}</div></div>
+                <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""><span class="fr-st ${st.cls}"></span></div>
+                <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">${esc(st.label)}</div></div>
                 <div class="fr-acts"><button class="fr-btn${recentlyInvited ? " ok" : ""}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Remove friend">✕</button>`}</div>
               </div>`;
             }).join("") + `</div>`;
         } else {
-          out += `<div class="note" style="margin-top:8px">${compactForRoom ? "Add friends in the Friends tab to invite them with 1 click." : "No friends added yet. Share your Friend ID below or paste a friend's ID to connect!"}</div>`;
+          out += `<div class="note" style="margin-top:8px">${compactForRoom ? "Add friends in the Friends tab to invite them with 1 click." : "Search for a friend's username above to add them!"}</div>`;
         }
 
         if (!compactForRoom && outgoing.length) {
           out += `<div class="sec" style="margin-top:14px">Sent requests (${outgoing.length})</div><div class="fr-list">` +
             outgoing.map((f) => `<div class="fr-row">
-              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || "?")[0].toUpperCase())}</div>
-              <div class="fr-info"><div class="fr-name">${esc(shortId(f.pub))}</div><div class="fr-sub">Waiting for them to accept…</div></div>
+              <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.username || f.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
+              <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">Waiting for them to accept…</div></div>
               <div class="fr-acts"><button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Cancel request">✕</button></div>
             </div>`).join("") + `</div>`;
         }
@@ -9438,7 +9742,15 @@ ${SERVERS_CSS}
         start,
         myId: () => formatFriendId(myPub),
         myShortId: () => shortId(myPub),
-        addFriend,
+        myUsername: () => normalizeUsername(settings.username),
+        suggestedUsername,
+        isEditingUsername: () => editingUsername || !normalizeUsername(settings.username),
+        setUsername,
+        startEditUsername,
+        cancelEditUsername,
+        publishProfile,
+        searchUsers,
+        addFriendByPub,
         acceptFriend,
         declineFriend,
         removeFriend,
@@ -10302,11 +10614,20 @@ ${SERVERS_CSS}
                 </div>` : tab === "create" ? `
                 <label>Who controls playback</label><select id="mode"><option value="shared">Everyone</option><option value="host">Only me (host)</option></select>
                 ${whereNote()}
-                <button class="btn" data-a="create">Create room</button>` : `
-                <label>Your Friend ID (share once to add)</label>
-                <div class="fr-id-box"><div class="fr-id-code" id="myFriendId">${esc(Friends.myShortId() || "Loading…")}</div><button class="copy" data-a="copyfriendid" id="copyFriendIdBtn">Copy ID</button></div>
-                <label>Add a friend</label>
-                <div class="addr"><input id="friendIdInput" placeholder="Paste friend's SS-… ID" spellcheck="false"><button class="copy" data-a="addfriend">Add</button></div>
+                <button class="btn" data-a="create">Create room</button>` : Friends.isEditingUsername() ? `
+                <div class="fr-setup">
+                  <div class="fr-setup-title">Choose your username</div>
+                  <div class="note" style="margin-bottom:8px">Friends can search this username to add &amp; invite you directly — no codes needed!</div>
+                  <div class="addr"><input id="usernameInput" maxlength="24" placeholder="e.g. mbdr" value="${esc(Friends.myUsername() || Friends.suggestedUsername())}" spellcheck="false"><button class="copy" data-a="saveusername">Save</button></div>
+                  ${Friends.myUsername() ? `<button class="linkbtn" data-a="cancelusername" style="margin-top:6px">Cancel</button>` : ""}
+                </div>
+                <div id="friendsBody"></div>` : `
+                <div class="fr-me-bar">
+                  <div class="fr-me-tag">@${esc(Friends.myUsername())}</div>
+                  <div class="fr-acts"><button class="fr-btn ghost" data-a="editusername">Edit</button></div>
+                </div>
+                <label>Search friends by username</label>
+                <div class="addr fr-search-box"><input id="friendSearchInput" placeholder="Type friend's username…" spellcheck="false"><button class="copy" data-a="searchfriend">Search</button></div>
                 <div id="friendsBody"></div>`}
               <div id="err"></div>`;
         const sel = root.getElementById("mode");
@@ -10346,8 +10667,13 @@ ${SERVERS_CSS}
         const enter = (e) => {
           if (e.key !== "Enter") return;
           const id = e.target.id;
-          if (id === "friendIdInput") {
-            const b = panel.querySelector("[data-a=addfriend]");
+          if (id === "usernameInput") {
+            const b = panel.querySelector("[data-a=saveusername]");
+            if (b) b.click();
+            return;
+          }
+          if (id === "friendSearchInput") {
+            const b = panel.querySelector("[data-a=searchfriend]");
             if (b) b.click();
             return;
           }
@@ -10397,10 +10723,6 @@ ${SERVERS_CSS}
         if (err) setHTML(err, S.conn === "error" && S.connMsg ? `<div class="banner err-box">${esc(S.connMsg)}</div>` : "");
         const fb = root.getElementById("friendsBody");
         if (fb) {
-          const idEl = root.getElementById("myFriendId");
-          if (idEl && Friends.myShortId()) idEl.textContent = Friends.myShortId();
-          const cbtn = root.getElementById("copyFriendIdBtn");
-          if (cbtn && Friends.myId()) cbtn.textContent = copyLabel(Friends.myId(), "Copy ID");
           setHTML(fb, Friends.friendsSectionHTML(false));
         }
         const fTab = panel.querySelector('button[data-tab="friends"]');
@@ -10671,31 +10993,41 @@ ${SERVERS_CSS}
           if (S.room && S.room.media && titlePage(S.room.media.key)) openTitle(S.room.media.key);
           else note("Open room's title: the room has nothing to open");
           break;
-        case "copyfriendid":
-          if (Friends.myId()) copy(Friends.myId());
-          else toast("Friend ID still initializing…", true);
-          break;
-        case "addfriend": {
-          const rawId = val("friendIdInput");
-          if (!rawId) {
-            S.conn = "error";
-            S.connMsg = "Paste your friend's SS-… ID first";
-            render();
-            return;
-          }
-          const res = Friends.addFriend(rawId);
+        case "saveusername": {
+          const u = val("usernameInput");
+          const res = Friends.setUsername(u);
           if (res.err) {
             S.conn = "error";
             S.connMsg = res.err;
             render();
-          } else {
-            const inp = root.getElementById("friendIdInput");
-            if (inp) inp.value = "";
-            toast(res.msg || "Friend request sent!", true);
-            render();
           }
           break;
         }
+        case "editusername":
+          Friends.startEditUsername();
+          break;
+        case "cancelusername":
+          Friends.cancelEditUsername();
+          break;
+        case "searchfriend": {
+          const q = val("friendSearchInput");
+          Friends.searchUsers(q);
+          break;
+        }
+        case "addfound": {
+          if (!t.dataset.pub) break;
+          const avRaw = t.dataset.av;
+          const av = avRaw === "" ? null : /^\d+$/.test(avRaw) ? +avRaw : avRaw;
+          const res = Friends.addFriendByPub(t.dataset.pub, t.dataset.u || "", t.dataset.n || "", av);
+          if (res.err) toast(res.err, true);
+          else toast(res.msg || "Friend request sent!", true);
+          render();
+          break;
+        }
+        case "copyfriendid":
+          if (Friends.myId()) copy(Friends.myId());
+          else toast("Friend ID still initializing…", true);
+          break;
         case "acceptfriend":
           if (t.dataset.pub) Friends.acceptFriend(t.dataset.pub);
           break;
