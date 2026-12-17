@@ -8,6 +8,15 @@
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/QuickShortcuts.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/QuickShortcuts.plugin.js",
       "default": false
+    },
+    {
+      "name": "StremioSync",
+      "author": "LogicalKarma & iiMBdr",
+      "description": "Watch Stremio together with built-in Friends list & 1-click in-app Room Invites (E2EE over Nostr, zero servers).",
+      "version": "1.5.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
+      "default": true
     }
   ],
   "themes": [
