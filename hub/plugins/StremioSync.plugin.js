@@ -2,7 +2,7 @@
  * @name StremioSync
  * @description Watch Stremio together with Username Friend Search, Friends list & 1-click in-app Room Invites (E2EE over Nostr, zero servers).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 1.6.0
+ * @version 1.6.1
  * @author LogicalKarma & iiMBdr
  * @default true
  * @license AGPL-3.0-or-later
@@ -8939,16 +8939,19 @@ ${SERVERS_CSS}
       const INBOX_TAG = "ss-inbox-v1";
       const SOCIAL_RELAYS = [
         "wss://nos.lol",
-        "wss://relay.damus.io",
         "wss://relay.primal.net",
         "wss://nostr.mom",
         "wss://relay.snort.social",
-        "wss://relay.ditto.pub"
+        "wss://relay.ditto.pub",
+        "wss://offchain.pub"
       ];
       const HEX64 = /^[0-9a-f]{64}$/;
-      const ONLINE_TTL = 55e3;
+      const ONLINE_TTL = 75e3;
       const INVITE_TTL = 10 * 60e3;
       const sockets = new Map();
+      const inboxSubIds = new Map(); // ws -> active inbox subId
+      const lastPersistAt = new Map(); // pub -> ms timestamp of last stored 30078 persist
+      let lastPresenceAt = 0;
       const seenEvents = new Map();
       const online = new Map(); // pub -> { at, name, username, avatar, watching, inRoom }
       const incomingInvites = new Map(); // id -> { id, pub, name, avatar, invite, title, at }
@@ -9056,11 +9059,15 @@ ${SERVERS_CSS}
         return sent > 0;
       }
 
-      function sendDirect(targetPub, payload, persistTag) {
+      function sendDirect(targetPub, payload, persistTag, targetWs) {
         if (!mySk || !myPub || !HEX64.test(targetPub) || targetPub === myPub) return false;
         try {
+          const cleanPayload = Object.assign({}, payload);
+          if ((cleanPayload.t === "friend_req" || cleanPayload.t === "friend_acc" || cleanPayload.t === "presence") && !cleanPayload.name) {
+            cleanPayload.name = cleanPayload.username || "Friend";
+          }
           const ck = getConversationKey(mySk, targetPub);
-          const content = v2.encrypt(JSON.stringify(payload), ck);
+          const content = v2.encrypt(JSON.stringify(cleanPayload), ck);
           const nowSec = Math.floor(Date.now() / 1e3);
           const evLive = finalizeEvent({
             created_at: nowSec,
@@ -9068,15 +9075,28 @@ ${SERVERS_CSS}
             tags: [["p", targetPub], ["t", TAG]],
             content
           }, mySk);
-          let ok = broadcastEvent(evLive);
+          const sendEv = (ev) => {
+            if (targetWs) {
+              if (targetWs.readyState === 1) {
+                try { targetWs.send(JSON.stringify(["EVENT", ev])); return true; } catch (e) { return false; }
+              }
+              return false;
+            }
+            return broadcastEvent(ev);
+          };
+          let ok = sendEv(evLive);
           if (persistTag) {
+            // Unified relationship d-tag ensures newer req/acc/rem atomically overwrites stale relay events
+            const dTag = (persistTag === "ss-req" || persistTag === "ss-acc" || persistTag === "ss-rem")
+              ? "ss-rel-" + targetPub
+              : persistTag + "-" + targetPub;
             const evStored = finalizeEvent({
               created_at: nowSec,
               kind: DIR_KIND,
-              tags: [["d", persistTag + "-" + targetPub], ["p", targetPub], ["t", INBOX_TAG]],
+              tags: [["d", dTag], ["p", targetPub], ["t", INBOX_TAG]],
               content
             }, mySk);
-            ok = broadcastEvent(evStored) || ok;
+            ok = sendEv(evStored) || ok;
           }
           return ok;
         } catch (err) {
@@ -9152,14 +9172,29 @@ ${SERVERS_CSS}
         };
       }
 
-      function broadcastPresence() {
+      function broadcastPresence(force, targetWs) {
         if (!mySk || !myPub) return;
+        const now = Date.now();
+        const sendPresenceNow = force || !!targetWs || (now - lastPresenceAt >= 32e3);
+        if (sendPresenceNow && !targetWs) lastPresenceAt = now;
         const prof = myProfilePayload();
         for (const f of settings.friends) {
           if (f.status === "friend") {
-            sendDirect(f.pub, { t: "presence", ...prof });
+            if (sendPresenceNow) {
+              sendDirect(f.pub, { t: "presence", ...prof }, null, targetWs);
+            }
           } else if (f.status === "outgoing") {
-            sendDirect(f.pub, { t: "friend_req", username: prof.username, name: prof.name, avatar: prof.avatar });
+            // Always send live KIND 20692 (so older v1.5.0 clients receive immediately when online)
+            // AND periodically re-persist DIR_KIND 30078 (so offline v1.6.0+ clients never miss it)
+            const lastP = lastPersistAt.get(f.pub) || 0;
+            const shouldPersist = !!targetWs || (now - lastP >= 120e3);
+            if (shouldPersist && !targetWs) lastPersistAt.set(f.pub, now);
+            sendDirect(
+              f.pub,
+              { t: "friend_req", username: prof.username, name: prof.name, avatar: prof.avatar },
+              shouldPersist ? "ss-req" : null,
+              targetWs
+            );
           }
         }
       }
@@ -9312,7 +9347,7 @@ ${SERVERS_CSS}
           if (!isStored) online.set(from, { at: Date.now(), username: fromUser, name: fromName, avatar: fromAvatar, watching: "", inRoom: false });
           if (existing && existing.status === "friend") {
             const prof = myProfilePayload();
-            if (!isStored) sendDirect(from, { t: "friend_acc", username: prof.username, name: prof.name, avatar: prof.avatar });
+            if (!isStored) sendDirect(from, { t: "friend_acc", username: prof.username, name: prof.name, avatar: prof.avatar }, "ss-acc");
             if (fromUser && existing.username !== fromUser) { existing.username = fromUser; save(); }
             if (fromName && existing.name !== fromName) { existing.name = fromName; save(); }
             return;
@@ -9404,21 +9439,33 @@ ${SERVERS_CSS}
         }
       }
 
+      function refreshInboxOnSocket(ws2) {
+        if (!ws2 || ws2.readyState !== 1 || !myPub) return;
+        const prevSub = inboxSubIds.get(ws2);
+        if (prevSub) {
+          try { ws2.send(JSON.stringify(["CLOSE", prevSub])); } catch (e) {}
+        }
+        const subInbox = "ssi-" + Math.random().toString(36).slice(2, 8);
+        inboxSubIds.set(ws2, subInbox);
+        try {
+          ws2.send(JSON.stringify(["REQ", subInbox, { kinds: [DIR_KIND], "#p": [myPub], "#t": [INBOX_TAG], limit: 80 }]));
+        } catch (e) {}
+      }
+
       function connectRelay(url) {
         if (sockets.has(url)) return;
         let ws2;
         try { ws2 = new WebSocket(url); } catch (e) { return; }
         sockets.set(url, ws2);
         const subLive = "ssf-" + Math.random().toString(36).slice(2, 8);
-        const subInbox = "ssi-" + Math.random().toString(36).slice(2, 8);
         ws2.onopen = () => {
           try {
             ws2.send(JSON.stringify(["REQ", subLive, { kinds: [KIND], "#p": [myPub] }]));
-            ws2.send(JSON.stringify(["REQ", subInbox, { kinds: [DIR_KIND], "#p": [myPub], "#t": [INBOX_TAG], limit: 50 }]));
           } catch (e) {}
+          refreshInboxOnSocket(ws2);
           setTimeout(() => {
             if (settings.username) publishProfile();
-            broadcastPresence();
+            broadcastPresence(false, ws2);
           }, 400);
         };
         ws2.onmessage = (m) => {
@@ -9442,6 +9489,7 @@ ${SERVERS_CSS}
           } catch (e) {}
         };
         ws2.onclose = () => {
+          inboxSubIds.delete(ws2);
           if (sockets.get(url) === ws2) sockets.delete(url);
           setTimeout(() => { if (started) connectRelay(url); }, 6e3);
         };
@@ -9458,10 +9506,13 @@ ${SERVERS_CSS}
           for (const [id, inv] of incomingInvites) {
             if (now - inv.at > INVITE_TTL) incomingInvites.delete(id);
           }
-          broadcastPresence();
+          broadcastPresence(false);
           flushPendingInvites();
           renderPopups();
         }, 2e4);
+        setInterval(() => {
+          for (const ws2 of sockets.values()) refreshInboxOnSocket(ws2);
+        }, 45e3);
         setInterval(() => {
           flushPendingInvites();
         }, 1200);
@@ -9490,6 +9541,7 @@ ${SERVERS_CSS}
         const nm = displayName || (u ? "@" + u : "Pending (" + pub.slice(0, 6) + ")");
         upsertFriend(pub, { username: u, name: nm, avatar: avatar ?? null, status: "outgoing" });
         const prof = myProfilePayload();
+        lastPersistAt.set(pub, Date.now());
         sendDirect(pub, { t: "friend_req", username: prof.username, name: prof.name, avatar: prof.avatar }, "ss-req");
         renderSoon();
         return { ok: true, msg: "Friend request sent to " + (u ? "@" + u : nm) + "!" };

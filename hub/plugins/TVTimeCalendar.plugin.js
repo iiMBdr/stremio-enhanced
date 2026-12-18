@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description Clean TV Time-style upcoming schedule (zero empty days) with live Trakt.tv PKCE sync & visual watch stats.
- * @version 2.0.0
+ * @version 2.1.0
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -335,7 +335,7 @@
         }
     }
 
-    async function traktFetch(path, options = {}, retried = false) {
+    async function traktFetchRaw(path, options = {}, retried = false) {
         if (!isTraktConnected()) throw new Error("Trakt not connected");
         await refreshTraktTokenIfNeeded(false);
         const resp = await fetch(`${TRAKT_API}${path}`, {
@@ -347,11 +347,47 @@
         });
         if (resp.status === 401 && !retried && traktConfig.refreshToken) {
             const ok = await refreshTraktTokenIfNeeded(true);
-            if (ok) return traktFetch(path, options, true);
+            if (ok) return traktFetchRaw(path, options, true);
         }
         if (!resp.ok) throw new Error(`Trakt HTTP ${resp.status}`);
+        return resp;
+    }
+
+    async function traktFetch(path, options = {}) {
+        const resp = await traktFetchRaw(path, options);
         if (resp.status === 204) return null;
         return resp.json();
+    }
+
+    // Fetches ALL pages of any paginated Trakt endpoint using X-Pagination-Page-Count (limit up to 250)
+    async function traktFetchAllPages(basePath, limit = 250, maxPages = 20) {
+        const sep = basePath.includes("?") ? "&" : "?";
+        const firstResp = await traktFetchRaw(`${basePath}${sep}page=1&limit=${limit}`);
+        if (firstResp.status === 204) return [];
+        const firstData = await firstResp.json();
+        if (!Array.isArray(firstData)) return [];
+
+        const totalPages = Math.min(
+            maxPages,
+            Math.max(1, parseInt(firstResp.headers.get("X-Pagination-Page-Count") || "1", 10) || 1)
+        );
+        if (totalPages <= 1) return firstData;
+
+        const all = firstData.slice();
+        // Fetch remaining pages in polite batches of 4
+        for (let start = 2; start <= totalPages; start += 4) {
+            const batchNums = [];
+            for (let p = start; p < start + 4 && p <= totalPages; p++) batchNums.push(p);
+            const chunks = await Promise.all(
+                batchNums.map((p) =>
+                    traktFetch(`${basePath}${sep}page=${p}&limit=${limit}`).catch(() => [])
+                )
+            );
+            for (const c of chunks) {
+                if (Array.isArray(c)) all.push(...c);
+            }
+        }
+        return all;
     }
 
     async function fetchTraktProfile() {
@@ -399,22 +435,30 @@
             watchedShowsRaw,
             watchedShowsProgressRaw,
             watchedMoviesRaw,
-            watchlistRaw,
+            watchlistShowsRaw,
+            watchlistMoviesRaw,
             userStatsRaw,
             recentHistoryRaw,
             ratingsRaw,
+            userListsRaw,
         ] = await Promise.all([
             Promise.all(showCalPromises),
-            traktFetch("/sync/watched/shows?extended=full").catch(() => []),
-            traktFetch("/sync/watched/shows?extended=progress").catch(() => []),
-            traktFetch("/sync/watched/movies?extended=full").catch(() => []),
-            traktFetch("/sync/watchlist/shows?extended=full").catch(() => []),
-            userSlug
+            traktFetchAllPages("/sync/watched/shows?extended=full", 250, 20).catch(() => []),
+            traktFetchAllPages("/sync/watched/shows?extended=progress", 250, 20).catch(() => []),
+            traktFetchAllPages("/sync/watched/movies?extended=full", 250, 20).catch(() => []),
+            traktFetchAllPages("/sync/watchlist/shows?extended=full", 250, 10).catch(() => []),
+            traktFetchAllPages("/sync/watchlist/movies?extended=full", 250, 10).catch(() => []),
+            (userSlug
                 ? traktFetch(`/users/${encodeURIComponent(userSlug)}/stats`).catch(() => null)
-                : Promise.resolve(null),
-            traktFetch("/sync/history?limit=100").catch(() => []),
-            traktFetch("/sync/ratings").catch(() => []),
+                : Promise.resolve(null)
+            ).then((r) => r || traktFetch("/users/me/stats").catch(() => null)),
+            traktFetchAllPages("/sync/history", 250, 8).catch(() => []),
+            traktFetchAllPages("/sync/ratings", 250, 10).catch(() => []),
+            userSlug
+                ? traktFetch(`/users/${encodeURIComponent(userSlug)}/lists`).catch(() => [])
+                : Promise.resolve([]),
         ]);
+        const watchlistRaw = watchlistShowsRaw;
 
         const watchedSet = new Set();
         const showsMap = new Map();
@@ -567,23 +611,37 @@
             userStats: userStatsRaw,
             watchedShows: Array.isArray(watchedShowsRaw) ? watchedShowsRaw : [],
             watchedMovies: Array.isArray(watchedMoviesRaw) ? watchedMoviesRaw : [],
-            watchlistShows: Array.isArray(watchlistRaw) ? watchlistRaw : [],
+            watchlistShows: Array.isArray(watchlistShowsRaw) ? watchlistShowsRaw : [],
+            watchlistMovies: Array.isArray(watchlistMoviesRaw) ? watchlistMoviesRaw : [],
             recentHistory: Array.isArray(recentHistoryRaw) ? recentHistoryRaw : [],
             ratingsList: Array.isArray(ratingsRaw) ? ratingsRaw : [],
+            userLists: Array.isArray(userListsRaw) ? userListsRaw : [],
         });
 
         return { episodes, shows: Array.from(showsMap.values()), watchedSet, statsData };
     }
 
-    function buildTraktStats({ userStats, watchedShows, watchedMovies, watchlistShows = [], recentHistory, ratingsList = [] }) {
+    function buildTraktStats({
+        userStats,
+        watchedShows,
+        watchedMovies,
+        watchlistShows = [],
+        watchlistMovies = [],
+        recentHistory = [],
+        ratingsList = [],
+        userLists = [],
+    }) {
         if (!userStats && !watchedShows.length && !watchedMovies.length) return null;
 
-        // Compute exact fallback totals from watchedShows & watchedMovies in case /users/{slug}/stats is unavailable
+        // Compute complete totals across ALL paginated watched shows & movies
         let calcEpWatched = 0;
         let calcEpPlays = 0;
         let calcEpMinutes = 0;
+        let completedShows = 0;
+
         for (const entry of watchedShows) {
             const rt = Number(entry?.show?.runtime || 42);
+            const aired = Number(entry?.show?.aired_episodes || 0);
             let showEps = 0;
             let showPlays = 0;
             if (Array.isArray(entry.seasons)) {
@@ -598,7 +656,9 @@
                 }
             }
             const plays = Math.max(showPlays, Number(entry.plays || 0));
-            calcEpWatched += showEps;
+            const uniqueEps = showEps || plays;
+            if (aired > 0 && uniqueEps >= aired) completedShows++;
+            calcEpWatched += uniqueEps;
             calcEpPlays += plays;
             calcEpMinutes += plays * rt;
         }
@@ -612,32 +672,40 @@
             calcMovieMinutes += plays * rt;
         }
 
+        // Prefer official Trakt /users/{slug}/stats totals when > 0, else full paginated calculations
         const epMinutes = Number(userStats?.episodes?.minutes ?? userStats?.shows?.episodes?.minutes ?? 0) || calcEpMinutes;
         const movieMinutes = Number(userStats?.movies?.minutes ?? 0) || calcMovieMinutes;
         const totalMinutes = epMinutes + movieMinutes;
 
         const episodesWatched =
             Number(userStats?.episodes?.watched ?? userStats?.shows?.episodes?.watched ?? 0) ||
-            calcEpWatched ||
-            calcEpPlays;
+            calcEpWatched;
         const episodePlays =
             Number(userStats?.episodes?.plays ?? userStats?.shows?.episodes?.plays ?? 0) ||
             calcEpPlays ||
             episodesWatched;
-        const showsWatched = Number(userStats?.shows?.watched ?? 0) || watchedShows.length;
-        const showsWatchlist = Number(userStats?.shows?.watchlist ?? 0) || watchlistShows.length;
-        const moviesWatched = Number(userStats?.movies?.watched ?? 0) || watchedMovies.length;
-        const moviePlays = Number(userStats?.movies?.plays ?? 0) || calcMoviePlays || moviesWatched;
-        const moviesWatchlist = Number(userStats?.movies?.watchlist ?? 0);
+        const showsWatched = Math.max(Number(userStats?.shows?.watched ?? 0), watchedShows.length);
+        const showsWatchlist = Math.max(Number(userStats?.shows?.watchlist ?? 0), watchlistShows.length);
+        const moviesWatched = Math.max(Number(userStats?.movies?.watched ?? 0), watchedMovies.length);
+        const moviePlays = Math.max(Number(userStats?.movies?.plays ?? 0), calcMoviePlays, moviesWatched);
+        const moviesWatchlist = Math.max(Number(userStats?.movies?.watchlist ?? 0), watchlistMovies.length);
 
-        // Time breakdown (months = 30d, days, hours)
+        const listsCount = Number(userStats?.lists?.total ?? 0) || userLists.length;
+        const followersCount = Number(userStats?.network?.followers ?? 0);
+        const followingCount = Number(userStats?.network?.following ?? 0);
+        const friendsCount = Number(userStats?.network?.friends ?? 0);
+        const commentsTotal = Number(userStats?.comments?.total ?? 0);
+
+        // Time breakdown (years, months, days, hours)
         const totalHours = Math.floor(totalMinutes / 60);
-        const months = Math.floor(totalHours / (24 * 30));
-        const remAfterMonths = totalHours - months * 24 * 30;
+        const years = Math.floor(totalHours / (24 * 365));
+        const remAfterYears = totalHours - years * 24 * 365;
+        const months = Math.floor(remAfterYears / (24 * 30));
+        const remAfterMonths = remAfterYears - months * 24 * 30;
         const days = Math.floor(remAfterMonths / 24);
         const hours = remAfterMonths % 24;
 
-        // Ratings distribution & average (with fallback to /sync/ratings)
+        // Ratings distribution & average (from /users/{slug}/stats or full paginated /sync/ratings)
         const dist = Object.assign({}, userStats?.ratings?.distribution || {});
         if (Object.keys(dist).length === 0 && ratingsList.length > 0) {
             for (const r of ratingsList) {
@@ -654,10 +722,10 @@
             ratingCountCheck += count;
             ratingBars.push({ score, count });
         }
-        const ratingsTotal = Number(userStats?.ratings?.total || 0) || ratingCountCheck;
+        const ratingsTotal = Math.max(Number(userStats?.ratings?.total || 0), ratingCountCheck);
         const avgRating = ratingCountCheck > 0 ? ratingWeightedSum / ratingCountCheck : 0;
 
-        // Genres breakdown across watched shows + movies
+        // Genres, Networks & Decades across ALL watched shows + movies
         const genreCounts = new Map();
         const networkCounts = new Map();
         const decadeCounts = new Map();
@@ -677,7 +745,7 @@
             }
             if (s.year) {
                 const dec = Math.floor(Number(s.year) / 10) * 10;
-                decadeCounts.set(dec, (decadeCounts.get(dec) || 0) + 1);
+                if (dec >= 1950 && dec <= 2030) decadeCounts.set(dec, (decadeCounts.get(dec) || 0) + 1);
             }
 
             let eps = 0;
@@ -721,7 +789,7 @@
             }
             if (m.year) {
                 const dec = Math.floor(Number(m.year) / 10) * 10;
-                decadeCounts.set(dec, (decadeCounts.get(dec) || 0) + 1);
+                if (dec >= 1950 && dec <= 2030) decadeCounts.set(dec, (decadeCounts.get(dec) || 0) + 1);
             }
         }
 
@@ -734,16 +802,35 @@
 
         const topNetworks = Array.from(networkCounts.entries())
             .sort((a, b) => b[1] - a[1])
-            .slice(0, 6)
+            .slice(0, 8)
             .map(([name, count]) => ({ name, count }));
 
-        // Weekly rhythm & recent 30-day pace from recentHistory
+        const decadeBars = Array.from(decadeCounts.entries())
+            .sort((a, b) => a[0] - b[0])
+            .map(([dec, count]) => ({ label: `${dec}s`, count }));
+
+        // Weekly rhythm, 12-month timeline, streak & recent feed from full paginated history
+        const now = new Date();
+        const currentYear = now.getFullYear();
         const weekdayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         const weekdayCounts = [0, 0, 0, 0, 0, 0, 0];
-        const hourBuckets = [0, 0, 0, 0]; // Night (0-5), Morning (6-11), Afternoon (12-17), Evening (18-23)
+        const hourBuckets = [0, 0, 0, 0];
         let last30Count = 0;
+        let thisYearCount = 0;
         const thirtyDaysAgo = Date.now() - 30 * 86400000;
         const recentFeed = [];
+        const activeDaysSet = new Set();
+
+        // Build last 12 months buckets
+        const monthBuckets = [];
+        const monthIndexByKey = new Map();
+        const monthShortFmt = new Intl.DateTimeFormat("en-US", { month: "short" });
+        for (let i = 11; i >= 0; i--) {
+            const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+            const mk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+            monthIndexByKey.set(mk, monthBuckets.length);
+            monthBuckets.push({ key: mk, label: monthShortFmt.format(d), count: 0 });
+        }
 
         for (const h of recentHistory) {
             if (!h?.watched_at) continue;
@@ -756,8 +843,15 @@
             else if (hr < 18) hourBuckets[2]++;
             else hourBuckets[3]++;
             if (dt.getTime() >= thirtyDaysAgo) last30Count++;
+            if (dt.getFullYear() === currentYear) thisYearCount++;
+            activeDaysSet.add(toLocalYMD(dt));
 
-            if (recentFeed.length < 6) {
+            const mk = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+            if (monthIndexByKey.has(mk)) {
+                monthBuckets[monthIndexByKey.get(mk)].count++;
+            }
+
+            if (recentFeed.length < 8) {
                 if (h.type === "episode" && h.show && h.episode) {
                     const imdb = h.show.ids?.imdb || "";
                     recentFeed.push({
@@ -780,36 +874,45 @@
             }
         }
 
+        // Calculate current daily watch streak (today or yesterday counts as active)
+        let currentStreak = 0;
+        const cursor = startOfLocalDay(now);
+        if (!activeDaysSet.has(toLocalYMD(cursor))) {
+            cursor.setDate(cursor.getDate() - 1);
+        }
+        while (activeDaysSet.has(toLocalYMD(cursor))) {
+            currentStreak++;
+            cursor.setDate(cursor.getDate() - 1);
+        }
+
         const weekdayBars = weekdayLabels.map((label, idx) => ({ label, count: weekdayCounts[idx] }));
         const peakWeekdayIdx = weekdayCounts.indexOf(Math.max(...weekdayCounts));
         const timeOfDayNames = ["Late-Night Owl", "Morning Watcher", "Afternoon Binger", "Prime-Time Viewer"];
         const peakBucketIdx = hourBuckets.indexOf(Math.max(...hourBuckets));
 
-        // Fun Viewer Persona from #1 & #2 genres
         const g1 = topGenres[0]?.genre || "";
         const g2 = topGenres[1]?.genre || "";
         const persona = g1 && g2 ? `${g1} & ${g2} Devotee` : g1 ? `${g1} Enthusiast` : "Screen Explorer";
 
-        // Fun real-world equivalents
         const lotrMarathons = Math.max(1, Math.round(totalHours / 11.4));
         const flightsAroundWorld = Math.max(1, Math.round(totalHours / 45));
         const workWeeks = Math.max(1, Math.round(totalHours / 40));
 
-        // Milestones
         const milestones = [
             { label: "100 Episodes", current: episodesWatched, target: 100 },
-            { label: "500 Episodes", current: episodesWatched, target: 500 },
             { label: "1,000 Episodes", current: episodesWatched, target: 1000 },
-            { label: "2,500 Episodes", current: episodesWatched, target: 2500 },
+            { label: "5,000 Episodes", current: episodesWatched, target: 5000 },
+            { label: "10,000 Episodes", current: episodesWatched, target: 10000 },
+            { label: "50 Series", current: showsWatched, target: 50 },
+            { label: "150 Series", current: showsWatched, target: 150 },
             { label: "50 Movies", current: moviesWatched, target: 50 },
-            { label: "200 Movies", current: moviesWatched, target: 200 },
-            { label: "500 Hours", current: totalHours, target: 500 },
-            { label: "1,500 Hours", current: totalHours, target: 1500 },
+            { label: "2,500 Hours", current: totalHours, target: 2500 },
         ];
 
         return {
             totalMinutes,
             totalHours,
+            years,
             months,
             days,
             hours,
@@ -821,20 +924,31 @@
             episodePlays,
             rewatches: Math.max(0, episodePlays - episodesWatched) + Math.max(0, moviePlays - moviesWatched),
             showsWatched,
+            completedShows,
             showsWatchlist,
             moviesWatched,
             moviePlays,
             moviesWatchlist,
+            listsCount,
+            followersCount,
+            followingCount,
+            friendsCount,
+            commentsTotal,
             ratingsTotal,
             avgRating,
             ratingBars,
             topGenres,
             topNetworks,
-            topShows: topShows.slice(0, 8),
+            decadeBars,
+            monthBuckets,
+            topShows: topShows.slice(0, 12),
             weekdayBars,
             peakDay: weekdayLabels[peakWeekdayIdx] || "Fri",
             viewerRhythm: timeOfDayNames[peakBucketIdx] || "Prime-Time Viewer",
             last30Count,
+            thisYearCount,
+            currentStreak,
+            historySampleSize: recentHistory.length,
             recentFeed,
             persona,
             funFacts: { lotrMarathons, flightsAroundWorld, workWeeks },
@@ -2596,6 +2710,8 @@
         const maxGenre = Math.max(1, ...st.topGenres.map((g) => g.count));
         const maxNet = Math.max(1, ...st.topNetworks.map((n) => n.count));
         const maxWeekday = Math.max(1, ...st.weekdayBars.map((w) => w.count));
+        const maxMonth = Math.max(1, ...(st.monthBuckets || []).map((m) => m.count));
+        const maxDecade = Math.max(1, ...(st.decadeBars || []).map((d) => d.count));
         const maxRating = Math.max(1, ...st.ratingBars.map((r) => r.count));
 
         return `
@@ -2605,7 +2721,12 @@
                         <div class="stats-eyebrow">Total Watch Time · @${escapeHtml(traktConfig.username || "trakt")}</div>
                         <div class="time-odometer">
                             ${
-                                st.months > 0
+                                st.years > 0
+                                    ? `<div class="odo-unit"><span class="odo-val">${st.years}</span><span class="odo-lbl">${st.years === 1 ? "Year" : "Years"}</span></div>`
+                                    : ""
+                            }
+                            ${
+                                st.months > 0 || st.years > 0
                                     ? `<div class="odo-unit"><span class="odo-val">${st.months}</span><span class="odo-lbl">${st.months === 1 ? "Month" : "Months"}</span></div>`
                                     : ""
                             }
@@ -2613,14 +2734,14 @@
                             <div class="odo-unit"><span class="odo-val">${st.hours}</span><span class="odo-lbl">${st.hours === 1 ? "Hour" : "Hours"}</span></div>
                         </div>
                         <div style="margin-top:8px;font-size:12.5px;color:var(--text-3);font-variant-numeric:tabular-nums;">
-                            ${formatNum(st.totalHours)} hours · ${formatNum(st.totalMinutes)} minutes across ${formatNum(st.episodesWatched)} episodes &amp; ${formatNum(st.moviesWatched)} movies
+                            ${formatNum(st.totalHours)} hours · ${formatNum(st.totalMinutes)} minutes across ${formatNum(st.episodesWatched)} episodes, ${formatNum(st.showsWatched)} series &amp; ${formatNum(st.moviesWatched)} movies
                         </div>
                     </div>
 
                     <div class="persona-pill">
                         <span class="persona-kicker">Viewer Profile</span>
                         <span class="persona-name">${escapeHtml(st.persona)}</span>
-                        <span class="persona-sub">${escapeHtml(st.viewerRhythm)} · Peak day: ${escapeHtml(st.peakDay)}</span>
+                        <span class="persona-sub">${escapeHtml(st.viewerRhythm)} · Peak: ${escapeHtml(st.peakDay)}${st.currentStreak > 1 ? ` · ${st.currentStreak}d streak` : ""}</span>
                     </div>
                 </div>
 
@@ -2642,11 +2763,16 @@
                 </div>
             </div>
 
-            <div class="kpi-grid">
+            <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));">
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Episodes Watched</span>${ICONS.tv}</div>
                     <div class="kpi-val">${formatNum(st.episodesWatched)}</div>
-                    <div class="kpi-sub">${formatNum(st.episodePlays)} total plays · ${formatNum(st.showsWatched)} shows</div>
+                    <div class="kpi-sub">${formatNum(st.episodePlays)} plays · ${formatNum(Math.round(st.epMinutes / 60))}h total</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-head"><span>Series Tracked</span>${ICONS.award}</div>
+                    <div class="kpi-val">${formatNum(st.showsWatched)}</div>
+                    <div class="kpi-sub">${formatNum(st.completedShows)} completed · ${formatNum(st.showsWatchlist)} in watchlist</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Movies Watched</span>${ICONS.film}</div>
@@ -2654,22 +2780,55 @@
                     <div class="kpi-sub">${formatNum(st.moviePlays)} plays · ${formatNum(st.moviesWatchlist)} in watchlist</div>
                 </div>
                 <div class="kpi-card">
-                    <div class="kpi-head"><span>Last 30 Days</span>${ICONS.flame}</div>
-                    <div class="kpi-val">${formatNum(st.last30Count)}</div>
-                    <div class="kpi-sub">${formatNum(st.rewatches)} lifetime rewatches</div>
+                    <div class="kpi-head"><span>Activity &amp; Pace</span>${ICONS.flame}</div>
+                    <div class="kpi-val">${formatNum(st.last30Count)}<span style="font-size:13px;color:var(--text-3);font-weight:600;"> / 30d</span></div>
+                    <div class="kpi-sub">${formatNum(st.thisYearCount)} this year · ${formatNum(st.rewatches)} rewatches</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Average Rating</span>${ICONS.star}</div>
                     <div class="kpi-val">${st.ratingsTotal > 0 ? st.avgRating.toFixed(1) : "—"}<span style="font-size:15px;color:var(--text-3);font-weight:600;">${st.ratingsTotal > 0 ? " / 10" : ""}</span></div>
                     <div class="kpi-sub">${st.ratingsTotal > 0 ? `${formatNum(st.ratingsTotal)} titles rated` : "No ratings on Trakt yet"}</div>
                 </div>
+                <div class="kpi-card">
+                    <div class="kpi-head"><span>Trakt Profile</span>${ICONS.clock}</div>
+                    <div class="kpi-val">${formatNum(st.showsWatchlist + st.moviesWatchlist)}<span style="font-size:13px;color:var(--text-3);font-weight:600;"> saved</span></div>
+                    <div class="kpi-sub">${formatNum(st.listsCount)} lists · ${formatNum(st.followersCount)} followers · ${formatNum(st.followingCount)} following</div>
+                </div>
             </div>
+
+            ${
+                st.monthBuckets && st.monthBuckets.some((m) => m.count > 0)
+                    ? `
+                    <div class="panel" style="margin-bottom:18px;">
+                        <div class="panel-head">
+                            <div class="panel-title">Last 12 Months Activity</div>
+                            <div class="panel-sub">${formatNum(st.thisYearCount)} plays in ${new Date().getFullYear()}</div>
+                        </div>
+                        <div class="vchart">
+                            ${st.monthBuckets
+                                .map((m) => {
+                                    const hPct = m.count > 0 ? Math.max(10, Math.round((m.count / maxMonth) * 100)) : 4;
+                                    const isPeak = m.count > 0 && m.count === maxMonth;
+                                    return `
+                                        <div class="vcol ${isPeak ? "peak" : ""}">
+                                            <span class="vval">${m.count || ""}</span>
+                                            <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                            <span class="vlbl">${escapeHtml(m.label)}</span>
+                                        </div>
+                                    `;
+                                })
+                                .join("")}
+                        </div>
+                    </div>
+                    `
+                    : ""
+            }
 
             <div class="charts-grid">
                 <div class="panel">
                     <div class="panel-head">
                         <div class="panel-title">Top Genres</div>
-                        <div class="panel-sub">Shows &amp; Movies</div>
+                        <div class="panel-sub">All Shows &amp; Movies</div>
                     </div>
                     <div class="hbar-list">
                         ${
@@ -2697,7 +2856,7 @@
                 <div class="panel">
                     <div class="panel-head">
                         <div class="panel-title">Weekly Watch Rhythm</div>
-                        <div class="panel-sub">Peak: ${escapeHtml(st.peakDay)}</div>
+                        <div class="panel-sub">Peak: ${escapeHtml(st.peakDay)} (${formatNum(st.historySampleSize)} plays)</div>
                     </div>
                     <div class="vchart">
                         ${st.weekdayBars
@@ -2723,7 +2882,7 @@
                     <div class="panel" style="margin-bottom:18px;">
                         <div class="panel-head">
                             <div class="panel-title">Most-Watched Series</div>
-                            <div class="panel-sub">By episodes watched</div>
+                            <div class="panel-sub">Top ${st.topShows.length} by episodes watched</div>
                         </div>
                         <div class="top-shows-grid">
                             ${st.topShows
@@ -2736,7 +2895,12 @@
                                         </div>
                                         <div class="top-show-info">
                                             <div class="top-show-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-                                            <div class="top-show-stat">${formatNum(s.episodes)} eps · ~${formatNum(s.hours)}h</div>
+                                            <div class="top-show-stat">${formatNum(s.episodes)} eps · ~${formatNum(s.hours)}h${s.completion ? ` · ${s.completion}%` : ""}</div>
+                                            ${
+                                                s.completion > 0
+                                                    ? `<div class="ms-bar" style="margin-top:5px;height:3px;"><div class="ms-fill" style="width:${s.completion}%;background:${s.completion >= 100 ? "var(--emerald)" : "var(--accent)"}"></div></div>`
+                                                    : ""
+                                            }
                                         </div>
                                     </div>
                                 `
@@ -2749,61 +2913,73 @@
             }
 
             <div class="charts-grid">
-                ${
-                    st.ratingsTotal > 0
-                        ? `
-                        <div class="panel">
-                            <div class="panel-head">
-                                <div class="panel-title">Rating Distribution</div>
-                                <div class="panel-sub">Avg ${st.avgRating.toFixed(2)}</div>
-                            </div>
-                            <div class="vchart">
-                                ${st.ratingBars
-                                    .map((r) => {
-                                        const hPct = r.count > 0 ? Math.max(10, Math.round((r.count / maxRating) * 100)) : 4;
-                                        const isPeak = r.count > 0 && r.count === maxRating;
-                                        return `
-                                            <div class="vcol ${isPeak ? "peak" : ""}">
-                                                <span class="vval">${r.count || ""}</span>
-                                                <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
-                                                <span class="vlbl">${r.score}</span>
-                                            </div>
-                                        `;
-                                    })
-                                    .join("")}
-                            </div>
-                        </div>
-                        `
-                        : `
-                        <div class="panel">
-                            <div class="panel-head">
-                                <div class="panel-title">Top Networks</div>
-                                <div class="panel-sub">From your watched series</div>
-                            </div>
-                            <div class="hbar-list">
-                                ${
-                                    st.topNetworks.length
-                                        ? st.topNetworks
-                                              .map((n) => {
-                                                  const pct = Math.max(8, Math.round((n.count / maxNet) * 100));
-                                                  return `
-                                                      <div class="hbar-item">
-                                                          <div class="hbar-top">
-                                                              <span class="hbar-name">${escapeHtml(n.name)}</span>
-                                                              <span class="hbar-count">${formatNum(n.count)} shows</span>
-                                                          </div>
-                                                          <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:var(--sky)"></div></div>
-                                                      </div>
-                                                  `;
-                                              })
-                                              .join("")
-                                        : `<div style="color:var(--text-3);font-size:12.5px;">No network data available yet.</div>`
-                                }
-                            </div>
-                        </div>
-                        `
-                }
+                <div class="panel">
+                    <div class="panel-head">
+                        <div class="panel-title">Top Networks</div>
+                        <div class="panel-sub">All watched series</div>
+                    </div>
+                    <div class="hbar-list">
+                        ${
+                            st.topNetworks.length
+                                ? st.topNetworks
+                                      .map((n) => {
+                                          const pct = Math.max(8, Math.round((n.count / maxNet) * 100));
+                                          return `
+                                              <div class="hbar-item">
+                                                  <div class="hbar-top">
+                                                      <span class="hbar-name">${escapeHtml(n.name)}</span>
+                                                      <span class="hbar-count">${formatNum(n.count)} shows</span>
+                                                  </div>
+                                                  <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:var(--sky)"></div></div>
+                                              </div>
+                                          `;
+                                      })
+                                      .join("")
+                                : `<div style="color:var(--text-3);font-size:12.5px;">No network data available yet.</div>`
+                        }
+                    </div>
+                </div>
 
+                <div class="panel">
+                    <div class="panel-head">
+                        <div class="panel-title">${st.ratingsTotal > 0 ? "Rating Distribution" : "Release Decades"}</div>
+                        <div class="panel-sub">${st.ratingsTotal > 0 ? `Avg ${st.avgRating.toFixed(2)} / 10` : "All watched titles"}</div>
+                    </div>
+                    <div class="vchart">
+                        ${
+                            st.ratingsTotal > 0
+                                ? st.ratingBars
+                                      .map((r) => {
+                                          const hPct = r.count > 0 ? Math.max(10, Math.round((r.count / maxRating) * 100)) : 4;
+                                          const isPeak = r.count > 0 && r.count === maxRating;
+                                          return `
+                                              <div class="vcol ${isPeak ? "peak" : ""}">
+                                                  <span class="vval">${r.count || ""}</span>
+                                                  <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                                  <span class="vlbl">${r.score}</span>
+                                              </div>
+                                          `;
+                                      })
+                                      .join("")
+                                : (st.decadeBars || [])
+                                      .map((d) => {
+                                          const hPct = d.count > 0 ? Math.max(10, Math.round((d.count / maxDecade) * 100)) : 4;
+                                          const isPeak = d.count > 0 && d.count === maxDecade;
+                                          return `
+                                              <div class="vcol ${isPeak ? "peak" : ""}">
+                                                  <span class="vval">${d.count || ""}</span>
+                                                  <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                                  <span class="vlbl">${escapeHtml(d.label)}</span>
+                                              </div>
+                                          `;
+                                      })
+                                      .join("")
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <div class="charts-grid">
                 <div class="panel">
                     <div class="panel-head">
                         <div class="panel-title">Recently Logged</div>
@@ -2830,30 +3006,30 @@
                         }
                     </div>
                 </div>
-            </div>
 
-            <div class="panel">
-                <div class="panel-head">
-                    <div class="panel-title" style="display:inline-flex;align-items:center;gap:7px;">${ICONS.award}<span>Milestones</span></div>
-                    <div class="panel-sub">${st.milestones.filter((m) => m.current >= m.target).length} / ${st.milestones.length} unlocked</div>
-                </div>
-                <div class="milestones-grid">
-                    ${st.milestones
-                        .map((m) => {
-                            const done = m.current >= m.target;
-                            const pct = Math.min(100, Math.round((m.current / m.target) * 100));
-                            return `
-                                <div class="milestone ${done ? "done" : ""}">
-                                    <div class="ms-top">
-                                        <span>${escapeHtml(m.label)}</span>
-                                        <span>${done ? ICONS.check : `${pct}%`}</span>
+                <div class="panel">
+                    <div class="panel-head">
+                        <div class="panel-title" style="display:inline-flex;align-items:center;gap:7px;">${ICONS.award}<span>Milestones</span></div>
+                        <div class="panel-sub">${st.milestones.filter((m) => m.current >= m.target).length} / ${st.milestones.length} unlocked</div>
+                    </div>
+                    <div class="milestones-grid">
+                        ${st.milestones
+                            .map((m) => {
+                                const done = m.current >= m.target;
+                                const pct = Math.min(100, Math.round((m.current / m.target) * 100));
+                                return `
+                                    <div class="milestone ${done ? "done" : ""}">
+                                        <div class="ms-top">
+                                            <span>${escapeHtml(m.label)}</span>
+                                            <span>${done ? ICONS.check : `${pct}%`}</span>
+                                        </div>
+                                        <div class="ms-bar"><div class="ms-fill" style="width:${pct}%"></div></div>
+                                        <div class="ms-sub">${formatNum(Math.min(m.current, m.target))} / ${formatNum(m.target)}</div>
                                     </div>
-                                    <div class="ms-bar"><div class="ms-fill" style="width:${pct}%"></div></div>
-                                    <div class="ms-sub">${formatNum(Math.min(m.current, m.target))} / ${formatNum(m.target)}</div>
-                                </div>
-                            `;
-                        })
-                        .join("")}
+                                `;
+                            })
+                            .join("")}
+                    </div>
                 </div>
             </div>
         `;
