@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description Clean TV Time-style upcoming schedule (zero empty days) with live Trakt.tv PKCE sync & visual watch stats.
- * @version 2.1.0
+ * @version 2.4.0
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -39,6 +39,10 @@
         close: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
         eyeOff: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
         chevron: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
+        chevronDown: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+        heart: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`,
+        comment: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><circle cx="8.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1" fill="currentColor" stroke="none"/></svg>`,
+        commentsLip: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><circle cx="8.5" cy="12" r="1.05" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.05" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1.05" fill="currentColor" stroke="none"/></svg>`,
         external: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
         clock: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
         tv: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>`,
@@ -103,6 +107,8 @@
         shows: [],
         traktWatchedSet: new Set(),
         stats: null, // Computed rich stats payload
+        openCurtains: new Map(), // epKey -> { scope: "episode"|"show", sort: "likes"|"newest"|"highest" }
+        lightboxUrl: "",
         showTraktModal: false,
         traktAuthFlow: null,
         toast: null,
@@ -111,6 +117,7 @@
     };
 
     const cinemetaCache = { ts: 0, key: "", metas: [] };
+    const commentsCache = new Map(); // cacheKey -> { ts, comments, epInfo, loading, error }
 
     function savePrefs() {
         writeJSON(STORAGE_KEYS.PREFS, prefs);
@@ -972,6 +979,281 @@
                   };
         await traktFetch(endpoint, { method: "POST", body: JSON.stringify(body) });
         return true;
+    }
+
+    // -------------------- Trakt Episode & Show Comments + Media Parser --------------------
+    const resolvedMediaCache = new Map(); // pageUrl -> direct media url or ""
+
+    function isVideoMediaUrl(url) {
+        return /\.(?:mp4|webm)(?:[?#]|$)/i.test(String(url || ""));
+    }
+
+    function normalizeMediaCandidate(rawUrl) {
+        if (!rawUrl) return null;
+        let u = String(rawUrl).trim().replace(/^<|>$/g, "").replace(/[).,;!?]+$/, "");
+        if (!/^https?:\/\//i.test(u)) return null;
+
+        // Imgur .gifv -> .mp4
+        if (/^https?:\/\/i\.imgur\.com\/[^/?#]+\.gifv(?:[?#].*)?$/i.test(u)) {
+            return { url: u.replace(/\.gifv([?#].*)?$/i, ".mp4"), needsResolve: false };
+        }
+
+        // Giphy page or embed URLs -> direct GIF
+        const giphyPage = u.match(
+            /^https?:\/\/(?:www\.)?giphy\.com\/(?:gifs|embed)\/(?:[^/?#]*-)?([A-Za-z0-9]+)(?:[/?#].*)?$/i
+        );
+        if (giphyPage) {
+            return { url: `https://media.giphy.com/media/${giphyPage[1]}/giphy.gif`, needsResolve: false };
+        }
+
+        // Page URLs that need OpenGraph resolution (Tenor view, Klipy page, gph.is, imgur page)
+        if (
+            /^https?:\/\/(?:www\.)?(?:tenor\.com\/view\/|klipy\.com\/gifs\/|gph\.is\/|imgur\.com\/(?!a\/|gallery\/)[A-Za-z0-9]+(?:[/?#]|$))/i.test(
+                u
+            )
+        ) {
+            const cached = resolvedMediaCache.get(u);
+            if (cached) return { url: cached, needsResolve: false };
+            return { url: u, needsResolve: true };
+        }
+
+        return { url: u, needsResolve: false };
+    }
+
+    async function resolveExternalMediaPage(pageUrl) {
+        if (resolvedMediaCache.has(pageUrl)) return resolvedMediaCache.get(pageUrl);
+        try {
+            const resp = await fetch(pageUrl, { method: "GET", credentials: "omit" });
+            if (!resp.ok) {
+                resolvedMediaCache.set(pageUrl, "");
+                return "";
+            }
+            const ct = String(resp.headers.get("content-type") || "");
+            if (/^(?:image|video)\//i.test(ct)) {
+                resolvedMediaCache.set(pageUrl, resp.url || pageUrl);
+                return resp.url || pageUrl;
+            }
+            const html = await resp.text();
+            // Look for og:image / twitter:image / contentUrl (prefer .gif / .webp / .mp4)
+            const patterns = [
+                /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["'](https?:\/\/[^"']+)["']/i,
+                /<meta[^>]+content=["'](https?:\/\/[^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+                /<meta[^>]+name=["']twitter:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/i,
+                /<meta[^>]+content=["'](https?:\/\/[^"']+)["'][^>]+name=["']twitter:image["']/i,
+                /"contentUrl"\s*:\s*"(https?:\/\/[^"]+)"/i,
+            ];
+            for (const re of patterns) {
+                const m = html.match(re);
+                if (m && m[1]) {
+                    const resolved = m[1].replace(/&amp;/g, "&").replace(/\\\//g, "/");
+                    resolvedMediaCache.set(pageUrl, resolved);
+                    return resolved;
+                }
+            }
+        } catch {}
+        resolvedMediaCache.set(pageUrl, "");
+        return "";
+    }
+
+    function hydratePendingCurtainMedia(rootEl) {
+        if (!rootEl) return;
+        const nodes = rootEl.querySelectorAll("[data-resolve-media]");
+        nodes.forEach((node) => {
+            const pageUrl = node.getAttribute("data-resolve-media");
+            if (!pageUrl || node.dataset.resolving === "1") return;
+            node.dataset.resolving = "1";
+            resolveExternalMediaPage(pageUrl).then((directUrl) => {
+                if (!node.isConnected) return;
+                if (!directUrl) {
+                    node.remove();
+                    return;
+                }
+                if (isVideoMediaUrl(directUrl)) {
+                    const vid = document.createElement("video");
+                    vid.className = "c-media-video";
+                    vid.src = directUrl;
+                    vid.autoplay = true;
+                    vid.loop = true;
+                    vid.muted = true;
+                    vid.playsInline = true;
+                    vid.setAttribute("data-zoom-video", directUrl);
+                    node.replaceWith(vid);
+                } else {
+                    const img = document.createElement("img");
+                    img.className = "c-media-img";
+                    img.src = directUrl;
+                    img.referrerPolicy = "no-referrer";
+                    img.loading = "lazy";
+                    img.decoding = "async";
+                    img.alt = "";
+                    img.setAttribute("data-zoom-img", directUrl);
+                    img.onerror = () => img.remove();
+                    node.replaceWith(img);
+                }
+            });
+        });
+    }
+
+    function parseTraktCommentBody(rawText, commentObj = null) {
+        let text = String(rawText || "");
+        const media = [];
+        const seenUrls = new Set();
+
+        const addMedia = (rawUrl) => {
+            const cand = normalizeMediaCandidate(rawUrl);
+            if (!cand || seenUrls.has(cand.url)) return;
+            seenUrls.add(cand.url);
+            media.push(cand);
+        };
+
+        // 0. Native Trakt API GIF / media fields (Trakt's official Klipy GIF picker stores it in comment.gif.url!)
+        if (commentObj && typeof commentObj === "object") {
+            if (commentObj.gif) {
+                if (typeof commentObj.gif === "string") addMedia(commentObj.gif);
+                else if (commentObj.gif.url) addMedia(commentObj.gif.url);
+                else if (commentObj.gif.gif?.url) addMedia(commentObj.gif.gif.url);
+            }
+            if (Array.isArray(commentObj.gifs)) {
+                for (const g of commentObj.gifs) addMedia(typeof g === "string" ? g : g?.url);
+            }
+            if (Array.isArray(commentObj.images)) {
+                for (const im of commentObj.images) addMedia(typeof im === "string" ? im : im?.url || im?.full);
+            }
+            if (Array.isArray(commentObj.attachments)) {
+                for (const at of commentObj.attachments) addMedia(typeof at === "string" ? at : at?.url);
+            }
+        }
+
+        // 1. Linked Markdown images: [![alt](imgUrl)](linkUrl)
+        text = text.replace(
+            /\[!\[[^\]]*\]\(\s*<?(https?:\/\/[^\s)>]+)>?(?:\s+["'][^"']*["'])?\s*\)\]\(\s*https?:\/\/[^\s)]+\s*\)/gi,
+            (_, url) => {
+                addMedia(url);
+                return "";
+            }
+        );
+
+        // 2. Markdown images: ![alt](url) or ![alt](<url>) or ![alt](url "title")
+        text = text.replace(
+            /!\[[^\]]*\]\(\s*<?(https?:\/\/[^\s)>]+)>?(?:\s+["'][^"']*["'])?\s*\)/gi,
+            (_, url) => {
+                addMedia(url);
+                return "";
+            }
+        );
+
+        // 3. HTML <img src="..."> and <video src="...">
+        text = text.replace(/<(?:img|video)[^>]+src=["'](https?:\/\/[^"']+)["'][^>]*>/gi, (_, url) => {
+            addMedia(url);
+            return "";
+        });
+
+        // 4. BBCode [img]url[/img]
+        text = text.replace(/\[img\](https?:\/\/[^\s[\]]+)\[\/img\]/gi, (_, url) => {
+            addMedia(url);
+            return "";
+        });
+
+        // 5. Markdown links pointing directly to image/GIF hosts: [label](url)
+        const mediaUrlPattern =
+            /^(?:https?:\/\/(?:(?:www\.)?giphy\.com\/(?:gifs|embed)\/[^\s<>()]+|(?:media\d*|i)\.giphy\.com\/[^\s<>()]+|gph\.is\/[^\s<>()]+|static\.klipy\.com\/[^\s<>()]+|(?:www\.)?klipy\.com\/gifs\/[^\s<>()]+|(?:media\d*|c)\.tenor\.com\/[^\s<>()]+|(?:www\.)?tenor\.com\/view\/[^\s<>()]+|i\.imgur\.com\/[^\s<>()]+|(?:www\.)?imgur\.com\/(?!a\/|gallery\/)[A-Za-z0-9]+(?:[/?#][^\s<>()]*)?|i\.ibb\.co\/[^\s<>()]+|i\.postimg\.cc\/[^\s<>()]+|pbs\.twimg\.com\/media\/[^\s<>()]+|(?:i|preview)\.redd\.it\/[^\s<>()]+|image\.tmdb\.org\/t\/p\/[^\s<>()]+|(?:walter(?:-r2)?|images)\.trakt\.tv\/[^\s<>()]+|(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/[^\s<>()]+|[^\s<>()]+\.(?:gif|gifv|jpe?g|png|webp|avif|mp4|webm)(?:\?[^\s<>()]*)?))$/i;
+
+        text = text.replace(/\[([^\]]+)\]\(\s*<?(https?:\/\/[^\s)>]+)>?(?:\s+["'][^"']*["'])?\s*\)/gi, (full, label, url) => {
+            if (mediaUrlPattern.test(url)) {
+                addMedia(url);
+                return "";
+            }
+            return full;
+        });
+
+        // 6. Bare image / GIF / Klipy / Giphy / Tenor / Imgur / Reddit / TMDB / Discord URLs
+        text = text.replace(
+            /https?:\/\/(?:(?:www\.)?giphy\.com\/(?:gifs|embed)\/[^\s<>()]+|(?:media\d*|i)\.giphy\.com\/[^\s<>()]+|gph\.is\/[^\s<>()]+|static\.klipy\.com\/[^\s<>()]+|(?:www\.)?klipy\.com\/gifs\/[^\s<>()]+|(?:media\d*|c)\.tenor\.com\/[^\s<>()]+|(?:www\.)?tenor\.com\/view\/[^\s<>()]+|i\.imgur\.com\/[^\s<>()]+|(?:www\.)?imgur\.com\/(?!a\/|gallery\/)[A-Za-z0-9]+(?:[/?#][^\s<>()]*)?|i\.ibb\.co\/[^\s<>()]+|i\.postimg\.cc\/[^\s<>()]+|pbs\.twimg\.com\/media\/[^\s<>()]+|(?:i|preview)\.redd\.it\/[^\s<>()]+|image\.tmdb\.org\/t\/p\/[^\s<>()]+|(?:walter(?:-r2)?|images)\.trakt\.tv\/[^\s<>()]+|(?:cdn\.discordapp\.com|media\.discordapp\.net)\/attachments\/[^\s<>()]+|[^\s<>()]+\.(?:gif|gifv|jpe?g|png|webp|avif|mp4|webm)(?:\?[^\s<>()]*)?)/gi,
+            (match) => {
+                addMedia(match);
+                return "";
+            }
+        );
+
+        // Escape remaining text safely, then apply clean formatting & inline [spoiler] pills
+        let html = escapeHtml(text.trim());
+        html = html.replace(/\[spoiler\]([\s\S]*?)\[\/spoiler\]/gi, (_, inner) => {
+            return `<span class="c-inline-spoiler" data-reveal-inline="1" title="Click to reveal spoiler">${inner}</span>`;
+        });
+        html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi, (_, label, href) => {
+            return `<a class="c-ext-link" href="${href}" data-open-ext="${href}">${label}</a>`;
+        });
+        html = html.replace(/(?:^|\n)&gt;\s?([^\n]+)/g, (_, q) => `\n<blockquote class="c-quote">${q}</blockquote>`);
+        html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+        html = html.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+        html = html.replace(/\n{3,}/g, "\n\n").replace(/\n/g, "<br>");
+        html = html.replace(/^(?:<br>)+|(?:<br>)+$/g, "");
+
+        return { html, media };
+    }
+
+    function formatTimeAgo(isoStr) {
+        if (!isoStr) return "";
+        const dt = new Date(isoStr);
+        if (Number.isNaN(dt.getTime())) return "";
+        const sec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+        if (sec < 60) return "just now";
+        if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+        if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+        const days = Math.floor(sec / 86400);
+        if (days < 30) return `${days}d ago`;
+        if (days < 365) return `${Math.floor(days / 30)}mo ago`;
+        return `${Math.floor(days / 365)}y ago`;
+    }
+
+    function getCommentCacheKey(ep, scope, sort) {
+        return scope === "show"
+            ? `show:${ep.imdb}:${sort}`
+            : `ep:${ep.imdb}:${ep.season}:${ep.episode}:${sort}`;
+    }
+
+    async function loadEpisodeComments(ep, scope = "episode", sort = "likes") {
+        const key = getCommentCacheKey(ep, scope, sort);
+        const cached = commentsCache.get(key);
+        if (cached && !cached.loading && Date.now() - cached.ts < 5 * 60 * 1000) {
+            return cached;
+        }
+
+        const entry = { ts: Date.now(), comments: [], epInfo: cached?.epInfo || null, loading: true, error: "" };
+        commentsCache.set(key, entry);
+        updateCurtainDOM(ep.key);
+
+        try {
+            const commentsPath =
+                scope === "show"
+                    ? `/shows/${encodeURIComponent(ep.imdb)}/comments/${sort}?extended=full,images&limit=25`
+                    : `/shows/${encodeURIComponent(ep.imdb)}/seasons/${ep.season}/episodes/${ep.episode}/comments/${sort}?extended=full,images&limit=25`;
+
+            const epInfoPromise =
+                !entry.epInfo
+                    ? traktFetch(`/shows/${encodeURIComponent(ep.imdb)}/seasons/${ep.season}/episodes/${ep.episode}?extended=full`).catch(() => null)
+                    : Promise.resolve(entry.epInfo);
+
+            const [commentsRaw, epInfo] = await Promise.all([
+                traktFetch(commentsPath).catch((err) => {
+                    if (/\b404\b/.test(String(err?.message || ""))) return [];
+                    throw err;
+                }),
+                epInfoPromise,
+            ]);
+
+            entry.comments = Array.isArray(commentsRaw) ? commentsRaw : [];
+            entry.epInfo = epInfo;
+            entry.loading = false;
+            entry.ts = Date.now();
+        } catch (err) {
+            entry.loading = false;
+            entry.error = err?.message || "Could not load Trakt comments";
+        }
+
+        commentsCache.set(key, entry);
+        updateCurtainDOM(ep.key);
+        return entry;
     }
 
     // -------------------- Stremio Library + Cinemeta Fetcher --------------------
@@ -1922,6 +2204,629 @@
         .ep-banner:hover .circle-btn.subtle { opacity: 0.78; }
         .ep-banner:hover .circle-btn.subtle:hover { opacity: 1; color: var(--coral); border-color: rgba(251, 113, 133, 0.45); }
 
+        /* Hover-Reveal Dramatic Behind-Card Comments Lip + Blended Expanded Hero + Minimal Premium Square Comments */
+        .banner-list {
+            position: relative;
+        }
+        .ep-item-wrap {
+            position: relative;
+            border-radius: 16px;
+            border: 1px solid transparent;
+            transition:
+                opacity 0.32s ease,
+                filter 0.32s ease,
+                transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+                box-shadow 0.34s ease,
+                border-color 0.3s ease,
+                background-color 0.3s ease;
+        }
+        .ep-item-wrap .ep-banner {
+            position: relative;
+            z-index: 3;
+            transition:
+                min-height 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+                padding 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 0.22s ease,
+                box-shadow 0.22s ease,
+                transform 0.22s ease,
+                background-color 0.3s ease;
+        }
+        .ep-banner-poster,
+        .ep-banner-show {
+            transition: width 0.38s cubic-bezier(0.22, 1, 0.36, 1), height 0.38s cubic-bezier(0.22, 1, 0.36, 1), font-size 0.34s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease;
+        }
+        .ep-item-wrap:hover {
+            z-index: 10;
+        }
+        .banner-list.has-focus .ep-item-wrap:not(.is-open) {
+            opacity: 0.24;
+            filter: saturate(0.5) blur(0.8px);
+            transform: scale(0.992);
+        }
+        .banner-list.has-focus .ep-item-wrap:not(.is-open):hover {
+            opacity: 0.78;
+            filter: saturate(0.9) blur(0);
+            transform: scale(1);
+        }
+
+        /* Shared seamless blended hero backdrop (extends from expanded header & dissolves smoothly into comments) */
+        .ep-open-backdrop {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 360px;
+            z-index: 1;
+            background-size: cover;
+            background-position: center 22%;
+            opacity: 0;
+            pointer-events: none;
+            -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.72) 40%, rgba(0, 0, 0, 0.22) 72%, transparent 100%);
+            mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.72) 40%, rgba(0, 0, 0, 0.22) 72%, transparent 100%);
+            transform: scale(1.04);
+            transition: opacity 0.48s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .ep-open-backdrop::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background:
+                linear-gradient(90deg, rgba(10, 9, 21, 0.92) 0%, rgba(10, 9, 21, 0.62) 46%, rgba(10, 9, 21, 0.42) 76%, rgba(10, 9, 21, 0.84) 100%),
+                linear-gradient(180deg, rgba(10, 9, 21, 0.14) 0%, rgba(10, 9, 21, 0.65) 68%, rgba(10, 9, 21, 1) 100%);
+        }
+
+        /* Open state: ONE unified seamless cinematic surface */
+        .ep-item-wrap.is-open {
+            z-index: 30;
+            overflow: hidden;
+            background: #0a0915;
+            border-color: rgba(139, 92, 246, 0.42);
+            box-shadow: 0 30px 90px rgba(0, 0, 0, 0.72), 0 0 48px rgba(139, 92, 246, 0.14);
+        }
+        .ep-item-wrap.is-open .ep-open-backdrop {
+            opacity: 0.78;
+            transform: scale(1);
+        }
+
+        /* Keep rounded banner elevated in front so the lip emerges dramatically from BEHIND it */
+        .ep-item-wrap:not(.is-open):hover .ep-banner {
+            border-radius: 14px;
+            border-color: rgba(139, 92, 246, 0.78);
+            box-shadow: 0 16px 32px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(139, 92, 246, 0.32);
+            transform: translateY(-2px);
+        }
+
+        /* Expanded hero header seamlessly melting into comments with ZERO seam line */
+        .ep-item-wrap.is-open .ep-banner {
+            min-height: 186px;
+            padding: 26px 28px 18px;
+            border-radius: 0;
+            border-color: transparent;
+            background: transparent;
+            box-shadow: none;
+            transform: none;
+        }
+        .ep-item-wrap.is-open .ep-banner:hover {
+            transform: none;
+            box-shadow: none;
+            border-color: transparent;
+        }
+        .ep-item-wrap.is-open .ep-banner-art,
+        .ep-item-wrap.is-open .ep-banner-scrim {
+            opacity: 0 !important;
+            transition: opacity 0.25s ease;
+        }
+        .ep-item-wrap.is-open .ep-banner-poster {
+            width: 82px;
+            height: 120px;
+            box-shadow: 0 16px 36px rgba(0, 0, 0, 0.72);
+            border-color: rgba(255, 255, 255, 0.18);
+        }
+        .ep-item-wrap.is-open .ep-banner-show {
+            font-size: 26px;
+        }
+        .ep-item-wrap.is-open .ep-banner-sub {
+            font-size: 14.5px;
+            color: rgba(255, 255, 255, 0.84);
+        }
+
+        /* In-flow dramatic behind-card tray: pushes next episode smoothly down (ZERO overlap) */
+        .ep-lip-tray {
+            position: relative;
+            z-index: 1;
+            width: calc(100% - 28px);
+            margin: 0 auto;
+            display: grid;
+            grid-template-rows: 0fr;
+            opacity: 0;
+            pointer-events: none;
+            transition:
+                grid-template-rows 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+                margin-top 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+                opacity 0.24s ease;
+        }
+        .ep-item-wrap:not(.is-open):hover .ep-lip-tray {
+            margin-top: -12px;
+            grid-template-rows: 1fr;
+            opacity: 1;
+            pointer-events: auto;
+        }
+        .ep-lip-tray-inner {
+            min-height: 0;
+            overflow: hidden;
+        }
+        .ep-comment-lip {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 14px;
+            width: 100%;
+            height: 48px;
+            padding: 12px 18px 0;
+            border: 1px solid rgba(139, 92, 246, 0.36);
+            border-top: none;
+            border-radius: 0 0 14px 14px;
+            background:
+                radial-gradient(ellipse 46% 100% at 50% 100%, rgba(139, 92, 246, 0.22), transparent 72%),
+                linear-gradient(180deg, rgba(10, 9, 20, 0.98) 0%, rgba(20, 16, 40, 0.97) 100%);
+            box-shadow:
+                inset 0 14px 18px -10px rgba(0, 0, 0, 0.94),
+                0 10px 22px rgba(0, 0, 0, 0.45);
+            color: rgba(221, 214, 254, 0.86);
+            cursor: pointer;
+            transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+        }
+        .ep-comment-lip::before,
+        .ep-comment-lip::after {
+            content: "";
+            flex: 1;
+            max-width: 180px;
+            height: 1px;
+            background: linear-gradient(90deg, transparent, rgba(139, 92, 246, 0.34), transparent);
+            transition: opacity 0.2s ease;
+        }
+        .ep-lip-inner {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            font-family: inherit;
+            font-size: 11.5px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            color: inherit;
+            transform: translateY(-9px);
+            transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), color 0.18s ease, filter 0.18s ease;
+        }
+        .ep-item-wrap:not(.is-open):hover .ep-lip-inner {
+            transform: translateY(0);
+        }
+        .ep-comment-lip:hover {
+            border-color: rgba(167, 139, 250, 0.72);
+            background:
+                radial-gradient(ellipse 52% 110% at 50% 100%, rgba(139, 92, 246, 0.36), transparent 72%),
+                linear-gradient(180deg, rgba(13, 11, 26, 0.98) 0%, rgba(30, 22, 60, 0.98) 100%);
+            color: #ffffff;
+        }
+        .ep-comment-lip:hover .ep-lip-inner {
+            filter: drop-shadow(0 0 10px rgba(167, 139, 250, 0.65));
+        }
+
+        .ep-curtain {
+            position: relative;
+            z-index: 3;
+            display: grid;
+            grid-template-rows: 0fr;
+            opacity: 0;
+            transition: grid-template-rows 0.4s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
+            overflow: hidden;
+            background: transparent;
+            border: none;
+        }
+        .ep-item-wrap.is-open .ep-curtain {
+            grid-template-rows: 1fr;
+            opacity: 1;
+        }
+        .ep-curtain-inner {
+            min-height: 0;
+            overflow: hidden;
+        }
+        .ep-curtain-pad {
+            padding: 4px 28px 22px;
+            transform: translateY(-8px);
+            transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .ep-item-wrap.is-open .ep-curtain-pad {
+            transform: translateY(0);
+        }
+
+        /* Refined Minimal-Premium Controls Bar */
+        .curtain-top {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+        .curtain-top-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .curtain-heading {
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: 0.01em;
+            color: rgba(255, 255, 255, 0.9);
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+        }
+        .curtain-count {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+        }
+        .ep-rating-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 9px;
+            border-radius: 99px;
+            background: rgba(139, 92, 246, 0.16);
+            border: 1px solid rgba(139, 92, 246, 0.32);
+            color: #e9d5ff;
+            font-size: 11.5px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
+        .curtain-controls {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .seg-group {
+            display: inline-flex;
+            padding: 2px;
+            border-radius: 9px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            gap: 2px;
+        }
+        .seg-btn {
+            height: 26px;
+            padding: 0 11px;
+            border-radius: 7px;
+            border: none;
+            background: transparent;
+            color: var(--text-3);
+            font-family: inherit;
+            font-size: 11.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s, color 0.15s;
+        }
+        .seg-btn:hover { color: var(--text-2); }
+        .seg-btn.active {
+            background: rgba(139, 92, 246, 0.28);
+            color: #f5f3ff;
+        }
+        .curtain-close-btn {
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(255, 255, 255, 0.04);
+            color: var(--text-3);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: all 0.16s ease;
+        }
+        .curtain-close-btn:hover {
+            background: rgba(255, 255, 255, 0.12);
+            border-color: rgba(255, 255, 255, 0.22);
+            color: #fff;
+        }
+
+        /* Viewport-Fitted Uniform Square Comment Cards Grid (Zero Outer Page Scroll Needed) */
+        .comments-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+            gap: 13px;
+            max-height: clamp(275px, 43vh, 375px);
+            overflow-y: auto;
+            padding: 2px 6px 2px 1px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(139, 92, 246, 0.3) transparent;
+        }
+        .comments-grid::-webkit-scrollbar { width: 5px; }
+        .comments-grid::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.3); border-radius: 99px; }
+        @media (max-width: 680px) { .comments-grid { grid-template-columns: 1fr; } }
+
+        .c-card {
+            position: relative;
+            aspect-ratio: 1 / 1;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 15px 15px 12px;
+            border-radius: 13px;
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            background: rgba(16, 15, 30, 0.72);
+            backdrop-filter: blur(10px);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+            transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+            overflow: hidden;
+        }
+        .c-card:hover {
+            border-color: rgba(139, 92, 246, 0.44);
+            background: rgba(22, 19, 42, 0.82);
+            transform: translateY(-1px);
+        }
+        .c-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+        .c-user {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            min-width: 0;
+        }
+        .c-avatar {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            object-fit: cover;
+            background: rgba(139, 92, 246, 0.24);
+            color: #ede9fe;
+            font-size: 12px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+        .c-user-meta { min-width: 0; }
+        .c-name {
+            font-size: 12.5px;
+            font-weight: 650;
+            color: rgba(255, 255, 255, 0.95);
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .c-vip {
+            padding: 1px 4px;
+            border-radius: 4px;
+            background: rgba(251, 113, 133, 0.16);
+            color: #fda4af;
+            font-size: 8.5px;
+            font-weight: 800;
+            letter-spacing: 0.05em;
+        }
+        .c-when {
+            font-size: 10.5px;
+            color: var(--text-3);
+            margin-top: 1px;
+        }
+        .c-score {
+            padding: 2px 8px;
+            border-radius: 99px;
+            background: rgba(139, 92, 246, 0.15);
+            border: 1px solid rgba(139, 92, 246, 0.34);
+            color: #e9d5ff;
+            font-size: 11px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+        }
+
+        .c-body-wrap {
+            position: relative;
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .c-body-scroll {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding-right: 3px;
+            display: flex;
+            flex-direction: column;
+            gap: 9px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+        }
+        .c-body-scroll::-webkit-scrollbar { width: 3.5px; }
+        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 99px; }
+        .c-body-scroll::-webkit-scrollbar-thumb:hover { background: rgba(139, 92, 246, 0.45); }
+
+        .c-body {
+            font-size: 12.8px;
+            line-height: 1.56;
+            color: rgba(243, 244, 246, 0.86);
+            word-break: break-word;
+            white-space: normal;
+        }
+        .c-body-wrap.is-spoiler .c-body-scroll {
+            filter: blur(8px);
+            user-select: none;
+            pointer-events: none;
+            opacity: 0.35;
+            transition: filter 0.25s ease, opacity 0.25s ease;
+        }
+        .c-spoiler-veil {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            border-radius: 8px;
+        }
+        .c-spoiler-btn {
+            padding: 6px 13px;
+            border-radius: 99px;
+            border: 1px solid rgba(139, 92, 246, 0.55);
+            background: rgba(12, 11, 24, 0.92);
+            color: #e9d5ff;
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+            transition: all 0.16s ease;
+        }
+        .c-spoiler-btn:hover { background: var(--accent); color: #fff; }
+
+        .c-inline-spoiler {
+            background: rgba(139, 92, 246, 0.24);
+            color: transparent;
+            border-radius: 4px;
+            padding: 0 5px;
+            cursor: pointer;
+            user-select: none;
+            transition: background 0.2s, color 0.2s;
+        }
+        .c-inline-spoiler.revealed {
+            background: rgba(139, 92, 246, 0.14);
+            color: var(--text);
+            user-select: text;
+        }
+
+        .c-media-strip {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            margin-top: auto;
+        }
+        .c-media-strip.media-only {
+            margin: auto 0;
+        }
+        .c-media-img,
+        .c-media-video {
+            display: block;
+            width: 100%;
+            height: auto;
+            max-height: 195px;
+            border-radius: 9px;
+            object-fit: contain;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(0, 0, 0, 0.34);
+            cursor: zoom-in;
+            transition: transform 0.18s ease, border-color 0.18s ease;
+        }
+        .c-media-strip.media-only .c-media-img,
+        .c-media-strip.media-only .c-media-video {
+            max-height: 225px;
+        }
+        .c-media-img:hover,
+        .c-media-video:hover {
+            transform: scale(1.015);
+            border-color: var(--accent);
+        }
+        .c-media-loading {
+            width: 100%;
+            height: 150px;
+            border-radius: 9px;
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            background: linear-gradient(90deg, rgba(255,255,255,0.03) 25%, rgba(255,255,255,0.07) 50%, rgba(255,255,255,0.03) 75%);
+            background-size: 200% 100%;
+            animation: shimmer 1.2s infinite linear;
+        }
+        .c-quote {
+            margin: 3px 0;
+            padding: 3px 9px;
+            border-left: 2px solid var(--accent);
+            background: rgba(139, 92, 246, 0.08);
+            border-radius: 0 6px 6px 0;
+            color: var(--text-2);
+            font-style: italic;
+        }
+        .c-ext-link {
+            color: #c4b5fd;
+            text-decoration: underline;
+            text-underline-offset: 2px;
+        }
+        .c-ext-link:hover { color: #ede9fe; }
+
+        .c-foot {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin-top: auto;
+            padding-top: 8px;
+            font-size: 11px;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+        }
+        .c-foot-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .curtain-empty {
+            text-align: center;
+            padding: 44px 16px;
+            color: var(--text-3);
+            font-size: 13px;
+        }
+        .curtain-loading {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+            gap: 13px;
+            max-height: clamp(275px, 43vh, 375px);
+            overflow: hidden;
+        }
+        @media (max-width: 680px) { .curtain-loading { grid-template-columns: 1fr; } }
+        .curtain-skel {
+            aspect-ratio: 1 / 1;
+            border-radius: 13px;
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            background: linear-gradient(90deg, rgba(255,255,255,0.03) 25%, rgba(255,255,255,0.07) 50%, rgba(255,255,255,0.03) 75%);
+            background-size: 200% 100%;
+            animation: shimmer 1.3s infinite linear;
+        }
+
+        /* Lightbox for zoomed Trakt comment images/GIFs */
+        .lightbox {
+            position: fixed;
+            inset: 0;
+            z-index: 100001;
+            background: rgba(4, 5, 12, 0.88);
+            backdrop-filter: blur(12px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 28px;
+            cursor: zoom-out;
+        }
+        .lightbox img,
+        .lightbox video {
+            max-width: 92vw;
+            max-height: 88vh;
+            border-radius: 12px;
+            box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+        }
+
         @media (max-width: 720px) {
             .ep-banner { flex-direction: column; gap: 14px; }
             .ep-banner-right { flex-direction: row; align-items: center; justify-content: space-between; }
@@ -2550,12 +3455,213 @@
     `;
 
     // -------------------- Rendering Sections --------------------
+    function renderCurtainContent(ep) {
+        const openState = state.openCurtains.get(ep.key);
+        if (!openState) return "";
+
+        if (!isTraktConnected()) {
+            return `
+                <div class="ep-curtain-pad">
+                    <div class="curtain-empty">
+                        <div style="margin-bottom:10px;">Connect Trakt to read community comments, ratings, and GIFs for this episode.</div>
+                        <button class="btn btn-solid" data-open-trakt="1">Connect Trakt</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        const { scope, sort } = openState;
+        const cacheKey = getCommentCacheKey(ep, scope, sort);
+        const entry = commentsCache.get(cacheKey);
+        const epInfo = entry?.epInfo || null;
+        const epRating = epInfo && Number(epInfo.rating) > 0 ? Number(epInfo.rating).toFixed(1) : "";
+        const epVotes = epInfo && Number(epInfo.votes) > 0 ? formatNum(epInfo.votes) : "";
+        const overview = (epInfo?.overview || ep.overview || "").trim();
+
+        let body = "";
+        if (!entry || entry.loading) {
+            body = `
+                <div class="curtain-loading">
+                    <div class="curtain-skel"></div>
+                    <div class="curtain-skel"></div>
+                    <div class="curtain-skel"></div>
+                    <div class="curtain-skel"></div>
+                </div>
+            `;
+        } else if (entry.error) {
+            body = `<div class="curtain-empty">${escapeHtml(entry.error)}</div>`;
+        } else if (!entry.comments.length) {
+            const isFuture = ep.airDate.getTime() > Date.now();
+            body = `
+                <div class="curtain-empty">
+                    <div style="margin-bottom:10px;">
+                        ${
+                            scope === "episode"
+                                ? isFuture
+                                    ? `No episode comments yet — airs ${escapeHtml(formatCountdown(ep.airDate).toLowerCase())}.`
+                                    : "No comments on this episode on Trakt yet."
+                                : "No comments on this show on Trakt yet."
+                        }
+                    </div>
+                    ${
+                        scope === "episode"
+                            ? `<button class="btn" data-curtain-scope="show" data-ep-key="${escapeHtml(ep.key)}">View Show Discussion</button>`
+                            : ""
+                    }
+                </div>
+            `;
+        } else {
+            body = `
+                <div class="comments-grid">
+                    ${entry.comments
+                        .map((c) => {
+                            const user = c.user || {};
+                            const username = user.username || user.name || "Trakt User";
+                            const avatar = user.images?.avatar?.full || "";
+                            const initial = escapeHtml(String(username)[0]?.toUpperCase() || "?");
+                            const parsed = parseTraktCommentBody(c.comment, c);
+                            const isSpoiler = Boolean(c.spoiler);
+                            const rawRating = c.user_stats?.rating ?? c.user_rating ?? 0;
+                            const userRating = rawRating ? Number(rawRating) : 0;
+
+                            return `
+                                <div class="c-card">
+                                    <div class="c-head">
+                                        <div class="c-user">
+                                            ${
+                                                avatar
+                                                    ? `<img class="c-avatar" src="${escapeHtml(avatar)}" referrerpolicy="no-referrer" loading="lazy" alt="" />`
+                                                    : `<div class="c-avatar">${initial}</div>`
+                                            }
+                                            <div class="c-user-meta">
+                                                <div class="c-name">
+                                                    <span>${escapeHtml(username)}</span>
+                                                    ${user.vip ? `<span class="c-vip">VIP</span>` : ""}
+                                                </div>
+                                                <div class="c-when">${escapeHtml(formatTimeAgo(c.created_at))}</div>
+                                            </div>
+                                        </div>
+                                        ${userRating > 0 ? `<span class="c-score">★ ${userRating}/10</span>` : ""}
+                                    </div>
+
+                                    <div class="c-body-wrap ${isSpoiler ? "is-spoiler" : ""}">
+                                        <div class="c-body-scroll">
+                                            ${parsed.html ? `<div class="c-body">${parsed.html}</div>` : ""}
+                                            ${
+                                                parsed.media.length
+                                                    ? `
+                                                    <div class="c-media-strip ${!parsed.html ? "media-only" : ""}">
+                                                        ${parsed.media
+                                                            .map((m) => {
+                                                                if (m.needsResolve) {
+                                                                    return `<div class="c-media-loading" data-resolve-media="${escapeHtml(m.url)}" title="Loading GIF/image..."></div>`;
+                                                                }
+                                                                if (isVideoMediaUrl(m.url)) {
+                                                                    return `<video class="c-media-video" src="${escapeHtml(m.url)}" data-zoom-video="${escapeHtml(m.url)}" autoplay loop muted playsinline></video>`;
+                                                                }
+                                                                return `<img class="c-media-img" src="${escapeHtml(m.url)}" data-zoom-img="${escapeHtml(m.url)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" alt="" />`;
+                                                            })
+                                                            .join("")}
+                                                    </div>
+                                                    `
+                                                    : ""
+                                            }
+                                        </div>
+                                        ${
+                                            isSpoiler
+                                                ? `<div class="c-spoiler-veil" data-reveal-spoiler="1"><button class="c-spoiler-btn" type="button">Spoiler · Click to reveal</button></div>`
+                                                : ""
+                                        }
+                                    </div>
+
+                                    <div class="c-foot">
+                                        <span class="c-foot-item">${ICONS.heart}<span>${formatNum(c.likes || 0)}</span></span>
+                                        ${c.replies ? `<span class="c-foot-item">${ICONS.comment}<span>${formatNum(c.replies)}</span></span>` : ""}
+                                    </div>
+                                </div>
+                            `;
+                        })
+                        .join("")}
+                </div>
+            `;
+        }
+
+        return `
+            <div class="ep-curtain-pad">
+                <div class="curtain-top">
+                    <div class="curtain-top-left">
+                        <span class="curtain-heading">
+                            <span>Comments</span>
+                            ${entry && !entry.loading ? `<span class="curtain-count">${entry.comments.length}</span>` : ""}
+                        </span>
+                        ${epRating ? `<span class="ep-rating-pill">★ ${epRating}</span>` : ""}
+                    </div>
+                    <div class="curtain-controls">
+                        <div class="seg-group">
+                            <button class="seg-btn ${scope === "episode" ? "active" : ""}" data-curtain-scope="episode" data-ep-key="${escapeHtml(ep.key)}">Episode</button>
+                            <button class="seg-btn ${scope === "show" ? "active" : ""}" data-curtain-scope="show" data-ep-key="${escapeHtml(ep.key)}">Show</button>
+                        </div>
+                        <div class="seg-group">
+                            <button class="seg-btn ${sort === "likes" ? "active" : ""}" data-curtain-sort="likes" data-ep-key="${escapeHtml(ep.key)}">Top</button>
+                            <button class="seg-btn ${sort === "newest" ? "active" : ""}" data-curtain-sort="newest" data-ep-key="${escapeHtml(ep.key)}">Newest</button>
+                        </div>
+                        <button class="curtain-close-btn" data-close-curtain="${escapeHtml(ep.key)}" title="Close">${ICONS.close}</button>
+                    </div>
+                </div>
+                ${body}
+            </div>
+        `;
+    }
+
+    function syncFocusListState() {
+        if (!shadowRoot) return;
+        const list = shadowRoot.querySelector(".banner-list");
+        if (list) list.classList.toggle("has-focus", state.openCurtains.size > 0);
+    }
+
+    function centerFocusedEpisode(epKey) {
+        if (!shadowRoot || !state.openCurtains.has(epKey)) return;
+        const wrap = shadowRoot.querySelector(`.ep-item-wrap[data-ep-key="${CSS.escape(epKey)}"]`);
+        if (!wrap) return;
+        try {
+            wrap.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+        } catch {
+            wrap.scrollIntoView(true);
+        }
+    }
+
+    function updateCurtainDOM(epKey, shouldCenter = false) {
+        if (!shadowRoot) return;
+        const wrap = shadowRoot.querySelector(`.ep-item-wrap[data-ep-key="${CSS.escape(epKey)}"]`);
+        if (!wrap) return;
+        const isOpen = state.openCurtains.has(epKey);
+        const inner = wrap.querySelector(".ep-curtain-inner");
+        const ep = state.episodes.find((x) => x.key === epKey);
+        if (isOpen && ep && inner) {
+            inner.innerHTML = renderCurtainContent(ep);
+            hydratePendingCurtainMedia(inner);
+            // Force layout before adding is-open class so CSS grid-template-rows animates cleanly from 0fr -> 1fr
+            requestAnimationFrame(() => {
+                wrap.classList.add("is-open");
+                syncFocusListState();
+                if (shouldCenter) {
+                    centerFocusedEpisode(epKey);
+                    setTimeout(() => centerFocusedEpisode(epKey), 340);
+                }
+            });
+        } else {
+            wrap.classList.remove("is-open");
+            syncFocusListState();
+        }
+    }
+
     function renderEpisodeBanner(ep, isNextUp) {
         const isAired = ep.airDate.getTime() <= Date.now();
         const code = `S${pad2(ep.season)} E${pad2(ep.episode)}`;
         const isPremiere = ep.episode === 1 && ep.season >= 1;
         const dp = formatDayParts(toLocalYMD(ep.airDate));
         const weekdayShort = dp.fullLabel.split(",")[0];
+        const isOpen = state.openCurtains.has(ep.key);
 
         const metaParts = [formatLocalTime(ep.airDate)];
         if (ep.runtime) metaParts.push(`${ep.runtime}m`);
@@ -2569,55 +3675,73 @@
             .join(" ");
 
         return `
-            <article class="ep-banner ${stateClass}" data-open-link="${escapeHtml(ep.deepLink)}">
-                <div class="ep-banner-art" style="background-image:url('${escapeHtml(ep.background)}')"></div>
-                <div class="ep-banner-scrim"></div>
+            <div class="ep-item-wrap ${isOpen ? "is-open" : ""}" data-ep-key="${escapeHtml(ep.key)}">
+                <div class="ep-open-backdrop" style="background-image:url('${escapeHtml(ep.background)}')"></div>
+                <article class="ep-banner ${stateClass}" data-open-link="${escapeHtml(ep.deepLink)}">
+                    <div class="ep-banner-art" style="background-image:url('${escapeHtml(ep.background)}')"></div>
+                    <div class="ep-banner-scrim"></div>
 
-                <div class="ep-banner-left">
-                    <img
-                        class="ep-banner-poster"
-                        src="${escapeHtml(ep.poster)}"
-                        data-fallback-1="${escapeHtml(ep.background)}"
-                        loading="lazy"
-                        alt=""
-                    />
-                    <div class="ep-banner-info">
-                        <div class="ep-banner-kicker">
+                    <div class="ep-banner-left">
+                        <img
+                            class="ep-banner-poster"
+                            src="${escapeHtml(ep.poster)}"
+                            data-fallback-1="${escapeHtml(ep.background)}"
+                            loading="lazy"
+                            alt=""
+                        />
+                        <div class="ep-banner-info">
+                            <div class="ep-banner-kicker">
+                                ${
+                                    isNextUp
+                                        ? `<span>NEXT UP</span><span class="ep-banner-kicker-sep">·</span><span data-live-countdown="${ep.airDate.getTime()}">${escapeHtml(formatCountdown(ep.airDate))}</span>`
+                                        : `<span>${escapeHtml(formatCountdown(ep.airDate))}</span>`
+                                }
+                                <span class="ep-banner-kicker-sep">·</span>
+                                <span class="ep-code-inline">${escapeHtml(code)}</span>
+                                ${isPremiere ? `<span class="ep-premiere-tag">Premiere</span>` : ""}
+                            </div>
+                            <a class="ep-banner-show" href="${escapeHtml(ep.showLink)}" data-show-link="${escapeHtml(ep.showLink)}">${escapeHtml(ep.showName)}</a>
+                            <div class="ep-banner-sub" title="${escapeHtml(ep.episodeTitle)}">${escapeHtml(ep.episodeTitle)}</div>
+                            <div class="ep-banner-meta">${metaParts.map((p) => escapeHtml(p)).join(`<span class="ep-meta-dot">·</span>`)}</div>
+                        </div>
+                    </div>
+
+                    <div class="ep-banner-right">
+                        <div class="ep-banner-date-box">
+                            <div class="ep-banner-date-main">
+                                <span class="ep-banner-daynum">${dp.dayNum}</span>
+                                <span class="ep-banner-month">${dp.monthShort}</span>
+                            </div>
+                            <div class="ep-banner-date-sub">${escapeHtml(weekdayShort)} · ${escapeHtml(dp.relative)}</div>
+                        </div>
+
+                        <div class="ep-banner-actions">
+                            <button class="circle-btn subtle" data-hide-show="${escapeHtml(ep.imdb)}" title="Hide show">${ICONS.eyeOff}</button>
                             ${
-                                isNextUp
-                                    ? `<span>NEXT UP</span><span class="ep-banner-kicker-sep">·</span><span data-live-countdown="${ep.airDate.getTime()}">${escapeHtml(formatCountdown(ep.airDate))}</span>`
-                                    : `<span>${escapeHtml(formatCountdown(ep.airDate))}</span>`
+                                isAired
+                                    ? `<button class="circle-btn ${ep.watched ? "watched" : ""}" data-toggle-watched="${escapeHtml(ep.key)}" title="Mark as watched">${ICONS.check}</button>`
+                                    : ""
                             }
-                            <span class="ep-banner-kicker-sep">·</span>
-                            <span class="ep-code-inline">${escapeHtml(code)}</span>
-                            ${isPremiere ? `<span class="ep-premiere-tag">Premiere</span>` : ""}
+                            <button class="btn-open" data-open-link="${escapeHtml(ep.deepLink)}">${ICONS.play}<span>Open in Stremio</span></button>
                         </div>
-                        <a class="ep-banner-show" href="${escapeHtml(ep.showLink)}" data-show-link="${escapeHtml(ep.showLink)}">${escapeHtml(ep.showName)}</a>
-                        <div class="ep-banner-sub" title="${escapeHtml(ep.episodeTitle)}">${escapeHtml(ep.episodeTitle)}</div>
-                        <div class="ep-banner-meta">${metaParts.map((p) => escapeHtml(p)).join(`<span class="ep-meta-dot">·</span>`)}</div>
+                    </div>
+                </article>
+                <div class="ep-lip-tray">
+                    <div class="ep-lip-tray-inner">
+                        <button type="button" class="ep-comment-lip" data-toggle-curtain="${escapeHtml(ep.key)}" title="View Trakt Comments &amp; Reactions">
+                            <span class="ep-lip-inner">
+                                ${ICONS.commentsLip}
+                                <span>Comments</span>
+                            </span>
+                        </button>
                     </div>
                 </div>
-
-                <div class="ep-banner-right">
-                    <div class="ep-banner-date-box">
-                        <div class="ep-banner-date-main">
-                            <span class="ep-banner-daynum">${dp.dayNum}</span>
-                            <span class="ep-banner-month">${dp.monthShort}</span>
-                        </div>
-                        <div class="ep-banner-date-sub">${escapeHtml(weekdayShort)} · ${escapeHtml(dp.relative)}</div>
-                    </div>
-
-                    <div class="ep-banner-actions">
-                        <button class="circle-btn subtle" data-hide-show="${escapeHtml(ep.imdb)}" title="Hide show">${ICONS.eyeOff}</button>
-                        ${
-                            isAired
-                                ? `<button class="circle-btn ${ep.watched ? "watched" : ""}" data-toggle-watched="${escapeHtml(ep.key)}" title="Mark as watched">${ICONS.check}</button>`
-                                : ""
-                        }
-                        <button class="btn-open" data-open-link="${escapeHtml(ep.deepLink)}">${ICONS.play}<span>Open in Stremio</span></button>
+                <div class="ep-curtain">
+                    <div class="ep-curtain-inner">
+                        ${isOpen ? renderCurtainContent(ep) : ""}
                     </div>
                 </div>
-            </article>
+            </div>
         `;
     }
 
@@ -3182,7 +4306,7 @@
                 `;
             } else {
                 bodyHtml = `
-                    <div class="banner-list">
+                    <div class="banner-list ${state.openCurtains.size > 0 ? "has-focus" : ""}">
                         ${list.map((ep, idx) => renderEpisodeBanner(ep, prefs.tab === "upcoming" && idx === 0)).join("")}
                     </div>
                 `;
@@ -3256,6 +4380,7 @@
                 </div>
             </div>
             ${renderTraktModal()}
+            ${state.lightboxUrl ? `<div class="lightbox" data-close-lightbox="1"><img src="${escapeHtml(state.lightboxUrl)}" alt="" /></div>` : ""}
             ${state.toast ? `<div class="toast ${state.toast.type || "info"}">${escapeHtml(state.toast.message)}</div>` : ""}
         `;
 
@@ -3276,6 +4401,8 @@
             });
         });
 
+        hydratePendingCurtainMedia(shadowRoot);
+
         if (wasSearching) {
             const inp = shadowRoot.getElementById("tvtc-search");
             if (inp) {
@@ -3290,6 +4417,32 @@
         if (!shadowRoot || shadowRoot.__tvtcBound) return;
         shadowRoot.__tvtcBound = true;
 
+        shadowRoot.addEventListener(
+            "error",
+            (e) => {
+                const el = e.target;
+                if (el instanceof HTMLImageElement && el.classList.contains("c-media-img")) {
+                    el.style.display = "none";
+                }
+            },
+            true
+        );
+
+        window.addEventListener("keydown", (e) => {
+            if (e.key !== "Escape" || !shadowRoot) return;
+            const lb = shadowRoot.querySelector(".lightbox");
+            if (lb) {
+                state.lightboxUrl = "";
+                lb.remove();
+                return;
+            }
+            if (state.openCurtains.size > 0) {
+                const openKeys = Array.from(state.openCurtains.keys());
+                state.openCurtains.clear();
+                for (const k of openKeys) updateCurtainDOM(k, false);
+            }
+        });
+
         shadowRoot.addEventListener("input", (e) => {
             if (e.target && e.target.id === "tvtc-search") {
                 state.searchQuery = e.target.value;
@@ -3300,6 +4453,131 @@
         shadowRoot.addEventListener("click", async (e) => {
             const target = e.target;
             if (!(target instanceof Element)) return;
+
+            if (target.closest("[data-close-lightbox]")) {
+                e.stopPropagation();
+                state.lightboxUrl = "";
+                const lb = shadowRoot.querySelector(".lightbox");
+                if (lb) lb.remove();
+                return;
+            }
+
+            const zoomImg = target.closest("[data-zoom-img]");
+            if (zoomImg) {
+                e.stopPropagation();
+                const url = zoomImg.getAttribute("data-zoom-img");
+                if (url) {
+                    state.lightboxUrl = url;
+                    const old = shadowRoot.querySelector(".lightbox");
+                    if (old) old.remove();
+                    const lb = document.createElement("div");
+                    lb.className = "lightbox";
+                    lb.setAttribute("data-close-lightbox", "1");
+                    lb.innerHTML = `<img src="${escapeHtml(url)}" referrerpolicy="no-referrer" alt="" />`;
+                    shadowRoot.appendChild(lb);
+                }
+                return;
+            }
+
+            const zoomVideo = target.closest("[data-zoom-video]");
+            if (zoomVideo) {
+                e.stopPropagation();
+                const url = zoomVideo.getAttribute("data-zoom-video");
+                if (url) {
+                    state.lightboxUrl = url;
+                    const old = shadowRoot.querySelector(".lightbox");
+                    if (old) old.remove();
+                    const lb = document.createElement("div");
+                    lb.className = "lightbox";
+                    lb.setAttribute("data-close-lightbox", "1");
+                    lb.innerHTML = `<video src="${escapeHtml(url)}" autoplay loop muted playsinline controls></video>`;
+                    shadowRoot.appendChild(lb);
+                }
+                return;
+            }
+
+            const revealVeil = target.closest("[data-reveal-spoiler]");
+            if (revealVeil) {
+                e.stopPropagation();
+                const bodyWrap = revealVeil.closest(".c-body-wrap");
+                if (bodyWrap) bodyWrap.classList.remove("is-spoiler");
+                revealVeil.remove();
+                return;
+            }
+
+            const inlineSpoiler = target.closest("[data-reveal-inline]");
+            if (inlineSpoiler) {
+                e.stopPropagation();
+                inlineSpoiler.classList.toggle("revealed");
+                return;
+            }
+
+            const closeCurtainBtn = target.closest("[data-close-curtain]");
+            if (closeCurtainBtn) {
+                e.stopPropagation();
+                const epKey = closeCurtainBtn.getAttribute("data-close-curtain");
+                if (epKey && state.openCurtains.has(epKey)) {
+                    state.openCurtains.delete(epKey);
+                    updateCurtainDOM(epKey, false);
+                }
+                return;
+            }
+
+            const curtainBtn = target.closest("[data-toggle-curtain]");
+            if (curtainBtn) {
+                e.stopPropagation();
+                const epKey = curtainBtn.getAttribute("data-toggle-curtain");
+                const ep = state.episodes.find((x) => x.key === epKey);
+                if (!ep) return;
+                if (state.openCurtains.has(epKey)) {
+                    state.openCurtains.delete(epKey);
+                    updateCurtainDOM(epKey, false);
+                } else {
+                    // Single-focus mode: smoothly close any previously opened curtain
+                    const prevKeys = Array.from(state.openCurtains.keys());
+                    state.openCurtains.clear();
+                    for (const pk of prevKeys) updateCurtainDOM(pk, false);
+
+                    state.openCurtains.set(epKey, { scope: "episode", sort: "likes" });
+                    updateCurtainDOM(epKey, true);
+                    if (isTraktConnected()) {
+                        loadEpisodeComments(ep, "episode", "likes").then(() => {
+                            if (state.openCurtains.has(epKey)) {
+                                setTimeout(() => centerFocusedEpisode(epKey), 120);
+                            }
+                        });
+                    }
+                }
+                return;
+            }
+
+            const scopeBtn = target.closest("[data-curtain-scope]");
+            if (scopeBtn) {
+                e.stopPropagation();
+                const epKey = scopeBtn.getAttribute("data-ep-key");
+                const scope = scopeBtn.getAttribute("data-curtain-scope");
+                const ep = state.episodes.find((x) => x.key === epKey);
+                const cur = state.openCurtains.get(epKey);
+                if (!ep || !cur || !scope) return;
+                cur.scope = scope;
+                updateCurtainDOM(epKey);
+                if (isTraktConnected()) loadEpisodeComments(ep, cur.scope, cur.sort);
+                return;
+            }
+
+            const sortBtn = target.closest("[data-curtain-sort]");
+            if (sortBtn) {
+                e.stopPropagation();
+                const epKey = sortBtn.getAttribute("data-ep-key");
+                const sort = sortBtn.getAttribute("data-curtain-sort");
+                const ep = state.episodes.find((x) => x.key === epKey);
+                const cur = state.openCurtains.get(epKey);
+                if (!ep || !cur || !sort) return;
+                cur.sort = sort;
+                updateCurtainDOM(epKey);
+                if (isTraktConnected()) loadEpisodeComments(ep, cur.scope, cur.sort);
+                return;
+            }
 
             if (target.closest("[data-close-modal]")) {
                 if (target.hasAttribute("data-close-modal") || target.closest("button[data-close-modal]")) {
@@ -3320,6 +4598,7 @@
 
             const extBtn = target.closest("[data-open-ext]");
             if (extBtn) {
+                e.preventDefault();
                 e.stopPropagation();
                 openExternalUrl(extBtn.getAttribute("data-open-ext"));
                 return;
