@@ -157,7 +157,7 @@ class Updater {
                 await this.notify(
                     "info",
                     "Managed by Flatpak",
-                    `You're running Stremio Enhanced v${currentVersion} as a Flatpak.`
+                    `You're running iMBerio v${currentVersion} as a Flatpak.`
                 );
             }
             return false;
@@ -197,7 +197,7 @@ class Updater {
                 const choice = await Helpers.showAlert(
                     "info",
                     "Update Available",
-                    `A new version of Stremio Enhanced (v${latestVersion}) is available! You are currently running v${currentVersion}.\n\nDo you want to download and install it now?`,
+                    `A new version of iMBerio (v${latestVersion}) is available! You are currently running v${currentVersion}.\n\nDo you want to download and install it now?`,
                     ["Download & Install", "Later"]
                 );
                 if (choice === 0) {

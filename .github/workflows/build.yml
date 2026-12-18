@@ -112,12 +112,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
-          name: "Stremio Enhanced v${{ steps.tag.outputs.version }} (Single-App Embedded Server)"
+          name: "iMBerio v${{ steps.tag.outputs.version }}"
           body: |
-            ### Stremio Enhanced v${{ steps.tag.outputs.version }} (Embedded Single-App Fork)
-            - Runs `server.js` directly inside Stremio Enhanced (no separate `StremioService` app or second tray icon).
-            - Automatically downloads and updates `server.js` silently in the background.
-            - Auto-syncs with upstream `REVENGE977/stremio-enhanced` and notifies in-app when new releases are available.
+            ### iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr)
+            - Rebranded to **iMBerio** (Developed by **iiMBdr**).
+            - Fixed Custom Shortcuts: instant single-click recording & full `keydown` + `keyup` remapping for smooth seeking and hold actions.
+            - Added **TVTime Calendar** plugin to the built-in Plugin Hub (chronological upcoming schedule with Trakt PKCE sync & visual watch stats).
+            - Runs `server.js` directly inside iMBerio (no separate `StremioService` app or second tray icon).
           files: |
             release-artifacts/*.exe
             release-artifacts/*.zip

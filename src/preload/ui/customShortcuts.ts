@@ -244,6 +244,9 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
     let bindings = loadBindings();
     let recordingTarget = null;
     let isReplaying = false;
+    let recentlyRecordedCode = null;
+    const activeRemaps = new Map();
+    const activeSuppressed = new Set();
 
     function isPlayerRoute() {
         const h = window.location.hash || '';
@@ -276,22 +279,23 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
         };
     }
 
-    function dispatchSyntheticKey(spec, repeat) {
+    function dispatchSyntheticKey(type, spec, repeat) {
         const key = getKeyForCode(spec.code);
         const keyCode = getKeyCodeForCode(spec.code);
+        const active = document.activeElement;
         const target =
-            (document.activeElement && document.activeElement !== document.body
-                ? document.activeElement
+            (active && active.isConnected && active !== document.body
+                ? active
                 : document.body) || window;
 
-        const ev = new KeyboardEvent('keydown', {
+        const ev = new KeyboardEvent(type, {
             key,
             code: spec.code,
             ctrlKey: Boolean(spec.ctrl),
             altKey: Boolean(spec.alt),
             shiftKey: Boolean(spec.shift),
             metaKey: Boolean(spec.meta),
-            repeat: Boolean(repeat),
+            repeat: type === 'keydown' ? Boolean(repeat) : false,
             bubbles: true,
             cancelable: true,
             composed: true,
@@ -323,6 +327,7 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
 
                 const newSpec = eventToSpec(e);
                 const rec = recordingTarget;
+                recentlyRecordedCode = e.code;
                 stopRecording();
                 if (!newSpec) return;
 
@@ -339,7 +344,7 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
                     };
                 }
                 saveBindings(bindings);
-                renderComboVisual(rec.comboEl, rec.id, rec.defaultSpec, rec.scope);
+                renderComboVisual(rec.comboEl, rec.id, rec.defaultSpec, rec.scope, true);
                 updateResetAllVisibility();
                 return;
             }
@@ -347,6 +352,15 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
             // 2. Normal playback / navigation key remapping
             if (isTypingTarget(e.target)) return;
             if (MODIFIER_CODES.has(e.code)) return;
+
+            // If key is already held in an active remap, continue forwarding repeats cleanly
+            if (e.repeat && activeRemaps.has(e.code)) {
+                const activeRemap = activeRemaps.get(e.code);
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                dispatchSyntheticKey('keydown', activeRemap.defaultSpec, true);
+                return;
+            }
 
             const entries = Object.values(bindings);
             if (entries.length === 0) return;
@@ -366,7 +380,8 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
                 if (match) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
-                    dispatchSyntheticKey(match.defaultSpec, e.repeat);
+                    activeRemaps.set(e.code, { defaultSpec: match.defaultSpec, scope: match.scope });
+                    dispatchSyntheticKey('keydown', match.defaultSpec, e.repeat);
                     return;
                 }
             }
@@ -388,6 +403,7 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
                     if (!inPlayer && pressedSig === 'Escape') return;
                     e.preventDefault();
                     e.stopImmediatePropagation();
+                    activeSuppressed.add(e.code);
                     return;
                 }
             }
@@ -395,13 +411,174 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
         true
     );
 
-    // Click anywhere outside cancels active recording
+    // Global capture-phase keyup interceptor: required for Stremio's useKeyboardSeek (commit + stopHold),
+    // Space play/pause & 2x speed hold, and KeyD statistics hold!
+    window.addEventListener(
+        'keyup',
+        (e) => {
+            if (isReplaying) return;
+
+            if (recentlyRecordedCode && e.code === recentlyRecordedCode) {
+                recentlyRecordedCode = null;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+
+            if (recordingTarget) {
+                if (!MODIFIER_CODES.has(e.code)) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                }
+                return;
+            }
+
+            if (activeRemaps.has(e.code)) {
+                const remap = activeRemaps.get(e.code);
+                activeRemaps.delete(e.code);
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                dispatchSyntheticKey('keyup', remap.defaultSpec, false);
+                return;
+            }
+
+            if (activeSuppressed.has(e.code)) {
+                activeSuppressed.delete(e.code);
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+        },
+        true
+    );
+
+    // Flush any held remapped keys if the window loses focus so seek/hold never gets stuck
+    window.addEventListener('blur', () => {
+        if (activeRemaps.size > 0) {
+            const pending = Array.from(activeRemaps.values());
+            activeRemaps.clear();
+            for (const remap of pending) {
+                dispatchSyntheticKey('keyup', remap.defaultSpec, false);
+            }
+        }
+        activeSuppressed.clear();
+        recentlyRecordedCode = null;
+    });
+
+    function startRecordingForCombo(comboEl) {
+        const id = comboEl.dataset.seKbId;
+        const scope = comboEl.dataset.seKbScope || 'general';
+        let defaultSpec = null;
+        try { defaultSpec = JSON.parse(comboEl.dataset.seKbDefault || 'null'); } catch {}
+        if (!id || !defaultSpec) return;
+
+        // Clicking the currently recording pill cancels recording cleanly
+        if (recordingTarget && recordingTarget.id === id) {
+            stopRecording();
+            return;
+        }
+        if (recordingTarget) stopRecording();
+
+        const pill = comboEl.querySelector(':scope > .se-kb-editable');
+        if (!pill) return;
+
+        const kbdClass = comboEl.dataset.seKbKbdClass || '';
+        recordingTarget = { comboEl, id, defaultSpec, scope };
+        pill.dataset.seKbRenderedKey = '__recording__';
+        pill.classList.add('se-kb-recording');
+        pill.innerHTML = '';
+        const kbd = document.createElement('kbd');
+        if (kbdClass) kbd.className = kbdClass;
+        kbd.textContent = 'Press any key...';
+        pill.appendChild(kbd);
+    }
+
+    // Capture-phase mousedown delegation: instant 1-click recording & reset (immune to DOM re-render click cancellation)
     document.addEventListener(
         'mousedown',
         (e) => {
-            if (!recordingTarget) return;
-            if (recordingTarget.comboEl && recordingTarget.comboEl.contains(e.target)) return;
-            stopRecording();
+            if (e.button !== 0) return;
+            const target = e.target;
+            if (!(target instanceof Element)) {
+                if (recordingTarget) stopRecording();
+                return;
+            }
+
+            const resetBtn = target.closest('.se-kb-reset');
+            if (resetBtn) {
+                const comboEl = resetBtn.closest('[data-se-kb-id]');
+                if (comboEl) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    const id = comboEl.dataset.seKbId;
+                    const scope = comboEl.dataset.seKbScope || 'general';
+                    let defaultSpec = null;
+                    try { defaultSpec = JSON.parse(comboEl.dataset.seKbDefault || 'null'); } catch {}
+                    if (recordingTarget && recordingTarget.id === id) stopRecording();
+                    if (id) {
+                        delete bindings[id];
+                        saveBindings(bindings);
+                        if (defaultSpec) renderComboVisual(comboEl, id, defaultSpec, scope, true);
+                        updateResetAllVisibility();
+                    }
+                    return;
+                }
+            }
+
+            const pill = target.closest('.se-kb-editable');
+            if (pill) {
+                const comboEl = pill.closest('[data-se-kb-id]');
+                if (comboEl) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    startRecordingForCombo(comboEl);
+                    return;
+                }
+            }
+
+            if (recordingTarget) {
+                stopRecording();
+            }
+        },
+        true
+    );
+
+    // Swallow trailing click events on editable pills/reset buttons so Stremio doesn't intercept them
+    document.addEventListener(
+        'click',
+        (e) => {
+            const target = e.target;
+            if (!(target instanceof Element)) return;
+            if (target.closest('.se-kb-editable') || target.closest('.se-kb-reset')) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+            }
+        },
+        true
+    );
+
+    // Right-click on a modified pill resets it cleanly
+    document.addEventListener(
+        'contextmenu',
+        (e) => {
+            const target = e.target;
+            if (!(target instanceof Element)) return;
+            const pill = target.closest('.se-kb-editable');
+            if (!pill) return;
+            const comboEl = pill.closest('[data-se-kb-id]');
+            if (!comboEl) return;
+            const id = comboEl.dataset.seKbId;
+            if (!id || !bindings[id]) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const scope = comboEl.dataset.seKbScope || 'general';
+            let defaultSpec = null;
+            try { defaultSpec = JSON.parse(comboEl.dataset.seKbDefault || 'null'); } catch {}
+            if (recordingTarget && recordingTarget.id === id) stopRecording();
+            delete bindings[id];
+            saveBindings(bindings);
+            if (defaultSpec) renderComboVisual(comboEl, id, defaultSpec, scope, true);
+            updateResetAllVisibility();
         },
         true
     );
@@ -413,7 +590,7 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
         if (comboEl && comboEl.isConnected) {
             const pill = comboEl.querySelector(':scope > .se-kb-editable');
             if (pill) pill.classList.remove('se-kb-recording');
-            renderComboVisual(comboEl, id, defaultSpec, scope);
+            renderComboVisual(comboEl, id, defaultSpec, scope, true);
         }
     }
 
@@ -503,16 +680,24 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
         document.head.appendChild(style);
     }
 
-    function renderComboVisual(comboEl, id, defaultSpec, scope) {
+    function renderComboVisual(comboEl, id, defaultSpec, _scope, force) {
+        if (recordingTarget && recordingTarget.id === id) return;
+
         const entry = bindings[id];
         const activeSpec = entry && entry.customSpec ? entry.customSpec : defaultSpec;
         const isModified = Boolean(entry && entry.customSpec && makeSignature(entry.customSpec) !== makeSignature(defaultSpec));
+        const renderKey = makeSignature(activeSpec) + '|' + (isModified ? '1' : '0');
+
+        let pill = comboEl.querySelector(':scope > .se-kb-editable');
+        if (pill && !force && pill.dataset.seKbRenderedKey === renderKey && !pill.classList.contains('se-kb-recording')) {
+            return;
+        }
 
         // Preserve trailing "or" separator if Stremio placed one inside this combo container
         const allChildren = Array.from(comboEl.children);
         const lastChild = allChildren[allChildren.length - 1];
         let trailingOr = null;
-        if (lastChild && lastChild.tagName !== 'KBD' && !lastChild.classList.contains('se-kb-reset')) {
+        if (lastChild && lastChild.tagName !== 'KBD' && !lastChild.classList.contains('se-kb-reset') && !lastChild.classList.contains('se-kb-editable')) {
             const txt = (lastChild.textContent || '').trim().toLowerCase();
             if (txt === 'or' || txt === 'أو') {
                 trailingOr = lastChild;
@@ -521,14 +706,19 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
 
         // Preserve existing kbd className & separator className for 100% native look
         const sampleKbd = comboEl.querySelector('kbd');
-        const kbdClass = sampleKbd ? sampleKbd.className : '';
+        const kbdClass = comboEl.dataset.seKbKbdClass || (sampleKbd ? sampleKbd.className : '');
+        if (kbdClass && !comboEl.dataset.seKbKbdClass) {
+            comboEl.dataset.seKbKbdClass = kbdClass;
+        }
         const sepSample = allChildren.find(
-            (el) => el !== trailingOr && el.tagName !== 'KBD' && !el.classList.contains('se-kb-reset')
+            (el) => el !== trailingOr && el.tagName !== 'KBD' && !el.classList.contains('se-kb-reset') && !el.classList.contains('se-kb-editable')
         );
-        const sepClass = sepSample ? sepSample.className : '';
+        const sepClass = comboEl.dataset.seKbSepClass || (sepSample ? sepSample.className : '');
+        if (sepClass && !comboEl.dataset.seKbSepClass) {
+            comboEl.dataset.seKbSepClass = sepClass;
+        }
 
         // Create / reuse inner clickable key group so "or" stays outside the clickable pill
-        let pill = comboEl.querySelector(':scope > .se-kb-editable');
         if (!pill) {
             pill = document.createElement('span');
             pill.className = 'se-kb-editable';
@@ -538,8 +728,10 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
             comboEl.insertBefore(pill, trailingOr);
         }
 
+        pill.dataset.seKbRenderedKey = renderKey;
         pill.innerHTML = '';
         pill.classList.toggle('se-kb-modified', isModified);
+        pill.classList.remove('se-kb-recording');
         pill.title = isModified
             ? 'Click to change shortcut • Right-click or click ↺ to reset'
             : 'Click to change shortcut';
@@ -566,43 +758,7 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
             resetBtn.className = 'se-kb-reset';
             resetBtn.textContent = '↺';
             resetBtn.title = 'Reset to default';
-            resetBtn.addEventListener('click', (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                if (recordingTarget && recordingTarget.id === id) stopRecording();
-                delete bindings[id];
-                saveBindings(bindings);
-                renderComboVisual(comboEl, id, defaultSpec, scope);
-                updateResetAllVisibility();
-            });
             pill.appendChild(resetBtn);
-        }
-
-        if (!pill.dataset.seKbBound) {
-            pill.dataset.seKbBound = '1';
-            pill.addEventListener('click', (ev) => {
-                if (ev.target && ev.target.closest && ev.target.closest('.se-kb-reset')) return;
-                ev.preventDefault();
-                ev.stopPropagation();
-                if (recordingTarget) stopRecording();
-                recordingTarget = { comboEl, id, defaultSpec, scope };
-                pill.classList.add('se-kb-recording');
-                pill.innerHTML = '';
-                const kbd = document.createElement('kbd');
-                if (kbdClass) kbd.className = kbdClass;
-                kbd.textContent = 'Press any key...';
-                pill.appendChild(kbd);
-            });
-            pill.addEventListener('contextmenu', (ev) => {
-                if (!bindings[id]) return;
-                ev.preventDefault();
-                ev.stopPropagation();
-                if (recordingTarget && recordingTarget.id === id) stopRecording();
-                delete bindings[id];
-                saveBindings(bindings);
-                renderComboVisual(comboEl, id, defaultSpec, scope);
-                updateResetAllVisibility();
-            });
         }
     }
 
@@ -654,7 +810,7 @@ const MAIN_WORLD_CUSTOM_SHORTCUTS_SCRIPT = `
                     const scope = el.dataset.seKbScope || 'general';
                     let defSpec = null;
                     try { defSpec = JSON.parse(el.dataset.seKbDefault || 'null'); } catch {}
-                    if (id && defSpec) renderComboVisual(el, id, defSpec, scope);
+                    if (id && defSpec) renderComboVisual(el, id, defSpec, scope, true);
                 });
                 updateResetAllVisibility();
             });

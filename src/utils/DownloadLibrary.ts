@@ -162,7 +162,7 @@ class DownloadLibrary {
                 id: "com.stremio-enhanced.downloads",
                 version: "1.0.0",
                 name: "Downloaded",
-                description: "Videos downloaded with Stremio Enhanced",
+                description: "Videos downloaded with iMBerio",
                 resources: ["stream"],
                 types: ["movie", "series"],
                 catalogs: [],

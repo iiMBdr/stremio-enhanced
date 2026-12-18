@@ -69,8 +69,8 @@ export function checkSettings() {
     const pluginsList = readdirSync(properties.pluginsPath).filter(f => f.endsWith(FILE_EXTENSIONS.PLUGIN));
 
     logger.info("Adding 'Enhanced' sections...");
-    settingsBuilder.addSection("enhanced", "Stremio Enhanced");
-    settingsBuilder.addNavGroup("Stremio Enhanced", [
+    settingsBuilder.addSection("enhanced", "iMBerio");
+    settingsBuilder.addNavGroup("iMBerio", [
         { id: "themes", label: "Themes", icon: getThemeIcon() },
         { id: "plugins", label: "Plugins", icon: getPluginIcon() },
         { id: "marketplace", label: "Marketplace", icon: getMarketplaceIcon() },

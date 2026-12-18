@@ -116,7 +116,7 @@ export function setupHardwareAccelerationToggle(): void {
             await alertAPI.showAlert(
                 "info",
                 "Restart Required",
-                "Your hardware acceleration setting has been saved. Please restart Stremio Enhanced to apply the changes.",
+                "Your hardware acceleration setting has been saved. Please restart iMBerio to apply the changes.",
                 ["OK"]
             );
         });

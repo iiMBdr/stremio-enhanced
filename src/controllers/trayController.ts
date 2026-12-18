@@ -102,7 +102,7 @@ export const trayController = {
             }
 
             tray = new Tray(icon);
-            tray.setToolTip('Stremio Enhanced');
+            tray.setToolTip('iMBerio');
 
             const showWindow = () => {
                 const win = getMainWindow();
@@ -117,7 +117,7 @@ export const trayController = {
 
             const contextMenu = Menu.buildFromTemplate([
                 {
-                    label: 'Show Stremio Enhanced',
+                    label: 'Show iMBerio',
                     click: showWindow,
                 },
                 { type: 'separator' },

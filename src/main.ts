@@ -178,6 +178,7 @@ async function createWindow() {
         fullscreenable: process.platform !== "darwin",
         simpleFullscreen: process.platform === "darwin",
         useContentSize: true,
+        title: "iMBerio",
         icon: resolveAppIconPath(),
         frame: !transparencyEnabled,
         transparent: transparencyEnabled,
@@ -191,6 +192,11 @@ async function createWindow() {
     mpvPlayerController.attachWindow(mainWindow);
     subtitleProxyController.installWebRequestHook(mainWindow.webContents.session);
     mainWindow.setMenu(null);
+    mainWindow.setTitle("iMBerio");
+    mainWindow.on('page-title-updated', (event) => {
+        event.preventDefault();
+        mainWindow?.setTitle("iMBerio");
+    });
     mainWindow.loadURL(URLS.STREMIO_WEB);
 
     if (transparencyEnabled) {
