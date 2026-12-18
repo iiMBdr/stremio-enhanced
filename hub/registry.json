@@ -1,6 +1,15 @@
 {
   "plugins": [
     {
+      "name": "Discover Series New",
+      "author": "iiMBdr",
+      "description": "Opens Stremio Discover directly on Series → New (latest year) instead of Movie → Popular.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/DiscoverSeriesNew.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/DiscoverSeriesNew.plugin.js",
+      "default": true
+    },
+    {
       "name": "QuickShortcuts",
       "author": "iiMBdr",
       "description": "Press \"/\" anywhere in Stremio to focus the search bar instantly.",
