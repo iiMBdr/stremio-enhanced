@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description Clean TV Time-style upcoming schedule (zero empty days) with live Trakt.tv PKCE sync & visual watch stats.
- * @version 2.4.0
+ * @version 2.6.1
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -1719,6 +1719,107 @@
                 height: 100%;
                 overflow: hidden;
                 display: block;
+            }
+            /* Native-matched Detail Page Trakt Comments Action Button */
+            .tvtc-detail-comments-btn {
+                position: relative;
+                flex: none;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                user-select: none;
+                outline: none;
+                color: var(--foreground-color-primary, rgba(255, 255, 255, 0.92));
+            }
+            .tvtc-detail-comments-btn.tvtc-fallback-round {
+                width: 3.5rem;
+                height: 3.5rem;
+                padding: 0;
+                border-radius: 999px;
+                background-color: var(--surface-background-color, rgba(255, 255, 255, 0.08));
+                backdrop-filter: blur(5px);
+                transition: background-color 0.15s ease;
+            }
+            .tvtc-detail-comments-btn.tvtc-fallback-round:hover,
+            .tvtc-detail-comments-btn.tvtc-fallback-round:focus-visible {
+                background-color: rgba(255, 255, 255, 0.16);
+            }
+            .tvtc-detail-comments-btn svg {
+                flex: none;
+                width: 1.375rem;
+                height: 1.375rem;
+                opacity: 0.9;
+                transition: opacity 0.15s ease, transform 0.15s ease;
+            }
+            .tvtc-detail-comments-btn:hover svg {
+                opacity: 1;
+            }
+            .tvtc-detail-comments-btn .tvtc-native-tip {
+                position: absolute;
+                bottom: calc(100% + 10px);
+                left: 50%;
+                transform: translateX(-50%) translateY(4px);
+                padding: 5px 10px;
+                border-radius: 7px;
+                background: rgba(14, 14, 24, 0.94);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                color: #f3f4f6;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+                font-size: 12px;
+                font-weight: 600;
+                white-space: nowrap;
+                pointer-events: none;
+                opacity: 0;
+                box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+                transition: opacity 0.15s ease, transform 0.15s ease;
+                z-index: 50;
+            }
+            .tvtc-detail-comments-btn:hover .tvtc-native-tip,
+            .tvtc-detail-comments-btn:focus-visible .tvtc-native-tip {
+                opacity: 1;
+                transform: translateX(-50%) translateY(0);
+            }
+            #tvtc-detail-modal-host {
+                position: fixed;
+                inset: 0;
+                z-index: 99999;
+                pointer-events: none;
+            }
+            #tvtc-detail-modal-host.is-open {
+                pointer-events: auto;
+            }
+            /* Native-matched Right-Side Episode Comments Action Button inside Stremio Video Row */
+            .tvtc-ep-comments-btn {
+                position: relative;
+                flex: none;
+                width: 2.125rem;
+                height: 2.125rem;
+                border-radius: 999px;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                background: rgba(255, 255, 255, 0.06);
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                color: rgba(255, 255, 255, 0.62);
+                cursor: pointer;
+                transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+                outline: none;
+            }
+            .tvtc-ep-comments-btn svg {
+                width: 1rem;
+                height: 1rem;
+                display: block;
+            }
+            div[class*="video-"]:hover .tvtc-ep-comments-btn {
+                color: rgba(255, 255, 255, 0.85);
+                background: rgba(255, 255, 255, 0.09);
+            }
+            .tvtc-ep-comments-btn:hover,
+            .tvtc-ep-comments-btn:focus-visible {
+                background: rgba(255, 255, 255, 0.18) !important;
+                border-color: rgba(255, 255, 255, 0.24) !important;
+                color: #ffffff !important;
             }
         `;
         document.head.appendChild(st);
@@ -4726,6 +4827,1221 @@
         });
     }
 
+    // -------------------- Detail Page Official Trakt Comments Button & Cinematic Modal --------------------
+    let detailModalHost = null;
+    let detailModalShadow = null;
+    const detailCommentsCache = new Map(); // cacheKey -> { ts, comments, info, loading, error }
+    const detailState = {
+        open: false,
+        route: null, // { type, rawId, traktId, season, episode, title, backdrop, poster }
+        scope: "show", // "show" | "episode"
+        sort: "likes", // "likes" | "newest"
+    };
+
+    const DETAIL_MODAL_CSS = `
+        :host {
+            display: block;
+            width: 100%;
+            height: 100%;
+            color: #f3f4f6;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+        *, *::before, *::after { box-sizing: border-box; }
+        :host {
+            --accent: #8b5cf6;
+            --accent-light: #a78bfa;
+            --text: #f3f4f6;
+            --text-2: rgba(243, 244, 246, 0.72);
+            --text-3: rgba(243, 244, 246, 0.46);
+        }
+
+        .dm-backdrop {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 28px;
+            background: rgba(5, 5, 13, 0.72);
+            backdrop-filter: blur(12px);
+            opacity: 0;
+            transition: opacity 0.24s ease;
+        }
+        .dm-backdrop.visible { opacity: 1; }
+
+        .dm-sheet {
+            position: relative;
+            width: min(1160px, 92vw);
+            max-height: 84vh;
+            display: flex;
+            flex-direction: column;
+            border-radius: 18px;
+            background: #0a0915;
+            border: 1px solid rgba(139, 92, 246, 0.36);
+            box-shadow: 0 34px 96px rgba(0, 0, 0, 0.78), 0 0 54px rgba(139, 92, 246, 0.14);
+            overflow: hidden;
+            transform: translateY(14px) scale(0.975);
+            transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .dm-backdrop.visible .dm-sheet {
+            transform: translateY(0) scale(1);
+        }
+
+        /* Seamless faded hero backdrop melting into comments */
+        .dm-hero-bg {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 310px;
+            background-size: cover;
+            background-position: center 22%;
+            opacity: 0.68;
+            pointer-events: none;
+            -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.68) 42%, rgba(0, 0, 0, 0.18) 74%, transparent 100%);
+            mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.68) 42%, rgba(0, 0, 0, 0.18) 74%, transparent 100%);
+        }
+        .dm-hero-bg::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background:
+                linear-gradient(90deg, rgba(10, 9, 21, 0.92) 0%, rgba(10, 9, 21, 0.58) 50%, rgba(10, 9, 21, 0.84) 100%),
+                linear-gradient(180deg, rgba(10, 9, 21, 0.14) 0%, rgba(10, 9, 21, 0.68) 72%, rgba(10, 9, 21, 1) 100%);
+        }
+
+        .dm-header {
+            position: relative;
+            z-index: 2;
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+            padding: 26px 28px 14px;
+        }
+        .dm-hero-left {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            min-width: 0;
+        }
+        .dm-poster {
+            width: 56px;
+            height: 84px;
+            border-radius: 8px;
+            object-fit: cover;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+            flex-shrink: 0;
+        }
+        .dm-title-col { min-width: 0; }
+        .dm-kicker {
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--accent-light);
+            margin-bottom: 4px;
+        }
+        .dm-title {
+            font-size: 24px;
+            font-weight: 750;
+            letter-spacing: -0.025em;
+            color: #fff;
+            line-height: 1.18;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .dm-meta {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 6px;
+            font-size: 12px;
+            color: var(--text-2);
+        }
+        .dm-rating-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 9px;
+            border-radius: 99px;
+            background: rgba(139, 92, 246, 0.18);
+            border: 1px solid rgba(139, 92, 246, 0.38);
+            color: #e9d5ff;
+            font-size: 11.5px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
+        .dm-close {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(14, 13, 28, 0.65);
+            color: var(--text-2);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: all 0.16s ease;
+        }
+        .dm-close:hover {
+            background: rgba(255, 255, 255, 0.16);
+            border-color: rgba(255, 255, 255, 0.28);
+            color: #fff;
+        }
+
+        .dm-bar {
+            position: relative;
+            z-index: 2;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 4px 28px 14px;
+            flex-wrap: wrap;
+        }
+        .dm-bar-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            font-weight: 600;
+            color: rgba(255, 255, 255, 0.9);
+        }
+        .dm-count {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+        }
+        .dm-controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .seg-group {
+            display: inline-flex;
+            padding: 2px;
+            border-radius: 9px;
+            background: rgba(255, 255, 255, 0.045);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            gap: 2px;
+        }
+        .seg-btn {
+            height: 26px;
+            padding: 0 11px;
+            border-radius: 7px;
+            border: none;
+            background: transparent;
+            color: var(--text-3);
+            font-family: inherit;
+            font-size: 11.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s, color 0.15s;
+        }
+        .seg-btn:hover { color: var(--text-2); }
+        .seg-btn.active {
+            background: rgba(139, 92, 246, 0.3);
+            color: #f5f3ff;
+        }
+
+        .dm-body {
+            position: relative;
+            z-index: 2;
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 2px 28px 24px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(139, 92, 246, 0.32) transparent;
+        }
+        .dm-body::-webkit-scrollbar { width: 6px; }
+        .dm-body::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.32); border-radius: 99px; }
+
+        .comments-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+            gap: 13px;
+        }
+        @media (max-width: 680px) { .comments-grid { grid-template-columns: 1fr; } }
+
+        .c-card {
+            position: relative;
+            aspect-ratio: 1 / 1;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 15px 15px 12px;
+            border-radius: 13px;
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            background: rgba(16, 15, 30, 0.74);
+            backdrop-filter: blur(10px);
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+            transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+            overflow: hidden;
+        }
+        .c-card:hover {
+            border-color: rgba(139, 92, 246, 0.46);
+            background: rgba(22, 19, 42, 0.84);
+            transform: translateY(-1px);
+        }
+        .c-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-shrink: 0;
+        }
+        .c-user {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            min-width: 0;
+        }
+        .c-avatar {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            object-fit: cover;
+            background: rgba(139, 92, 246, 0.24);
+            color: #ede9fe;
+            font-size: 12px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+        .c-user-meta { min-width: 0; }
+        .c-name {
+            font-size: 12.5px;
+            font-weight: 650;
+            color: rgba(255, 255, 255, 0.95);
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .c-vip {
+            padding: 1px 4px;
+            border-radius: 4px;
+            background: rgba(251, 113, 133, 0.16);
+            color: #fda4af;
+            font-size: 8.5px;
+            font-weight: 800;
+            letter-spacing: 0.05em;
+        }
+        .c-when {
+            font-size: 10.5px;
+            color: var(--text-3);
+            margin-top: 1px;
+        }
+        .c-score {
+            padding: 2px 8px;
+            border-radius: 99px;
+            background: rgba(139, 92, 246, 0.15);
+            border: 1px solid rgba(139, 92, 246, 0.34);
+            color: #e9d5ff;
+            font-size: 11px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+        }
+        .c-body-wrap {
+            position: relative;
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .c-body-scroll {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding-right: 3px;
+            display: flex;
+            flex-direction: column;
+            gap: 9px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+        }
+        .c-body-scroll::-webkit-scrollbar { width: 3.5px; }
+        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 99px; }
+        .c-body {
+            font-size: 12.8px;
+            line-height: 1.56;
+            color: rgba(243, 244, 246, 0.86);
+            word-break: break-word;
+            white-space: normal;
+        }
+        .c-body-wrap.is-spoiler .c-body-scroll {
+            filter: blur(8px);
+            user-select: none;
+            pointer-events: none;
+            opacity: 0.35;
+            transition: filter 0.25s ease, opacity 0.25s ease;
+        }
+        .c-spoiler-veil {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            border-radius: 8px;
+        }
+        .c-spoiler-btn {
+            padding: 6px 13px;
+            border-radius: 99px;
+            border: 1px solid rgba(139, 92, 246, 0.55);
+            background: rgba(12, 11, 24, 0.92);
+            color: #e9d5ff;
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 700;
+            cursor: pointer;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+        }
+        .c-spoiler-btn:hover { background: var(--accent); color: #fff; }
+        .c-inline-spoiler {
+            background: rgba(139, 92, 246, 0.24);
+            color: transparent;
+            border-radius: 4px;
+            padding: 0 5px;
+            cursor: pointer;
+            user-select: none;
+            transition: background 0.2s, color 0.2s;
+        }
+        .c-inline-spoiler.revealed {
+            background: rgba(139, 92, 246, 0.14);
+            color: var(--text);
+            user-select: text;
+        }
+        .c-media-strip {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            margin-top: auto;
+        }
+        .c-media-strip.media-only { margin: auto 0; }
+        .c-media-img,
+        .c-media-video {
+            display: block;
+            width: 100%;
+            height: auto;
+            max-height: 185px;
+            border-radius: 9px;
+            object-fit: contain;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(0, 0, 0, 0.34);
+            cursor: zoom-in;
+            transition: transform 0.18s ease, border-color 0.18s ease;
+        }
+        .c-media-strip.media-only .c-media-img,
+        .c-media-strip.media-only .c-media-video { max-height: 215px; }
+        .c-media-img:hover,
+        .c-media-video:hover { transform: scale(1.015); border-color: var(--accent); }
+        .c-media-loading {
+            width: 100%;
+            height: 145px;
+            border-radius: 9px;
+            background: linear-gradient(90deg, rgba(255,255,255,0.03) 25%, rgba(255,255,255,0.08) 50%, rgba(255,255,255,0.03) 75%);
+            background-size: 200% 100%;
+            animation: dmShimmer 1.2s infinite linear;
+        }
+        .c-quote {
+            margin: 3px 0;
+            padding: 3px 9px;
+            border-left: 2px solid var(--accent);
+            background: rgba(139, 92, 246, 0.08);
+            border-radius: 0 6px 6px 0;
+            color: var(--text-2);
+            font-style: italic;
+        }
+        .c-ext-link { color: #c4b5fd; text-decoration: underline; text-underline-offset: 2px; }
+        .c-foot {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin-top: auto;
+            padding-top: 8px;
+            font-size: 11px;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+        }
+        .c-foot-item { display: inline-flex; align-items: center; gap: 5px; }
+        .dm-empty {
+            text-align: center;
+            padding: 56px 20px;
+            color: var(--text-3);
+            font-size: 13.5px;
+        }
+        .dm-btn {
+            margin-top: 12px;
+            height: 36px;
+            padding: 0 18px;
+            border-radius: 9px;
+            border: 1px solid var(--accent);
+            background: var(--accent);
+            color: #fff;
+            font-family: inherit;
+            font-size: 12.5px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .dm-skel {
+            aspect-ratio: 1 / 1;
+            border-radius: 13px;
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            background: linear-gradient(90deg, rgba(255,255,255,0.03) 25%, rgba(255,255,255,0.07) 50%, rgba(255,255,255,0.03) 75%);
+            background-size: 200% 100%;
+            animation: dmShimmer 1.3s infinite linear;
+        }
+        @keyframes dmShimmer {
+            0% { background-position: 200% 0; }
+            100% { background-position: -200% 0; }
+        }
+        .dm-lightbox {
+            position: fixed;
+            inset: 0;
+            z-index: 100005;
+            background: rgba(4, 5, 12, 0.9);
+            backdrop-filter: blur(12px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 28px;
+            cursor: zoom-out;
+        }
+        .dm-lightbox img,
+        .dm-lightbox video {
+            max-width: 92vw;
+            max-height: 88vh;
+            border-radius: 12px;
+            box-shadow: 0 24px 80px rgba(0, 0, 0, 0.78);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+        }
+    `;
+
+    function parseDetailRoute() {
+        const hash = location.hash || "";
+        const m = hash.match(/^#\/detail\/(series|movie)\/([^/?#]+)(?:\/([^/?#]+))?/i);
+        if (!m) return null;
+        const type = m[1].toLowerCase();
+        const rawId = decodeURIComponent(m[2] || "");
+        const videoId = m[3] ? decodeURIComponent(m[3]) : "";
+        let season = 0;
+        let episode = 0;
+        if (type === "series" && videoId) {
+            const parts = videoId.split(":");
+            if (parts.length >= 3) {
+                const s = Number(parts[parts.length - 2]);
+                const e = Number(parts[parts.length - 1]);
+                if (Number.isFinite(s) && Number.isFinite(e) && e > 0) {
+                    season = s;
+                    episode = e;
+                }
+            }
+        }
+        const imdb = /^tt\d+$/i.test(rawId) ? rawId : "";
+        const tmdbMatch = rawId.match(/^tmdb:(\d+)$/i);
+        return {
+            type,
+            rawId,
+            imdb,
+            tmdbId: tmdbMatch ? tmdbMatch[1] : "",
+            season,
+            episode,
+            key: `${type}:${rawId}`,
+        };
+    }
+
+    function isElementVisible(el) {
+        if (!el || !el.isConnected) return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return false;
+        let cur = el;
+        while (cur && cur !== document.body) {
+            const cs = window.getComputedStyle(cur);
+            if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
+            cur = cur.parentElement;
+        }
+        return true;
+    }
+
+    function findActiveDetailActionsBar() {
+        const candidates = Array.from(document.querySelectorAll('div[class*="secondary-"]'));
+        for (let i = candidates.length - 1; i >= 0; i--) {
+            const sec = candidates[i];
+            if (!isElementVisible(sec)) continue;
+            const groups = Array.from(sec.querySelectorAll(':scope > div[role="group"]'));
+            if (groups.length > 0) {
+                // Find the rating group (the one containing heart/thumbs-up, or the last group)
+                let heartGroup = groups.find((g) => {
+                    const html = g.innerHTML.toLowerCase();
+                    return html.includes("heart") || html.includes("love") || html.includes("thumbs");
+                });
+                if (!heartGroup) heartGroup = groups[groups.length - 1];
+                const shareBtn =
+                    sec.querySelector(':scope > [class*="round-"]:not(.tvtc-detail-comments-btn)') ||
+                    sec.querySelector(':scope > [aria-label*="share" i]:not(.tvtc-detail-comments-btn)');
+                return { container: sec, anchorGroup: heartGroup, shareBtn };
+            }
+        }
+        return null;
+    }
+
+    function scrapeDetailVisualMeta(route) {
+        let title = "";
+        let backdrop = route.imdb ? `https://images.metahub.space/background/medium/${route.imdb}/img` : "";
+        let poster = route.imdb ? `https://images.metahub.space/poster/small/${route.imdb}/img` : "";
+
+        // Try matching cached show metadata first
+        if (route.imdb) {
+            const known = state.shows.find((s) => s.imdb === route.imdb);
+            if (known) {
+                title = known.name || "";
+                if (known.background) backdrop = known.background;
+                if (known.poster) poster = known.poster;
+            }
+        }
+
+        // Scrape visible detail page logo alt or title & background image if available
+        if (!title) {
+            const logoImg = Array.from(document.querySelectorAll('img[class*="logo-"]')).find(isElementVisible);
+            if (logoImg?.alt) title = logoImg.alt.trim();
+        }
+        if (!title) {
+            const h = Array.from(document.querySelectorAll('div[class*="hero-"] h1, div[class*="title-"]')).find(isElementVisible);
+            if (h?.textContent) title = h.textContent.trim();
+        }
+        if (!backdrop) {
+            const bgImg = Array.from(document.querySelectorAll('img[class*="background-"], div[class*="background-"] img')).find(
+                isElementVisible
+            );
+            if (bgImg?.src) backdrop = bgImg.src;
+        }
+
+        return { title, backdrop, poster };
+    }
+
+    async function resolveDetailTraktId(route) {
+        if (route.imdb) return route.imdb;
+        if (route.tmdbId) {
+            const tType = route.type === "movie" ? "movie" : "show";
+            const res = await traktFetch(`/search/tmdb/${encodeURIComponent(route.tmdbId)}?type=${tType}`).catch(() => []);
+            const hit = Array.isArray(res) && res[0] ? res[0][tType] : null;
+            if (hit?.ids?.imdb) return hit.ids.imdb;
+            if (hit?.ids?.slug) return hit.ids.slug;
+            if (hit?.ids?.trakt) return String(hit.ids.trakt);
+        }
+        if (route.title) {
+            const tType = route.type === "movie" ? "movie" : "show";
+            const res = await traktFetch(`/search/${tType}?query=${encodeURIComponent(route.title)}&limit=1`).catch(() => []);
+            const hit = Array.isArray(res) && res[0] ? res[0][tType] : null;
+            if (hit?.ids?.imdb) return hit.ids.imdb;
+            if (hit?.ids?.slug) return hit.ids.slug;
+        }
+        return "";
+    }
+
+    async function loadDetailComments(route, scope = "show", sort = "likes") {
+        const cacheKey =
+            scope === "episode" && route.type === "series" && route.episode > 0
+                ? `detail:ep:${route.rawId}:${route.season}:${route.episode}:${sort}`
+                : `detail:${route.type}:${route.rawId}:${sort}`;
+        const cached = detailCommentsCache.get(cacheKey);
+        if (cached && !cached.loading && Date.now() - cached.ts < 5 * 60 * 1000) {
+            renderDetailModal();
+            return cached;
+        }
+
+        const entry = { ts: Date.now(), comments: [], info: cached?.info || null, loading: true, error: "" };
+        detailCommentsCache.set(cacheKey, entry);
+        renderDetailModal();
+
+        try {
+            const traktId = route.traktId || (await resolveDetailTraktId(route));
+            route.traktId = traktId;
+            if (!traktId) {
+                throw new Error("Could not match this title on Trakt.");
+            }
+
+            const basePath = route.type === "movie" ? `/movies/${encodeURIComponent(traktId)}` : `/shows/${encodeURIComponent(traktId)}`;
+            const isEpisodeScope = scope === "episode" && route.type === "series" && route.episode > 0;
+            const commentsPath = isEpisodeScope
+                ? `${basePath}/seasons/${route.season}/episodes/${route.episode}/comments/${sort}?extended=full,images&limit=25`
+                : `${basePath}/comments/${sort}?extended=full,images&limit=25`;
+
+            const infoPath = isEpisodeScope
+                ? `${basePath}/seasons/${route.season}/episodes/${route.episode}?extended=full`
+                : `${basePath}?extended=full`;
+
+            const infoPromise = !entry.info
+                ? traktFetch(infoPath).catch(() => null)
+                : Promise.resolve(entry.info);
+
+            const [commentsRaw, info] = await Promise.all([
+                traktFetch(commentsPath).catch((err) => {
+                    if (/\b404\b/.test(String(err?.message || ""))) return [];
+                    throw err;
+                }),
+                infoPromise,
+            ]);
+
+            entry.comments = Array.isArray(commentsRaw) ? commentsRaw : [];
+            entry.info = info;
+            if (!isEpisodeScope && info?.title) route.title = info.title;
+            if (isEpisodeScope && info?.title && !route.epTitle) route.epTitle = info.title;
+            if (!route.imdb && info?.ids?.imdb) {
+                route.imdb = info.ids.imdb;
+                if (!route.backdrop) route.backdrop = `https://images.metahub.space/background/medium/${info.ids.imdb}/img`;
+                if (!route.poster) route.poster = `https://images.metahub.space/poster/small/${info.ids.imdb}/img`;
+            }
+            entry.loading = false;
+            entry.ts = Date.now();
+        } catch (err) {
+            entry.loading = false;
+            entry.error = err?.message || "Could not load Trakt comments";
+        }
+
+        detailCommentsCache.set(cacheKey, entry);
+        renderDetailModal();
+        return entry;
+    }
+
+    function ensureDetailModalHost() {
+        if (detailModalHost && detailModalShadow) return;
+        detailModalHost = document.createElement("div");
+        detailModalHost.id = "tvtc-detail-modal-host";
+        detailModalShadow = detailModalHost.attachShadow({ mode: "open" });
+        document.body.appendChild(detailModalHost);
+
+        detailModalShadow.addEventListener(
+            "error",
+            (e) => {
+                const el = e.target;
+                if (el instanceof HTMLImageElement && el.classList.contains("c-media-img")) {
+                    el.style.display = "none";
+                }
+            },
+            true
+        );
+
+        detailModalShadow.addEventListener("click", (e) => {
+            const target = e.target;
+            if (!(target instanceof Element)) return;
+
+            if (target.closest("[data-dm-close-lb]")) {
+                e.stopPropagation();
+                const lb = detailModalShadow.querySelector(".dm-lightbox");
+                if (lb) lb.remove();
+                return;
+            }
+
+            const zoomImg = target.closest("[data-zoom-img]");
+            if (zoomImg) {
+                e.stopPropagation();
+                const url = zoomImg.getAttribute("data-zoom-img");
+                if (url) {
+                    const old = detailModalShadow.querySelector(".dm-lightbox");
+                    if (old) old.remove();
+                    const lb = document.createElement("div");
+                    lb.className = "dm-lightbox";
+                    lb.setAttribute("data-dm-close-lb", "1");
+                    lb.innerHTML = `<img src="${escapeHtml(url)}" referrerpolicy="no-referrer" alt="" />`;
+                    detailModalShadow.appendChild(lb);
+                }
+                return;
+            }
+
+            const zoomVideo = target.closest("[data-zoom-video]");
+            if (zoomVideo) {
+                e.stopPropagation();
+                const url = zoomVideo.getAttribute("data-zoom-video");
+                if (url) {
+                    const old = detailModalShadow.querySelector(".dm-lightbox");
+                    if (old) old.remove();
+                    const lb = document.createElement("div");
+                    lb.className = "dm-lightbox";
+                    lb.setAttribute("data-dm-close-lb", "1");
+                    lb.innerHTML = `<video src="${escapeHtml(url)}" autoplay loop muted playsinline controls></video>`;
+                    detailModalShadow.appendChild(lb);
+                }
+                return;
+            }
+
+            const revealVeil = target.closest("[data-reveal-spoiler]");
+            if (revealVeil) {
+                e.stopPropagation();
+                const bodyWrap = revealVeil.closest(".c-body-wrap");
+                if (bodyWrap) bodyWrap.classList.remove("is-spoiler");
+                revealVeil.remove();
+                return;
+            }
+
+            const inlineSpoiler = target.closest("[data-reveal-inline]");
+            if (inlineSpoiler) {
+                e.stopPropagation();
+                inlineSpoiler.classList.toggle("revealed");
+                return;
+            }
+
+            const extLink = target.closest("[data-open-ext]");
+            if (extLink) {
+                e.preventDefault();
+                e.stopPropagation();
+                openExternalUrl(extLink.getAttribute("data-open-ext"));
+                return;
+            }
+
+            if (target.closest("[data-dm-go-trakt]")) {
+                e.stopPropagation();
+                closeDetailCommentsModal();
+                state.showTraktModal = true;
+                location.hash = "#/calendar";
+                return;
+            }
+
+            const scopeBtn = target.closest("[data-dm-scope]");
+            if (scopeBtn) {
+                e.stopPropagation();
+                const sc = scopeBtn.getAttribute("data-dm-scope");
+                if (sc && detailState.route) {
+                    detailState.scope = sc;
+                    if (isTraktConnected()) loadDetailComments(detailState.route, detailState.scope, detailState.sort);
+                    else renderDetailModal();
+                }
+                return;
+            }
+
+            const sortBtn = target.closest("[data-dm-sort]");
+            if (sortBtn) {
+                e.stopPropagation();
+                const so = sortBtn.getAttribute("data-dm-sort");
+                if (so && detailState.route) {
+                    detailState.sort = so;
+                    if (isTraktConnected()) loadDetailComments(detailState.route, detailState.scope, detailState.sort);
+                    else renderDetailModal();
+                }
+                return;
+            }
+
+            if (target.hasAttribute("data-dm-close") || target.closest("button[data-dm-close]")) {
+                e.stopPropagation();
+                closeDetailCommentsModal();
+            }
+        });
+    }
+
+    function openDetailCommentsModal(route, initialScope = "show") {
+        ensureDetailModalHost();
+        const meta = scrapeDetailVisualMeta(route);
+        detailState.route = { ...meta, ...route };
+        detailState.scope = initialScope === "episode" && route.type === "series" && route.episode > 0 ? "episode" : "show";
+        detailState.sort = "likes";
+        detailState.open = true;
+        detailModalHost.classList.add("is-open");
+        renderDetailModal();
+        if (isTraktConnected()) {
+            loadDetailComments(detailState.route, detailState.scope, detailState.sort);
+        }
+    }
+
+    function closeDetailCommentsModal() {
+        detailState.open = false;
+        if (detailModalHost) detailModalHost.classList.remove("is-open");
+        if (detailModalShadow) detailModalShadow.innerHTML = "";
+    }
+
+    function renderDetailModal() {
+        if (!detailModalShadow) return;
+        if (!detailState.open || !detailState.route) {
+            detailModalShadow.innerHTML = "";
+            return;
+        }
+
+        const r = detailState.route;
+        const connected = isTraktConnected();
+        const scope = detailState.scope;
+        const sort = detailState.sort;
+        const isEpisodeScope = scope === "episode" && r.type === "series" && r.episode > 0;
+        const cacheKey = isEpisodeScope
+            ? `detail:ep:${r.rawId}:${r.season}:${r.episode}:${sort}`
+            : `detail:${r.type}:${r.rawId}:${sort}`;
+        const entry = detailCommentsCache.get(cacheKey);
+        const info = entry?.info || null;
+        const rating = info && Number(info.rating) > 0 ? Number(info.rating).toFixed(1) : "";
+        const year = !isEpisodeScope && info?.year ? String(info.year) : "";
+        const hasEpToggle = r.type === "series" && r.episode > 0;
+        const epCode = hasEpToggle ? `S${pad2(r.season)} E${pad2(r.episode)}` : "";
+        const displayTitle = isEpisodeScope
+            ? info?.title || r.epTitle || `${r.title || "Episode"} · ${epCode}`
+            : info?.title || r.title || (r.type === "movie" ? "Movie" : "Series");
+        const heroBg = isEpisodeScope && r.epThumb ? r.epThumb : r.backdrop;
+        const kickerText = isEpisodeScope
+            ? `Trakt · ${epCode}`
+            : `Trakt · ${r.type === "movie" ? "Movie" : "Series"}`;
+
+        let bodyHtml = "";
+        if (!connected) {
+            bodyHtml = `
+                <div class="dm-empty">
+                    <div>Connect your Trakt account in Upcoming Calendar to view community comments and GIFs.</div>
+                    <button type="button" class="dm-btn" data-dm-go-trakt="1">Connect Trakt</button>
+                </div>
+            `;
+        } else if (!entry || entry.loading) {
+            bodyHtml = `
+                <div class="comments-grid">
+                    <div class="dm-skel"></div>
+                    <div class="dm-skel"></div>
+                    <div class="dm-skel"></div>
+                    <div class="dm-skel"></div>
+                </div>
+            `;
+        } else if (entry.error) {
+            bodyHtml = `<div class="dm-empty">${escapeHtml(entry.error)}</div>`;
+        } else if (!entry.comments.length) {
+            bodyHtml = `
+                <div class="dm-empty">
+                    <div>${isEpisodeScope ? "No comments on this episode on Trakt yet." : "No comments on Trakt yet."}</div>
+                    ${isEpisodeScope ? `<button type="button" class="dm-btn" data-dm-scope="show">View Show Comments</button>` : ""}
+                </div>
+            `;
+        } else {
+            bodyHtml = `
+                <div class="comments-grid">
+                    ${entry.comments
+                        .map((c) => {
+                            const user = c.user || {};
+                            const username = user.username || user.name || "Trakt User";
+                            const avatar = user.images?.avatar?.full || "";
+                            const initial = escapeHtml(String(username)[0]?.toUpperCase() || "?");
+                            const parsed = parseTraktCommentBody(c.comment, c);
+                            const isSpoiler = Boolean(c.spoiler);
+                            const rawRating = c.user_stats?.rating ?? c.user_rating ?? 0;
+                            const userRating = rawRating ? Number(rawRating) : 0;
+
+                            return `
+                                <div class="c-card">
+                                    <div class="c-head">
+                                        <div class="c-user">
+                                            ${
+                                                avatar
+                                                    ? `<img class="c-avatar" src="${escapeHtml(avatar)}" referrerpolicy="no-referrer" loading="lazy" alt="" />`
+                                                    : `<div class="c-avatar">${initial}</div>`
+                                            }
+                                            <div class="c-user-meta">
+                                                <div class="c-name">
+                                                    <span>${escapeHtml(username)}</span>
+                                                    ${user.vip ? `<span class="c-vip">VIP</span>` : ""}
+                                                </div>
+                                                <div class="c-when">${escapeHtml(formatTimeAgo(c.created_at))}</div>
+                                            </div>
+                                        </div>
+                                        ${userRating > 0 ? `<span class="c-score">★ ${userRating}/10</span>` : ""}
+                                    </div>
+
+                                    <div class="c-body-wrap ${isSpoiler ? "is-spoiler" : ""}">
+                                        <div class="c-body-scroll">
+                                            ${parsed.html ? `<div class="c-body">${parsed.html}</div>` : ""}
+                                            ${
+                                                parsed.media.length
+                                                    ? `
+                                                    <div class="c-media-strip ${!parsed.html ? "media-only" : ""}">
+                                                        ${parsed.media
+                                                            .map((m) => {
+                                                                if (m.needsResolve) {
+                                                                    return `<div class="c-media-loading" data-resolve-media="${escapeHtml(m.url)}" title="Loading GIF/image..."></div>`;
+                                                                }
+                                                                if (isVideoMediaUrl(m.url)) {
+                                                                    return `<video class="c-media-video" src="${escapeHtml(m.url)}" data-zoom-video="${escapeHtml(m.url)}" autoplay loop muted playsinline></video>`;
+                                                                }
+                                                                return `<img class="c-media-img" src="${escapeHtml(m.url)}" data-zoom-img="${escapeHtml(m.url)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" alt="" />`;
+                                                            })
+                                                            .join("")}
+                                                    </div>
+                                                    `
+                                                    : ""
+                                            }
+                                        </div>
+                                        ${
+                                            isSpoiler
+                                                ? `<div class="c-spoiler-veil" data-reveal-spoiler="1"><button class="c-spoiler-btn" type="button">Spoiler · Click to reveal</button></div>`
+                                                : ""
+                                        }
+                                    </div>
+
+                                    <div class="c-foot">
+                                        <span class="c-foot-item">${ICONS.heart}<span>${formatNum(c.likes || 0)}</span></span>
+                                        ${c.replies ? `<span class="c-foot-item">${ICONS.comment}<span>${formatNum(c.replies)}</span></span>` : ""}
+                                    </div>
+                                </div>
+                            `;
+                        })
+                        .join("")}
+                </div>
+            `;
+        }
+
+        const wasVisible = Boolean(detailModalShadow.querySelector(".dm-backdrop.visible"));
+        detailModalShadow.innerHTML = `
+            <style>${DETAIL_MODAL_CSS}</style>
+            <div class="dm-backdrop ${wasVisible ? "visible" : ""}" data-dm-close="1">
+                <div class="dm-sheet">
+                    ${heroBg ? `<div class="dm-hero-bg" style="background-image:url('${escapeHtml(heroBg)}')"></div>` : ""}
+                    <div class="dm-header">
+                        <div class="dm-hero-left">
+                            ${r.poster ? `<img class="dm-poster" src="${escapeHtml(r.poster)}" referrerpolicy="no-referrer" alt="" />` : ""}
+                            <div class="dm-title-col">
+                                <div class="dm-kicker">${escapeHtml(kickerText)}</div>
+                                <div class="dm-title">${escapeHtml(displayTitle)}</div>
+                                <div class="dm-meta">
+                                    ${isEpisodeScope && r.title ? `<span>${escapeHtml(r.title)}</span>` : ""}
+                                    ${year ? `<span>${escapeHtml(year)}</span>` : ""}
+                                    ${rating ? `<span class="dm-rating-pill">★ ${rating}</span>` : ""}
+                                </div>
+                            </div>
+                        </div>
+                        <button type="button" class="dm-close" data-dm-close="1" title="Close">${ICONS.close}</button>
+                    </div>
+
+                    <div class="dm-bar">
+                        <div class="dm-bar-left">
+                            <span>Comments</span>
+                            ${entry && !entry.loading ? `<span class="dm-count">${entry.comments.length}</span>` : ""}
+                        </div>
+                        <div class="dm-controls">
+                            ${
+                                hasEpToggle
+                                    ? `
+                                    <div class="seg-group">
+                                        <button type="button" class="seg-btn ${scope === "show" ? "active" : ""}" data-dm-scope="show">Show</button>
+                                        <button type="button" class="seg-btn ${scope === "episode" ? "active" : ""}" data-dm-scope="episode">${escapeHtml(epCode)}</button>
+                                    </div>
+                                    `
+                                    : ""
+                            }
+                            <div class="seg-group">
+                                <button type="button" class="seg-btn ${sort === "likes" ? "active" : ""}" data-dm-sort="likes">Top</button>
+                                <button type="button" class="seg-btn ${sort === "newest" ? "active" : ""}" data-dm-sort="newest">Newest</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="dm-body">
+                        ${bodyHtml}
+                    </div>
+                </div>
+            </div>
+        `;
+
+        hydratePendingCurtainMedia(detailModalShadow);
+        if (!wasVisible) {
+            requestAnimationFrame(() => {
+                const bd = detailModalShadow?.querySelector(".dm-backdrop");
+                if (bd) bd.classList.add("visible");
+            });
+        }
+    }
+
+    function syncDetailCommentsButton() {
+        ensureGlobalStyle();
+        const route = parseDetailRoute();
+        if (!route) {
+            if (detailState.open) closeDetailCommentsModal();
+            return;
+        }
+
+        // If user switched to a different show/movie while modal was open, close modal
+        if (detailState.open && detailState.route && detailState.route.key !== route.key) {
+            closeDetailCommentsModal();
+        }
+
+        const bar = findActiveDetailActionsBar();
+        if (!bar) return;
+
+        const existing = bar.container.querySelector(".tvtc-detail-comments-btn");
+        if (existing) {
+            existing.dataset.routeKey = route.key;
+            if (existing.classList.contains("tvtc-fallback-round") && bar.shareBtn && bar.shareBtn.className) {
+                existing.className = `${bar.shareBtn.className} tvtc-detail-comments-btn`;
+            }
+            return;
+        }
+
+        const btn = document.createElement("div");
+        // Clone Stremio's exact native circular action button classes so it matches 100% natively
+        if (bar.shareBtn && bar.shareBtn.className) {
+            btn.className = `${bar.shareBtn.className} tvtc-detail-comments-btn`;
+        } else {
+            btn.className = "tvtc-detail-comments-btn tvtc-fallback-round";
+        }
+        btn.setAttribute("role", "button");
+        btn.setAttribute("tabindex", "0");
+        btn.setAttribute("aria-label", "Comments");
+        btn.dataset.routeKey = route.key;
+        btn.innerHTML = `
+            <span class="tvtc-native-tip">Comments</span>
+            ${ICONS.commentsLip}
+        `;
+
+        const triggerOpen = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const cur = parseDetailRoute();
+            if (cur) openDetailCommentsModal(cur);
+        };
+        btn.addEventListener("click", triggerOpen);
+        btn.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") triggerOpen(e);
+        });
+
+        // Place directly next to the Heart icon ([👍 ♡] -> [💬] -> [🔗])
+        if (bar.anchorGroup && bar.anchorGroup.parentElement === bar.container) {
+            bar.anchorGroup.insertAdjacentElement("afterend", btn);
+        } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
+            bar.shareBtn.insertAdjacentElement("beforebegin", btn);
+        } else {
+            bar.container.appendChild(btn);
+        }
+    }
+
+    function readSelectedSeasonFromDOM() {
+        const pickers = Array.from(document.querySelectorAll('[class*="season-"], [class*="picker-"], [class*="select-"]'));
+        for (const el of pickers) {
+            if (!isElementVisible(el)) continue;
+            const txt = (el.textContent || "").trim();
+            if (/^specials$/i.test(txt)) return 0;
+            const m = txt.match(/\bSeason\s+(\d+)\b/i);
+            if (m) return Number(m[1]);
+        }
+        return 1;
+    }
+
+    function extractEpisodeMetaFromRow(videoEl) {
+        // 1. Read exact live video props from React Fiber (100% accurate across seasons, anime, specials)
+        const fiberKey = Object.keys(videoEl).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+        if (fiberKey) {
+            let fiber = videoEl[fiberKey];
+            for (let i = 0; i < 12 && fiber; i++) {
+                const v = fiber.memoizedProps?.video;
+                if (v && (typeof v.episode === "number" || typeof v.season === "number")) {
+                    return {
+                        season: Number(v.season ?? 1),
+                        episode: Number(v.episode ?? 0),
+                        epTitle: String(v.title || ""),
+                        epThumb: String(v.thumbnail || ""),
+                    };
+                }
+                fiber = fiber.return;
+            }
+        }
+
+        // 2. Fallback: parse DOM title ("8. Rule Number One") + SeasonPicker text
+        const titleEl = videoEl.querySelector('[class*="title-"]');
+        const rawTitle = (titleEl?.textContent || videoEl.getAttribute("title") || "").trim();
+        const m = rawTitle.match(/^(\d+)\.\s*(.*)$/);
+        const episode = m ? Number(m[1]) : 0;
+        const epTitle = m ? m[2].trim() : rawTitle;
+        const season = readSelectedSeasonFromDOM();
+        const img = videoEl.querySelector('[class*="thumbnail-"] img');
+        const epThumb = img?.src || "";
+        return { season, episode, epTitle, epThumb };
+    }
+
+    function syncEpisodeRowCommentsButtons() {
+        const route = parseDetailRoute();
+        if (!route || route.type !== "series") return;
+
+        const videoEls = Array.from(document.querySelectorAll('div[class*="row-"] [class*="video-"]'));
+        for (const videoEl of videoEls) {
+            if (!isElementVisible(videoEl)) continue;
+
+            const epMeta = extractEpisodeMetaFromRow(videoEl);
+            if (!epMeta.episode || epMeta.episode <= 0) continue;
+
+            // Remove any legacy button inside thumbnail if present
+            const oldThumbBtn = videoEl.querySelector('[class*="thumbnail-"] .tvtc-ep-comments-btn');
+            if (oldThumbBtn) oldThumbBtn.remove();
+
+            let btn = videoEl.querySelector(':scope > .tvtc-ep-comments-btn');
+            if (!btn) {
+                btn = document.createElement("div");
+                btn.className = "tvtc-ep-comments-btn";
+                btn.setAttribute("role", "button");
+                btn.setAttribute("tabindex", "0");
+                btn.setAttribute("aria-label", "Episode Comments");
+                btn.innerHTML = ICONS.commentsLip;
+
+                const stopOnly = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+                };
+                btn.addEventListener("pointerdown", stopOnly);
+                btn.addEventListener("mousedown", stopOnly);
+                btn.addEventListener("click", (e) => {
+                    stopOnly(e);
+                    const curRoute = parseDetailRoute();
+                    if (!curRoute) return;
+                    const hostVideo = btn.closest('[class*="video-"]') || videoEl;
+                    const liveMeta = extractEpisodeMetaFromRow(hostVideo);
+                    const season = Number(liveMeta.episode > 0 ? liveMeta.season : btn.dataset.season || 1);
+                    const episode = Number(liveMeta.episode > 0 ? liveMeta.episode : btn.dataset.episode || 0);
+                    if (!episode) return;
+                    openDetailCommentsModal(
+                        {
+                            ...curRoute,
+                            season,
+                            episode,
+                            epTitle: liveMeta.epTitle || btn.dataset.epTitle || "",
+                            epThumb: liveMeta.epThumb || btn.dataset.epThumb || "",
+                        },
+                        "episode"
+                    );
+                });
+                btn.addEventListener("keydown", (e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                        stopOnly(e);
+                        btn.click();
+                    }
+                });
+                videoEl.appendChild(btn);
+            }
+
+            btn.dataset.season = String(epMeta.season);
+            btn.dataset.episode = String(epMeta.episode);
+            btn.dataset.epTitle = epMeta.epTitle;
+            btn.dataset.epThumb = epMeta.epThumb;
+            btn.title = `Comments · S${pad2(epMeta.season)}E${pad2(epMeta.episode)}`;
+        }
+    }
+
+    window.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || !detailState.open) return;
+        const lb = detailModalShadow?.querySelector(".dm-lightbox");
+        if (lb) {
+            lb.remove();
+            return;
+        }
+        closeDetailCommentsModal();
+    });
+
     // -------------------- Mounting into Stremio's Calendar Route --------------------
     function isCalendarRoute() {
         return /^#\/calendar(\/|$|\?)/i.test(location.hash || "");
@@ -4797,6 +6113,8 @@
         mountDebounce = setTimeout(() => {
             mountDebounce = null;
             syncCalendarMount();
+            syncDetailCommentsButton();
+            syncEpisodeRowCommentsButtons();
         }, 120);
     }
 
@@ -4807,6 +6125,15 @@
             if (container && (!hostEl || hostEl.parentElement !== container || !container.classList.contains("tvtc-active"))) {
                 scheduleMountCheck();
             }
+        } else if (parseDetailRoute()) {
+            const bar = findActiveDetailActionsBar();
+            const needsActionBtn = bar && !bar.container.querySelector(".tvtc-detail-comments-btn");
+            const needsEpBtns = Boolean(
+                document.querySelector('div[class*="row-"] [class*="video-"]:not(:has(> .tvtc-ep-comments-btn))')
+            );
+            if (needsActionBtn || needsEpBtns) {
+                scheduleMountCheck();
+            }
         }
     });
 
@@ -4814,6 +6141,8 @@
         if (document.body) {
             observer.observe(document.body, { childList: true, subtree: true });
             syncCalendarMount();
+            syncDetailCommentsButton();
+            syncEpisodeRowCommentsButtons();
         } else {
             document.addEventListener("DOMContentLoaded", init, { once: true });
         }

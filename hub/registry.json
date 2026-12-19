@@ -31,7 +31,7 @@
       "name": "TVTime Calendar",
       "author": "iiMBdr",
       "description": "Clean TV Time-style upcoming schedule (zero empty days) with live Trakt.tv PKCE sync & visual watch stats.",
-      "version": "2.4.0",
+      "version": "2.6.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
       "default": true
