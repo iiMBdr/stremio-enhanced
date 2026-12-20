@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.7.0
+ * @version 2.8.0
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -77,6 +77,7 @@
 
     const defaultPrefs = {
         tab: "upcoming", // "upcoming" | "recent" | "shows" | "stats"
+        showSort: "next",
     };
 
     let prefs = Object.assign({}, defaultPrefs, readJSON(STORAGE_KEYS.PREFS, {}));
@@ -100,6 +101,8 @@
 
     const state = {
         loading: false,
+        loadingWatchHistory: false,
+        watchHistoryAt: 0,
         lastFetchedAt: 0,
         error: "",
         searchQuery: "",
@@ -157,7 +160,9 @@
         }));
         const shows = state.shows.map((show) => ({
             imdb: show.imdb, name: show.name, poster: show.poster,
-            network: show.network, watchedEpisodes: show.watchedEpisodes,
+            network: show.network, status: show.status, watchedEpisodes: show.watchedEpisodes,
+            airedEpisodes: show.airedEpisodes, firstWatchedAt: show.firstWatchedAt,
+            lastWatchedAt: show.lastWatchedAt, lastAirDate: show.lastAirDate,
             nextEpisode: show.nextEpisode ? {
                 season: show.nextEpisode.season, episode: show.nextEpisode.episode,
                 airDate: show.nextEpisode.airDate, episodeTitle: show.nextEpisode.episodeTitle,
@@ -533,6 +538,42 @@
         return data;
     }
 
+    function showDateMs(value) {
+        const ms = value ? new Date(value).getTime() : NaN;
+        return Number.isFinite(ms) ? ms : 0;
+    }
+
+    function applyShowWatchHistory(showsMap, history) {
+        for (const item of history) {
+            const imdb = item?.show?.ids?.imdb;
+            const show = imdb && showsMap.get(imdb);
+            const watchedMs = showDateMs(item?.watched_at);
+            if (!show || !watchedMs) continue;
+            const firstMs = showDateMs(show.firstWatchedAt);
+            const lastMs = showDateMs(show.lastWatchedAt);
+            if (!firstMs || watchedMs < firstMs) show.firstWatchedAt = new Date(watchedMs).toISOString();
+            if (!lastMs || watchedMs > lastMs) show.lastWatchedAt = new Date(watchedMs).toISOString();
+        }
+    }
+
+    async function loadFullShowWatchHistory() {
+        if (!isTraktConnected() || state.loading || state.loadingWatchHistory ||
+            Date.now() - state.watchHistoryAt < 10 * 60 * 1000) return;
+        state.loadingWatchHistory = true;
+        render();
+        try {
+            // The normal stats request reads recent history; this is only needed for an exact first-watch sort.
+            const history = await traktFetchAllPages("/sync/history/shows", 250, 100);
+            applyShowWatchHistory(new Map(state.shows.map((show) => [show.imdb, show])), history);
+            state.watchHistoryAt = Date.now();
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Could not load full show watch history:", err);
+        } finally {
+            state.loadingWatchHistory = false;
+            render();
+        }
+    }
+
     async function fetchTraktAllData() {
         if (!isTraktConnected()) {
             return { episodes: [], shows: [], watchedSet: new Set(), statsData: null };
@@ -628,12 +669,15 @@
                 if (seasons.length && !entry.seasons) entry.seasons = seasons;
 
                 let watchedEpCount = 0;
+                let firstWatchedMs = showDateMs(entry.first_watched_at);
                 for (const s of seasons) {
                     if (!Array.isArray(s.episodes)) continue;
                     for (const ep of s.episodes) {
                         if (!isTraktEpWatched(ep)) continue;
                         watchedSet.add(`${imdb}:${s.number}:${ep.number}`);
                         if (s.number > 0) watchedEpCount++;
+                        const epFirst = showDateMs(ep.first_watched_at || ep.last_watched_at);
+                        if (epFirst && (!firstWatchedMs || epFirst < firstWatchedMs)) firstWatchedMs = epFirst;
                     }
                 }
                 const plays = Number(entry.plays || watchedEpCount || 0);
@@ -651,10 +695,14 @@
                     watchedEpisodes: watchedEpCount,
                     plays,
                     genres: Array.isArray(entry.show.genres) ? entry.show.genres : [],
+                    firstWatchedAt: firstWatchedMs ? new Date(firstWatchedMs).toISOString() : entry.last_watched_at || "",
                     lastWatchedAt: entry.last_watched_at || "",
                 });
             }
         }
+
+        // History may contain an earlier play than the watched summary, including rewatches.
+        if (Array.isArray(recentHistoryRaw)) applyShowWatchHistory(showsMap, recentHistoryRaw);
 
         if (Array.isArray(watchlistRaw)) {
             for (const entry of watchlistRaw) {
@@ -1480,6 +1528,7 @@
                 name: meta?.name || s.name,
                 poster: meta?.poster || s.poster,
                 background: meta?.background || s.background,
+                status: meta?.status || s.status || "",
             };
         });
 
@@ -1580,6 +1629,8 @@
                     if (s.status) existing.status = s.status;
                     if (s.watchedEpisodes) existing.watchedEpisodes = s.watchedEpisodes;
                     if (s.airedEpisodes) existing.airedEpisodes = s.airedEpisodes;
+                    if (s.firstWatchedAt) existing.firstWatchedAt = s.firstWatchedAt;
+                    if (s.lastWatchedAt) existing.lastWatchedAt = s.lastWatchedAt;
                 } else {
                     showsMap.set(s.imdb, s);
                 }
@@ -1589,9 +1640,14 @@
             const startOfTodayMs = startOfLocalDay(new Date()).getTime();
 
             const nextByShow = new Map();
+            const lastAirByShow = new Map();
             for (const ep of allEpisodes) {
                 if (ep.type !== "series") continue;
                 if (ep.season === 0) continue;
+                if (ep.airDate.getTime() < startOfTodayMs) {
+                    const previous = lastAirByShow.get(ep.imdb);
+                    if (!previous || ep.airDate > previous) lastAirByShow.set(ep.imdb, ep.airDate);
+                }
                 if (ep.watched) continue;
                 if (ep.airDate.getTime() < startOfTodayMs) continue;
                 const prev = nextByShow.get(ep.imdb);
@@ -1603,6 +1659,7 @@
             const allShows = Array.from(showsMap.values()).map((s) => ({
                 ...s,
                 nextEpisode: nextByShow.get(s.imdb) || null,
+                lastAirDate: lastAirByShow.get(s.imdb) || null,
             }));
 
             allShows.sort((a, b) => {
@@ -1614,12 +1671,14 @@
 
             state.episodes = allEpisodes;
             state.shows = allShows;
+            state.watchHistoryAt = 0;
             state.lastFetchedAt = Date.now();
         } catch (err) {
             state.error = err?.message || "Failed to load schedule";
         } finally {
             state.loading = false;
             render();
+            if (prefs.tab === "shows" && prefs.showSort.startsWith("first-")) void loadFullShowWatchHistory();
         }
     }
 
@@ -2163,6 +2222,21 @@
             background: rgba(0, 0, 0, 0.34);
         }
         .search-input::placeholder { color: var(--text-3); }
+        .show-sort {
+            height: 32px;
+            max-width: 205px;
+            padding: 0 10px;
+            border-radius: 7px;
+            border: 1px solid var(--line);
+            background: var(--surface-2);
+            color: var(--text);
+            font-family: inherit;
+            font-size: 12.5px;
+            cursor: pointer;
+            outline: none;
+        }
+        .show-sort:focus { border-color: var(--line-strong); }
+        .show-sort option { background: #171526; color: #fff; }
 
         .toggle-btn {
             height: 30px;
@@ -3971,11 +4045,71 @@
         `;
     }
 
+    const SHOW_SORT_OPTIONS = [
+        ["next", "Next episode"],
+        ["first-old", "First watched · oldest"],
+        ["first-new", "First watched · newest"],
+        ["last-new", "Last watched · newest"],
+        ["last-old", "Last watched · oldest"],
+        ["ended", "Ended shows first"],
+        ["ongoing", "Ongoing shows first"],
+        ["completed", "Completed first"],
+        ["aired-new", "Last aired · newest"],
+        ["aired-old", "Last aired · oldest"],
+        ["watched", "Most episodes watched"],
+        ["title-asc", "Title A–Z"],
+        ["title-desc", "Title Z–A"],
+    ];
+
+    function renderShowSort() {
+        const selected = SHOW_SORT_OPTIONS.some(([key]) => key === prefs.showSort) ? prefs.showSort : "next";
+        return `<select id="tvtc-show-sort" class="show-sort" aria-label="Sort shows" title="Sort shows">
+            ${SHOW_SORT_OPTIONS.map(([key, label]) => `<option value="${key}" ${key === selected ? "selected" : ""}>${state.loadingWatchHistory && key === selected ? "Loading watch history…" : label}</option>`).join("")}
+        </select>`;
+    }
+
+    function sortShows(shows, mode = prefs.showSort) {
+        const sorted = shows.slice();
+        const title = (a, b) => String(a.name || "").localeCompare(String(b.name || ""));
+        const date = (a, b, key, oldestFirst) => {
+            const aMs = showDateMs(a[key]);
+            const bMs = showDateMs(b[key]);
+            if (!aMs || !bMs) return aMs ? -1 : bMs ? 1 : 0;
+            return oldestFirst ? aMs - bMs : bMs - aMs;
+        };
+        const status = (show) => {
+            const value = String(show.status || "").toLowerCase();
+            return !value ? 0 : /ended|cancelled|canceled/.test(value) ? 2 : 1;
+        };
+        const completed = (show) => Number(show.airedEpisodes) > 0 && Number(show.watchedEpisodes) >= Number(show.airedEpisodes);
+        sorted.sort((a, b) => {
+            let order = 0;
+            if (mode === "first-old" || mode === "first-new") order = date(a, b, "firstWatchedAt", mode === "first-old");
+            else if (mode === "last-old" || mode === "last-new") order = date(a, b, "lastWatchedAt", mode === "last-old");
+            else if (mode === "aired-old" || mode === "aired-new") order = date(a, b, "lastAirDate", mode === "aired-old");
+            else if (mode === "ended" || mode === "ongoing") {
+                const aStatus = status(a), bStatus = status(b);
+                order = mode === "ended" ? (aStatus === 2 ? 0 : aStatus === 1 ? 1 : 2) - (bStatus === 2 ? 0 : bStatus === 1 ? 1 : 2)
+                    : (aStatus === 1 ? 0 : aStatus === 2 ? 1 : 2) - (bStatus === 1 ? 0 : bStatus === 2 ? 1 : 2);
+            } else if (mode === "completed") order = Number(completed(b)) - Number(completed(a));
+            else if (mode === "watched") order = Number(b.watchedEpisodes || 0) - Number(a.watchedEpisodes || 0);
+            else if (mode === "title-desc") order = -title(a, b);
+            else if (mode === "title-asc") order = title(a, b);
+            else {
+                const aNext = showDateMs(a.nextEpisode?.airDate) || Infinity;
+                const bNext = showDateMs(b.nextEpisode?.airDate) || Infinity;
+                order = aNext - bNext;
+            }
+            return order || title(a, b);
+        });
+        return sorted;
+    }
+
     function renderShowsTab(shows = state.shows, readOnly = false, query = state.searchQuery) {
         const q = query.trim().toLowerCase();
         const filtered = shows.filter((s) => !q || s.name.toLowerCase().includes(q));
-        const visibleShows = readOnly ? filtered : filtered.filter((s) => !hiddenShows.has(s.imdb));
-        const hiddenList = readOnly ? [] : filtered.filter((s) => hiddenShows.has(s.imdb));
+        const visibleShows = sortShows(readOnly ? filtered : filtered.filter((s) => !hiddenShows.has(s.imdb)));
+        const hiddenList = readOnly ? [] : sortShows(filtered.filter((s) => hiddenShows.has(s.imdb)));
 
         if (!visibleShows.length && !hiddenList.length) {
             return `
@@ -4530,7 +4664,7 @@
                             <button class="tab ${view.tab === "upcoming" ? "active" : ""}" data-friend-tab="upcoming">Upcoming${data ? ` <span class="tab-num">${upcoming.length}</span>` : ""}</button>
                             <button class="tab ${view.tab === "recent" ? "active" : ""}" data-friend-tab="recent">Recently Aired</button>
                         </nav>
-                        ${data && view.tab !== "stats" ? `<div class="nav-controls"><div class="search-wrap">${ICONS.search}<input id="tvtc-friend-search" class="search-input" type="search" value="${escapeHtml(view.searchQuery)}" placeholder="Filter shows..." /></div></div>` : ""}
+                        ${data && view.tab !== "stats" ? `<div class="nav-controls">${view.tab === "shows" ? renderShowSort() : ""}<div class="search-wrap">${ICONS.search}<input id="tvtc-friend-search" class="search-input" type="search" value="${escapeHtml(view.searchQuery)}" placeholder="Filter shows..." /></div></div>` : ""}
                     </div>
                     ${body}
                 </div>
@@ -4649,6 +4783,7 @@
                             prefs.tab !== "stats"
                                 ? `
                                 <div class="nav-controls">
+                                    ${prefs.tab === "shows" ? renderShowSort() : ""}
                                     <div class="search-wrap">
                                         ${ICONS.search}
                                         <input id="tvtc-search" class="search-input" type="search" value="${escapeHtml(state.searchQuery)}" placeholder="Filter shows..." />
@@ -4736,6 +4871,16 @@
                 state.searchQuery = e.target.value;
                 render();
             }
+        });
+
+        shadowRoot.addEventListener("change", (e) => {
+            if (e.target?.id !== "tvtc-show-sort") return;
+            const value = e.target.value;
+            if (!SHOW_SORT_OPTIONS.some(([key]) => key === value)) return;
+            prefs.showSort = value;
+            savePrefs();
+            render();
+            if (value.startsWith("first-")) void loadFullShowWatchHistory();
         });
 
         shadowRoot.addEventListener("click", async (e) => {
@@ -4959,6 +5104,7 @@
                 prefs.tab = tabBtn.getAttribute("data-tab");
                 savePrefs();
                 render();
+                if (prefs.tab === "shows" && prefs.showSort.startsWith("first-")) void loadFullShowWatchHistory();
                 return;
             }
 
