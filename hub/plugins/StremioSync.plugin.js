@@ -2,7 +2,7 @@
  * @name StremioSync
  * @description Watch Stremio together with Username Friend Search, Friends list & 1-click in-app Room Invites (E2EE over Nostr, zero servers).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 1.6.1
+ * @version 1.7.0
  * @author LogicalKarma & iiMBdr
  * @default true
  * @license AGPL-3.0-or-later
@@ -3522,6 +3522,8 @@
       // "warn", "info" or "debug"
       username: "",
       // public searchable handle (e.g. "mbdr")
+      shareWatching: true,
+      // show friends what movie/series you're currently watching
       friends: [],
       // [{ pub, username, name, avatar, status: "friend"|"outgoing"|"incoming", addedAt }]
       removedFriends: {}
@@ -6705,13 +6707,112 @@ a[class*="last-used-"] [class*="flag-"]{background:var(--action-background-color
       }
     }
     let playerTitle = "";
+    let playerKeyNow = "";
+    let playerSeriesInfo = null;
+    const watchMetaCache = new Map(); // "type:imdb" -> { name, poster, loading, ts }
+    let lastWatchSig = "";
+
+    function parseWatchKeyInfo(key) {
+      if (!titleKey(key)) return { key: "", type: "", imdb: "", ep: "", poster: "" };
+      const parts = key.split("/").map(decodeURIComponentSafe);
+      const type = parts[0] === "movie" ? "movie" : parts[0] === "series" ? "series" : "";
+      const rawId = parts[1] || "";
+      const imdb = /^tt\d+$/i.test(rawId) ? rawId : "";
+      let ep = "";
+      if (type === "series" && parts[2]) {
+        const vp = parts[2].split(":");
+        if (vp.length >= 3) {
+          const s = Number(vp[vp.length - 2]);
+          const e = Number(vp[vp.length - 1]);
+          if (Number.isFinite(s) && Number.isFinite(e) && e > 0) {
+            ep = "S" + s + " E" + e;
+          }
+        }
+      }
+      const poster = imdb ? "https://images.metahub.space/poster/small/" + imdb + "/img" : "";
+      return { key, type, imdb, ep, poster };
+    }
+
+    function ensureWatchMeta(type, imdb) {
+      if (!type || !imdb) return null;
+      const ck = type + ":" + imdb;
+      const cached = watchMetaCache.get(ck);
+      if (cached) return cached;
+      const entry = { name: "", poster: "https://images.metahub.space/poster/small/" + imdb + "/img", loading: true, ts: Date.now() };
+      watchMetaCache.set(ck, entry);
+      fetch("https://v3-cinemeta.strem.io/meta/" + encodeURIComponent(type) + "/" + encodeURIComponent(imdb) + ".json")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const m = data && data.meta;
+          if (m && typeof m.name === "string" && m.name.trim()) entry.name = m.name.trim().slice(0, 80);
+          if (m && typeof m.poster === "string" && /^https:\/\//i.test(m.poster)) entry.poster = m.poster;
+          entry.loading = false;
+          if (typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
+            Friends.notifyWatchingChanged();
+          }
+        })
+        .catch(() => {
+          entry.loading = false;
+        });
+      return entry;
+    }
+
+    function currentWatchingInfo() {
+      const rm = inRoom() && S.room && S.room.media;
+      const liveKey = isPlayer() ? mediaKey() : "";
+      const key = rm && rm.key && titleKey(rm.key) ? rm.key : titleKey(liveKey) ? liveKey : "";
+      const info = parseWatchKeyInfo(key);
+      if (!info.ep && playerSeriesInfo && Number.isFinite(Number(playerSeriesInfo.season)) && Number.isFinite(Number(playerSeriesInfo.episode)) && Number(playerSeriesInfo.episode) > 0) {
+        info.ep = "S" + Number(playerSeriesInfo.season) + " E" + Number(playerSeriesInfo.episode);
+      }
+
+      const meta = info.type && info.imdb ? ensureWatchMeta(info.type, info.imdb) : null;
+      const rawTitle = (rm && rm.title ? String(rm.title) : playerTitle || "").replace(/\s+/g, " ").trim();
+      let cleanTitle = (meta && meta.name) ? meta.name : rawTitle;
+      if (!cleanTitle && !isPlayer() && !rm) {
+        return { watching: "", watchingKey: "", watchingType: "", watchingEp: "", watchingPoster: "" };
+      }
+      // If Stremio only gave "Dexter: Resurrection - 2x8 - Rule Number One" and no Cinemeta name, strip trailing episode noise gently
+      if (cleanTitle && info.ep && !meta?.name) {
+        cleanTitle = cleanTitle.replace(/\s*[-–—]\s*\d+\s*x\s*\d+.*$/i, "").replace(/\s*[-–—]\s*S\d+\s*E\d+.*$/i, "").trim() || rawTitle;
+      }
+      cleanTitle = cleanTitle.slice(0, 64);
+      const watching = cleanTitle
+        ? (info.ep && !cleanTitle.toLowerCase().includes(info.ep.toLowerCase()) ? cleanTitle + " · " + info.ep : cleanTitle).slice(0, 80)
+        : (info.ep || "");
+      const poster = (meta && meta.poster) ? meta.poster : info.poster;
+      return {
+        watching,
+        watchingKey: info.key,
+        watchingType: info.type,
+        watchingEp: info.ep,
+        watchingPoster: poster && /^https:\/\//i.test(poster) ? poster : ""
+      };
+    }
+
     setInterval(async () => {
       if (!isPlayer()) {
+        const had = !!playerTitle || !!playerKeyNow;
         playerTitle = "";
+        playerKeyNow = "";
+        playerSeriesInfo = null;
+        if (had && typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
+          Friends.notifyWatchingChanged();
+        }
         return;
       }
       const p = await coreState("player");
       playerTitle = p && typeof p.title === "string" ? p.title.replace(/\s+/g, " ").trim() : "";
+      playerKeyNow = mediaKey() || "";
+      playerSeriesInfo = (p && p.seriesInfo && typeof p.seriesInfo === "object") ? p.seriesInfo : null;
+      const w = currentWatchingInfo();
+      const sig = w.watchingKey + "|" + w.watching + "|" + (inRoom() ? "1" : "0");
+      if (sig !== lastWatchSig) {
+        lastWatchSig = sig;
+        if (typeof Friends === "object" && Friends && typeof Friends.notifyWatchingChanged === "function") {
+          Friends.notifyWatchingChanged();
+        }
+      }
     }, 500);
     const mediaTitle = () => playerTitle.slice(0, 120);
     const NOTICE_VIDEOS = /* @__PURE__ */ new Map();
@@ -8898,7 +8999,24 @@ ${SERVERS_CSS}
 .err-box{background:color-mix(in srgb,var(--ss-danger) 14%,transparent);color:color-mix(in srgb,var(--ss-danger) 50%,white)}
 .badge-cnt{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;margin-left:5px;border-radius:99px;background:var(--ss-accent);color:#fff;font-size:10px;font-weight:800;line-height:1}
 .fr-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
-.fr-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--ss-radius);background:var(--ss-surface,rgba(255,255,255,.04));border:1px solid var(--ss-line)}
+.fr-row{display:flex;flex-direction:column;gap:8px;padding:8px 10px;border-radius:var(--ss-radius);background:var(--ss-surface,rgba(255,255,255,.04));border:1px solid var(--ss-line)}
+.fr-row-top{display:flex;align-items:center;gap:10px;width:100%}
+.fr-watch-card{display:flex;align-items:center;gap:9px;width:100%;padding:6px 8px;border-radius:calc(var(--ss-radius) - 2px);background:rgba(123,91,245,.1);border:1px solid rgba(123,91,245,.28);color:inherit;text-align:left;cursor:pointer;font-family:inherit;transition:background .15s,border-color .15s,transform .12s}
+.fr-watch-card:hover{background:rgba(123,91,245,.18);border-color:rgba(167,139,250,.55)}
+.fr-watch-card.room{background:rgba(34,197,94,.08);border-color:rgba(34,197,94,.28)}
+.fr-watch-card.room:hover{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.52)}
+.fr-watch-card.static{cursor:default}
+.fr-watch-card.static:hover{background:rgba(123,91,245,.1);border-color:rgba(123,91,245,.28)}
+.fr-watch-poster{width:30px;height:44px;border-radius:4px;object-fit:cover;background:rgba(255,255,255,.08);flex:none;border:1px solid rgba(255,255,255,.12)}
+.fr-watch-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.fr-watch-kicker{display:flex;align-items:center;gap:5px;font-size:9.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:#c4b5fd}
+.fr-watch-card.room .fr-watch-kicker{color:#86efac}
+.fr-watch-dot{width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 6px currentColor;flex:none}
+.fr-watch-title{font-size:12px;font-weight:700;color:var(--ss-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25}
+.fr-watch-sub{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--ss-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-watch-badge{padding:1px 5px;border-radius:4px;background:rgba(255,255,255,.08);color:var(--ss-fg);font-size:9.5px;font-weight:700;font-variant-numeric:tabular-nums}
+.fr-watch-go{font-size:11px;font-weight:700;color:var(--ss-dim);padding:0 4px;flex:none;opacity:.7;transition:opacity .15s,color .15s}
+.fr-watch-card:hover .fr-watch-go{opacity:1;color:#fff}
 .fr-av{position:relative;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:12px;flex:none;overflow:visible}
 .fr-av img{width:100%;height:100%;border-radius:50%;object-fit:cover;position:absolute;inset:0}
 .fr-st{position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;border:2px solid var(--ss-modal,#141320);background:#6b7280}
@@ -8952,8 +9070,9 @@ ${SERVERS_CSS}
       const inboxSubIds = new Map(); // ws -> active inbox subId
       const lastPersistAt = new Map(); // pub -> ms timestamp of last stored 30078 persist
       let lastPresenceAt = 0;
+      let presencePushTimer = null;
       const seenEvents = new Map();
-      const online = new Map(); // pub -> { at, name, username, avatar, watching, inRoom }
+      const online = new Map(); // pub -> { at, name, username, avatar, watching, watchingKey, watchingType, watchingEp, watchingPoster, inRoom }
       const incomingInvites = new Map(); // id -> { id, pub, name, avatar, invite, title, at }
       const dismissedPopups = new Set();
       const invitedAt = new Map(); // pub -> ms timestamp
@@ -9162,14 +9281,28 @@ ${SERVERS_CSS}
       }
 
       function myProfilePayload() {
-        const rm = inRoom() && S.room && S.room.media;
+        const share = settings.shareWatching !== false;
+        const w = share ? currentWatchingInfo() : { watching: "", watchingKey: "", watchingType: "", watchingEp: "", watchingPoster: "" };
         return {
           username: normalizeUsername(settings.username),
           name: settings.name || settings.username || "Friend",
           avatar: myAvatar(),
-          watching: rm && rm.title ? String(rm.title).slice(0, 80) : "",
-          inRoom: !!(inRoom() && S.conn === "connected")
+          watching: w.watching,
+          watchingKey: w.watchingKey,
+          watchingType: w.watchingType,
+          watchingEp: w.watchingEp,
+          watchingPoster: w.watchingPoster,
+          inRoom: !!(share && inRoom() && S.conn === "connected")
         };
+      }
+
+      function notifyWatchingChanged() {
+        if (!started || !mySk || !myPub) return;
+        if (presencePushTimer) return;
+        presencePushTimer = setTimeout(() => {
+          presencePushTimer = null;
+          broadcastPresence(true);
+        }, 1200);
       }
 
       function broadcastPresence(force, targetWs) {
@@ -9400,12 +9533,22 @@ ${SERVERS_CSS}
 
         if (msg.t === "presence") {
           if (!existing || existing.status !== "friend") return;
+          const rawKey = typeof msg.watchingKey === "string" ? msg.watchingKey.trim() : "";
+          const safeKey = titleKey(rawKey) ? rawKey : "";
+          const rawPoster = typeof msg.watchingPoster === "string" ? msg.watchingPoster.trim() : "";
+          const safePoster = /^https:\/\//i.test(rawPoster) ? rawPoster.slice(0, 300) : "";
+          const safeType = msg.watchingType === "movie" || msg.watchingType === "series" ? msg.watchingType : "";
+          const safeEp = String(msg.watchingEp || "").slice(0, 16);
           online.set(from, {
             at: Date.now(),
             username: fromUser || existing.username || "",
             name: fromName,
             avatar: fromAvatar,
             watching: String(msg.watching || "").slice(0, 80),
+            watchingKey: safeKey,
+            watchingType: safeType,
+            watchingEp: safeEp,
+            watchingPoster: safePoster,
             inRoom: !!msg.inRoom
           });
           if (fromUser && existing.username !== fromUser) { existing.username = fromUser; save(); }
@@ -9643,10 +9786,48 @@ ${SERVERS_CSS}
 
       function statusOf(pub) {
         const st = online.get(pub);
-        if (!st || Date.now() - st.at >= ONLINE_TTL) return { online: false, label: "Offline", cls: "" };
-        if (st.watching) return { online: true, label: "Watching " + st.watching, cls: "watch" };
-        if (st.inRoom) return { online: true, label: "In a Watch Room", cls: "watch" };
-        return { online: true, label: "Online", cls: "on" };
+        if (!st || Date.now() - st.at >= ONLINE_TTL) {
+          return { online: false, label: "Offline", cls: "", watching: "", watchingKey: "", watchingType: "", watchingEp: "", watchingPoster: "", inRoom: false };
+        }
+        const base = {
+          online: true,
+          watching: st.watching || "",
+          watchingKey: st.watchingKey || "",
+          watchingType: st.watchingType || "",
+          watchingEp: st.watchingEp || "",
+          watchingPoster: st.watchingPoster || "",
+          inRoom: !!st.inRoom
+        };
+        if (st.watching) return { ...base, label: "Watching " + st.watching, cls: "watch" };
+        if (st.inRoom) return { ...base, label: "In a Watch Room", cls: "watch" };
+        return { ...base, label: "Online", cls: "on" };
+      }
+
+      function friendWatchCardHTML(st) {
+        if (!st.online || !st.watching) return "";
+        const href = st.watchingKey ? titlePage(st.watchingKey) : "";
+        let titleText = st.watching;
+        let epText = st.watchingEp || "";
+        if (epText) {
+          const suffix = " · " + epText;
+          if (titleText.endsWith(suffix)) titleText = titleText.slice(0, -suffix.length);
+        }
+        const typeLabel = st.watchingType === "movie" ? "Movie" : st.watchingType === "series" ? "Series" : "";
+        const kicker = st.inRoom ? "In Watch Room" : "Now Watching";
+        const posterUrl = st.watchingPoster || (st.watchingKey ? parseWatchKeyInfo(st.watchingKey).poster : "");
+        const tag = href ? "button" : "div";
+        const attrs = href
+          ? `type="button" class="fr-watch-card${st.inRoom ? " room" : ""}" data-a="openwatch" data-href="${esc(href)}" title="Open in Stremio"`
+          : `class="fr-watch-card static${st.inRoom ? " room" : ""}"`;
+        return `<${tag} ${attrs}>
+          ${posterUrl ? `<img class="fr-watch-poster" src="${esc(posterUrl)}" referrerpolicy="no-referrer" alt="">` : ""}
+          <div class="fr-watch-meta">
+            <div class="fr-watch-kicker"><span class="fr-watch-dot"></span><span>${esc(kicker)}</span></div>
+            <div class="fr-watch-title" title="${esc(titleText)}">${esc(titleText)}</div>
+            ${(epText || typeLabel) ? `<div class="fr-watch-sub">${epText ? `<span class="fr-watch-badge">${esc(epText)}</span>` : ""}${typeLabel ? `<span>${esc(typeLabel)}</span>` : ""}</div>` : ""}
+          </div>
+          ${href ? `<span class="fr-watch-go">›</span>` : ""}
+        </${tag}>`;
       }
 
       function unreadCount() {
@@ -9724,18 +9905,23 @@ ${SERVERS_CSS}
             else if (ex && ex.status === "outgoing") btn = `<button class="fr-btn ghost" disabled>Sent</button>`;
             else if (ex && ex.status === "incoming") btn = `<button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(r.pub)}">Accept</button>`;
             else btn = `<button class="fr-btn" data-a="addfound" data-pub="${esc(r.pub)}" data-u="${esc(r.username)}" data-n="${esc(r.name)}" data-av="${esc(r.avatar == null ? "" : String(r.avatar))}">Add</button>`;
-            return `<div class="fr-row">
+            return `<div class="fr-row"><div class="fr-row-top">
               <div class="fr-av" style="background:${colorFor(r.pub)}33;color:${colorFor(r.pub)}">${esc((r.username || r.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(r.avatar))}" alt=""></div>
               <div class="fr-info"><div class="fr-name">@${esc(r.username)}</div><div class="fr-sub">${esc(r.name)}</div></div>
               <div class="fr-acts">${btn}</div>
-            </div>`;
+            </div></div>`;
           }).join("") + `</div>`;
       }
 
       function friendsSectionHTML(compactForRoom) {
         const accepted = settings.friends
           .filter((f) => f.status === "friend")
-          .sort((a, b) => Number(isOnline(b.pub)) - Number(isOnline(a.pub)) || displayLabel(a).localeCompare(displayLabel(b)));
+          .sort((a, b) => {
+            const sa = statusOf(a.pub), sb = statusOf(b.pub);
+            const ra = sa.watching ? 2 : sa.online ? 1 : 0;
+            const rb = sb.watching ? 2 : sb.online ? 1 : 0;
+            return rb - ra || displayLabel(a).localeCompare(displayLabel(b));
+          });
         const incoming = settings.friends.filter((f) => f.status === "incoming");
         const outgoing = settings.friends.filter((f) => f.status === "outgoing");
         const invs = [...incomingInvites.values()];
@@ -9747,20 +9933,20 @@ ${SERVERS_CSS}
 
         if (!compactForRoom && invs.length) {
           out += `<div class="sec" style="margin-top:12px">Room invites (${invs.length})</div><div class="fr-list">` +
-            invs.map((inv) => `<div class="fr-row">
+            invs.map((inv) => `<div class="fr-row"><div class="fr-row-top">
               <div class="fr-av" style="background:${colorFor(inv.pub)}33;color:${colorFor(inv.pub)}">${esc((inv.name || inv.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(inv.avatar))}" alt=""><span class="fr-st watch"></span></div>
               <div class="fr-info"><div class="fr-name">${esc(inv.username ? "@" + inv.username : inv.name)}</div><div class="fr-sub">${inv.title ? esc(inv.title) : "Invited you to a room"}</div></div>
               <div class="fr-acts"><button class="fr-btn ok" data-a="acceptinvite" data-id="${esc(inv.id)}">Join</button><button class="fr-btn del" data-a="declineinvite" data-id="${esc(inv.id)}" title="Dismiss">✕</button></div>
-            </div>`).join("") + `</div>`;
+            </div></div>`).join("") + `</div>`;
         }
 
         if (!compactForRoom && incoming.length) {
           out += `<div class="sec" style="margin-top:14px">Friend requests (${incoming.length})</div><div class="fr-list">` +
-            incoming.map((f) => `<div class="fr-row">
+            incoming.map((f) => `<div class="fr-row"><div class="fr-row-top">
               <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
               <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">Wants to be friends</div></div>
               <div class="fr-acts"><button class="fr-btn ok" data-a="acceptfriend" data-pub="${esc(f.pub)}">Accept</button><button class="fr-btn del" data-a="declinefriend" data-pub="${esc(f.pub)}" title="Decline">✕</button></div>
-            </div>`).join("") + `</div>`;
+            </div></div>`).join("") + `</div>`;
         }
 
         if (accepted.length) {
@@ -9768,10 +9954,15 @@ ${SERVERS_CSS}
             accepted.map((f) => {
               const st = statusOf(f.pub);
               const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
+              const watchCard = friendWatchCardHTML(st);
+              const topSub = st.watching ? (st.inRoom ? "In a Watch Room" : "Watching now") : st.label;
               return `<div class="fr-row">
-                <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""><span class="fr-st ${st.cls}"></span></div>
-                <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">${esc(st.label)}</div></div>
-                <div class="fr-acts"><button class="fr-btn${recentlyInvited ? " ok" : ""}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Remove friend">✕</button>`}</div>
+                <div class="fr-row-top">
+                  <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""><span class="fr-st ${st.cls}"></span></div>
+                  <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">${esc(topSub)}</div></div>
+                  <div class="fr-acts"><button class="fr-btn${recentlyInvited ? " ok" : ""}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Remove friend">✕</button>`}</div>
+                </div>
+                ${watchCard}
               </div>`;
             }).join("") + `</div>`;
         } else {
@@ -9780,11 +9971,11 @@ ${SERVERS_CSS}
 
         if (!compactForRoom && outgoing.length) {
           out += `<div class="sec" style="margin-top:14px">Sent requests (${outgoing.length})</div><div class="fr-list">` +
-            outgoing.map((f) => `<div class="fr-row">
+            outgoing.map((f) => `<div class="fr-row"><div class="fr-row-top">
               <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.username || f.name || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""></div>
               <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">Waiting for them to accept…</div></div>
               <div class="fr-acts"><button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Cancel request">✕</button></div>
-            </div>`).join("") + `</div>`;
+            </div></div>`).join("") + `</div>`;
         }
 
         return out;
@@ -9810,6 +10001,8 @@ ${SERVERS_CSS}
         acceptInvite,
         declineInvite,
         unreadCount,
+        notifyWatchingChanged,
+        broadcastPresence,
         renderPopups,
         friendsSectionHTML
       };
@@ -10282,6 +10475,13 @@ ${SERVERS_CSS}
         description: "Just for you. Pop-ups when others play, pause or seek. Errors always show."
       },
       {
+        key: "shareWatching",
+        type: "toggle",
+        label: "Share what I'm watching",
+        def: true,
+        description: "Just for you. Let your friends see the movie or series episode you're currently watching in the Friends list."
+      },
+      {
         key: "hideCode",
         type: "toggle",
         label: "Hide the room code",
@@ -10359,6 +10559,9 @@ ${SERVERS_CSS}
       if (settings.server) addServer(settings.server);
       save();
       redrawServers();
+      if (typeof Friends === "object" && Friends && typeof Friends.broadcastPresence === "function") {
+        Friends.broadcastPresence(true);
+      }
       if (roomRules() !== ruleBefore) applyRoomRule();
       if (uiBuilt) {
         syncDock();
@@ -11095,6 +11298,12 @@ ${SERVERS_CSS}
         case "acceptinvite":
           if (t.dataset.id) Friends.acceptInvite(t.dataset.id);
           break;
+        case "openwatch":
+          if (t.dataset.href && /^#\/detail\//.test(t.dataset.href)) {
+            location.hash = t.dataset.href;
+            if (S.open) toggle();
+          }
+          break;
         case "declineinvite":
           if (t.dataset.id) Friends.declineInvite(t.dataset.id);
           break;
@@ -11113,6 +11322,11 @@ ${SERVERS_CSS}
       initPrefs();
       new MutationObserver(enhanceSettingsPage).observe(document.body, { childList: true });
       root.addEventListener("click", onClick);
+      root.addEventListener("error", (e) => {
+        if (e.target && e.target.classList && e.target.classList.contains("fr-watch-poster")) {
+          e.target.style.display = "none";
+        }
+      }, true);
       ["keydown", "keyup", "keypress"].forEach((ev) => root.addEventListener(ev, (e) => {
         if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) e.stopPropagation();
       }));
