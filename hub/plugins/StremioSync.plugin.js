@@ -1,8 +1,8 @@
 /**
  * @name StremioSync
- * @description Watch Stremio together with Username Friend Search, Friends list & 1-click in-app Room Invites (E2EE over Nostr, zero servers).
+ * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 1.7.0
+ * @version 1.8.1
  * @author LogicalKarma & iiMBdr
  * @default true
  * @license AGPL-3.0-or-later
@@ -3524,6 +3524,8 @@
       // public searchable handle (e.g. "mbdr")
       shareWatching: true,
       // show friends what movie/series you're currently watching
+      shareCalendar: true,
+      // allow accepted friends to request a read-only TVTime Calendar snapshot
       friends: [],
       // [{ pub, username, name, avatar, status: "friend"|"outgoing"|"incoming", addedAt }]
       removedFriends: {}
@@ -9024,6 +9026,8 @@ ${SERVERS_CSS}
 .fr-st.watch{background:var(--ss-accent,#7b5bf5)}
 .fr-info{flex:1;min-width:0}
 .fr-name{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ss-fg)}
+.fr-profile-trigger{display:block;max-width:100%;padding:0;border:0;background:none;text-align:left;cursor:pointer}
+.fr-profile-trigger:hover{color:var(--ss-accent-light,#b4a2f8);text-decoration:underline}
 .fr-sub{font-size:11px;color:var(--ss-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .fr-acts{display:flex;align-items:center;gap:5px;flex:none}
 .fr-btn{cursor:pointer;border:none;border-radius:6px;padding:5px 10px;font-size:11.5px;font-weight:700;color:#fff;background:var(--ss-accent,#7b5bf5);transition:opacity .15s}
@@ -9077,6 +9081,8 @@ ${SERVERS_CSS}
       const dismissedPopups = new Set();
       const invitedAt = new Map(); // pub -> ms timestamp
       const pendingInvitePubs = new Set();
+      const pendingCalendar = new Map(); // request id -> { pub, parts, total, encoding, timer }
+      const lastCalendarRequestAt = new Map();
       const searchSubs = new Map(); // subId -> { query, results: Map<pub, entry>, doneCount, total }
       let searchState = { query: "", loading: false, results: [], error: "" };
       let editingUsername = false;
@@ -9224,6 +9230,108 @@ ${SERVERS_CSS}
         }
       }
 
+      async function packCalendar(snapshot) {
+        let bytes = enc.encode(JSON.stringify(snapshot));
+        if (bytes.length > 3e6) throw new Error("Calendar is too large to share");
+        let encoding = "json";
+        if (typeof CompressionStream === "function") {
+          const stream = new CompressionStream("gzip");
+          const writer = stream.writable.getWriter();
+          const output = new Response(stream.readable).arrayBuffer();
+          await writer.write(bytes);
+          await writer.close();
+          bytes = new Uint8Array(await output);
+          encoding = "gzip";
+        }
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 8192) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        }
+        return { encoding, data: btoa(binary) };
+      }
+
+      async function unpackCalendar(data, encoding) {
+        if (data.length > 4e6) throw new Error("Calendar reply is too large");
+        const binary = atob(data);
+        let bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+        if (encoding === "gzip") {
+          if (typeof DecompressionStream !== "function") throw new Error("Compressed calendar not supported");
+          const stream = new DecompressionStream("gzip");
+          const writer = stream.writable.getWriter();
+          const output = new Response(stream.readable).arrayBuffer();
+          await writer.write(bytes);
+          await writer.close();
+          bytes = new Uint8Array(await output);
+        } else if (encoding !== "json") {
+          throw new Error("Unknown calendar format");
+        }
+        if (bytes.length > 3e6) throw new Error("Calendar reply is too large");
+        return JSON.parse(new TextDecoder().decode(bytes));
+      }
+
+      async function sendCalendarSnapshot(pub, id) {
+        try {
+          const bridge = window.TVTimeCalendarFriendBridge;
+          if (!bridge?.getSnapshot) throw new Error("TVTime Calendar is not installed or enabled");
+          const snapshot = await bridge.getSnapshot();
+          if (findFriend(pub)?.status !== "friend" || settings.shareCalendar === false) return;
+          const packed = await packCalendar(snapshot);
+          const size = 6000;
+          const total = Math.ceil(packed.data.length / size);
+          if (!total || total > 120) throw new Error("Calendar reply exceeds the relay limit");
+          log.info("Friends calendar reply prepared in " + total + " encrypted chunks");
+          for (let index = 0; index < total; index++) {
+            const chunk = packed.data.slice(index * size, (index + 1) * size);
+            if (!sendDirect(pub, { t: "calendar_chunk", id, index, total, encoding: packed.encoding, data: chunk })) {
+              throw new Error("Could not send calendar reply");
+            }
+            if (index + 1 < total) await new Promise((resolve) => setTimeout(resolve, 90));
+          }
+        } catch (err) {
+          log.warn("Friends calendar reply failed:", err);
+          sendDirect(pub, { t: "calendar_error", id, message: String(err?.message || err).slice(0, 120) });
+        }
+      }
+
+      function requestCalendar(pub) {
+        const friend = findFriend(pub);
+        if (!friend || friend.status !== "friend") return false;
+        const bridge = window.TVTimeCalendarFriendBridge;
+        if (!bridge?.openFriend) {
+          toast("Enable TVTime Calendar to view friends' stats", true);
+          return false;
+        }
+        for (const [oldId, old] of pendingCalendar) {
+          clearTimeout(old.timer);
+          pendingCalendar.delete(oldId);
+        }
+        const id = crypto.randomUUID().replace(/-/g, "");
+        bridge.openFriend(pub, displayLabel(friend));
+        const friendState = online.get(pub);
+        if (!friendState || Date.now() - friendState.at >= ONLINE_TTL) {
+          bridge.showError(pub, "Your friend is offline. Their calendar is available while they are online.");
+          return true;
+        }
+        if (friendState.calendarV === 0) {
+          bridge.showError(pub, "Your friend needs the latest StremioSync and TVTime Calendar plugins to share their calendar.");
+          return true;
+        }
+        const timer = setTimeout(() => {
+          pendingCalendar.delete(id);
+          log.warn("Friends calendar request timed out without a complete reply");
+          bridge.showError(pub, "No reply. Your friend may be offline or needs the updated plugins.");
+        }, 75e3);
+        pendingCalendar.set(id, { pub, parts: [], total: 0, encoding: "", timer });
+        if (!sendDirect(pub, { t: "calendar_req", id })) {
+          clearTimeout(timer);
+          pendingCalendar.delete(id);
+          bridge.showError(pub, "Not connected to a Nostr relay. Try again in a moment.");
+        } else {
+          log.info("Friends calendar request sent through connected Nostr relays");
+        }
+        return true;
+      }
+
       function publishProfile() {
         const u = normalizeUsername(settings.username);
         if (!mySk || !myPub || u.length < 2) return false;
@@ -9314,7 +9422,7 @@ ${SERVERS_CSS}
         for (const f of settings.friends) {
           if (f.status === "friend") {
             if (sendPresenceNow) {
-              sendDirect(f.pub, { t: "presence", ...prof }, null, targetWs);
+              sendDirect(f.pub, { t: "presence", ...prof, calendarV: typeof window.TVTimeCalendarFriendBridge?.getSnapshot === "function" ? 1 : 0 }, null, targetWs);
             }
           } else if (f.status === "outgoing") {
             // Always send live KIND 20692 (so older v1.5.0 clients receive immediately when online)
@@ -9476,6 +9584,62 @@ ${SERVERS_CSS}
         const fromAvatar = msg.avatar !== undefined ? msg.avatar : null;
         const existing = findFriend(from);
 
+        if (msg.t === "calendar_req") {
+          if (isStored || !existing || existing.status !== "friend" || !/^[0-9a-f]{32}$/.test(msg.id)) return;
+          log.info("Friends calendar request received");
+          if (settings.shareCalendar === false) {
+            sendDirect(from, { t: "calendar_error", id: msg.id, message: "Your friend has disabled calendar sharing." });
+            return;
+          }
+          const last = lastCalendarRequestAt.get(from) || 0;
+          if (Date.now() - last < 5e3) return;
+          lastCalendarRequestAt.set(from, Date.now());
+          void sendCalendarSnapshot(from, msg.id);
+          return;
+        }
+
+        if (msg.t === "calendar_chunk") {
+          if (isStored || !existing || existing.status !== "friend") return;
+          const pending = pendingCalendar.get(msg.id);
+          if (!pending || pending.pub !== from) return;
+          const total = Number(msg.total), index = Number(msg.index);
+          if (!Number.isInteger(total) || total < 1 || total > 120 ||
+              !Number.isInteger(index) || index < 0 || index >= total ||
+              typeof msg.data !== "string" || msg.data.length > 6000 ||
+              !["gzip", "json"].includes(msg.encoding)) return;
+          if (!pending.total) {
+            pending.total = total;
+            pending.encoding = msg.encoding;
+            pending.parts = new Array(total);
+            pending.received = 0;
+          }
+          if (pending.total !== total || pending.encoding !== msg.encoding) return;
+          if (!pending.parts[index]) {
+            pending.parts[index] = msg.data;
+            pending.received++;
+          }
+          if (pending.received === total) {
+            clearTimeout(pending.timer);
+            pendingCalendar.delete(msg.id);
+            log.info("Friends calendar reply received in " + total + " encrypted chunks");
+            const bridge = window.TVTimeCalendarFriendBridge;
+            unpackCalendar(pending.parts.join(""), pending.encoding)
+              .then((snapshot) => bridge?.receiveSnapshot(from, snapshot))
+              .catch((err) => bridge?.showError(from, String(err?.message || err)));
+          }
+          return;
+        }
+
+        if (msg.t === "calendar_error") {
+          if (isStored || !existing || existing.status !== "friend") return;
+          const pending = pendingCalendar.get(msg.id);
+          if (!pending || pending.pub !== from) return;
+          clearTimeout(pending.timer);
+          pendingCalendar.delete(msg.id);
+          window.TVTimeCalendarFriendBridge?.showError(from, String(msg.message || "Calendar unavailable").slice(0, 160));
+          return;
+        }
+
         if (msg.t === "friend_req") {
           if (!isStored) online.set(from, { at: Date.now(), username: fromUser, name: fromName, avatar: fromAvatar, watching: "", inRoom: false });
           if (existing && existing.status === "friend") {
@@ -9549,6 +9713,7 @@ ${SERVERS_CSS}
             watchingType: safeType,
             watchingEp: safeEp,
             watchingPoster: safePoster,
+            calendarV: msg.calendarV === 1 ? 1 : msg.calendarV === 0 ? 0 : null,
             inRoom: !!msg.inRoom
           });
           if (fromUser && existing.username !== fromUser) { existing.username = fromUser; save(); }
@@ -9959,7 +10124,7 @@ ${SERVERS_CSS}
               return `<div class="fr-row">
                 <div class="fr-row-top">
                   <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""><span class="fr-st ${st.cls}"></span></div>
-                  <div class="fr-info"><div class="fr-name">${esc(displayLabel(f))}</div><div class="fr-sub">${esc(topSub)}</div></div>
+                  <div class="fr-info"><button type="button" class="fr-name fr-profile-trigger" data-a="friendcalendar" data-pub="${esc(f.pub)}" title="View TVTime Calendar">${esc(displayLabel(f))}</button><div class="fr-sub">${esc(topSub)}</div></div>
                   <div class="fr-acts"><button class="fr-btn${recentlyInvited ? " ok" : ""}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Remove friend">✕</button>`}</div>
                 </div>
                 ${watchCard}
@@ -10004,9 +10169,11 @@ ${SERVERS_CSS}
         notifyWatchingChanged,
         broadcastPresence,
         renderPopups,
-        friendsSectionHTML
+        friendsSectionHTML,
+        requestCalendar
       };
     })();
+    window.StremioSyncCalendarBridge = { request: (pub) => Friends.requestCalendar(pub) };
     const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     const COLORS = ["#7b5bf5", "#3ddc84", "#ff6b9a", "#4cc9f0", "#b388ff", "#2ec4b6", "#a3e635", "#f472b6"];
     const colorFor = (id) => {
@@ -10480,6 +10647,13 @@ ${SERVERS_CSS}
         label: "Share what I'm watching",
         def: true,
         description: "Just for you. Let your friends see the movie or series episode you're currently watching in the Friends list."
+      },
+      {
+        key: "shareCalendar",
+        type: "toggle",
+        label: "Share my TVTime Calendar",
+        def: true,
+        description: "Accepted friends can view your shows, upcoming episodes, and watch stats through end-to-end encrypted requests. No account tokens are shared."
       },
       {
         key: "hideCode",
@@ -11294,6 +11468,9 @@ ${SERVERS_CSS}
           break;
         case "invitefriend":
           if (t.dataset.pub) Friends.inviteFriend(t.dataset.pub);
+          break;
+        case "friendcalendar":
+          if (t.dataset.pub && Friends.requestCalendar(t.dataset.pub) && S.open) toggle();
           break;
         case "acceptinvite":
           if (t.dataset.id) Friends.acceptInvite(t.dataset.id);

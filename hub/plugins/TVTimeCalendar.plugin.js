@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
- * @description Clean TV Time-style upcoming schedule (zero empty days) with live Trakt.tv PKCE sync & visual watch stats.
- * @version 2.6.1
+ * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
+ * @version 2.7.0
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -114,6 +114,7 @@
         toast: null,
         toastTimer: null,
         countdownTimer: null,
+        friendView: null, // Read-only snapshot received from a StremioSync friend
     };
 
     const cinemetaCache = { ts: 0, key: "", metas: [] };
@@ -134,6 +135,130 @@
     function saveLocalWatched() {
         writeJSON(STORAGE_KEYS.LOCAL_WATCHED, Array.from(localWatched));
     }
+
+    // StremioSync transports this read-only view through encrypted friend messages.
+    // No Trakt credentials or Stremio auth data are included in the snapshot.
+    async function getFriendSnapshot() {
+        if (state.loading) {
+            for (let i = 0; i < 240 && state.loading; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 250));
+            }
+        }
+        if (state.loading) throw new Error("Calendar is still loading. Try again in a moment.");
+        if (!state.loading && (!state.lastFetchedAt || Date.now() - state.lastFetchedAt > 3 * 60 * 1000)) {
+            await loadCalendarData(false);
+        }
+        const episodes = state.episodes.map((ep) => ({
+            key: ep.key, imdb: ep.imdb, type: ep.type, showName: ep.showName,
+            episodeTitle: ep.episodeTitle, season: ep.season, episode: ep.episode,
+            airDate: ep.airDate, watched: !!ep.watched, runtime: ep.runtime,
+            network: ep.network, background: ep.background, poster: ep.poster,
+            deepLink: ep.deepLink, showLink: ep.showLink,
+        }));
+        const shows = state.shows.map((show) => ({
+            imdb: show.imdb, name: show.name, poster: show.poster,
+            network: show.network, watchedEpisodes: show.watchedEpisodes,
+            nextEpisode: show.nextEpisode ? {
+                season: show.nextEpisode.season, episode: show.nextEpisode.episode,
+                airDate: show.nextEpisode.airDate, episodeTitle: show.nextEpisode.episodeTitle,
+            } : null,
+        }));
+        return {
+            version: 1,
+            fetchedAt: Date.now(),
+            traktUsername: traktConfig.username || "",
+            episodes,
+            shows,
+            stats: state.stats,
+        };
+    }
+
+    function cleanFriendValue(value, depth = 0) {
+        if (depth > 8) return null;
+        if (typeof value === "string") return value.slice(0, 1000).replace(/[<>&"'`]/g, "");
+        if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+        if (typeof value === "boolean" || value === null) return value;
+        if (Array.isArray(value)) return value.slice(0, 1500).map((item) => cleanFriendValue(item, depth + 1));
+        if (value && typeof value === "object") {
+            const out = {};
+            for (const [key, item] of Object.entries(value).slice(0, 70)) {
+                if (/^[A-Za-z][A-Za-z0-9]*$/.test(key)) out[key] = cleanFriendValue(item, depth + 1);
+            }
+            return out;
+        }
+        return null;
+    }
+
+    function reviveFriendDate(value) {
+        const date = new Date(value);
+        return Number.isFinite(date.getTime()) ? date : null;
+    }
+
+    window.TVTimeCalendarFriendBridge = {
+        getSnapshot: getFriendSnapshot,
+        openFriend(pub, name) {
+            const old = state.friendView;
+            state.openCurtains.clear();
+            state.friendView = {
+                pub, name: String(name || "Friend").slice(0, 48),
+                tab: old?.pub === pub ? old.tab : "stats",
+                searchQuery: "", loading: true, error: "", data: null,
+            };
+            location.hash = "#/calendar";
+            render();
+        },
+        receiveSnapshot(pub, snapshot) {
+            const view = state.friendView;
+            if (!view || view.pub !== pub) return;
+            try {
+                if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.episodes) || !Array.isArray(snapshot.shows)) {
+                    throw new Error("Unsupported calendar data");
+                }
+                const data = cleanFriendValue(snapshot);
+                data.episodes = data.episodes.filter((ep) => {
+                    ep.airDate = reviveFriendDate(ep.airDate);
+                    return ep.airDate && ep.type === "series" && typeof ep.key === "string";
+                });
+                data.shows = data.shows.filter((show) => {
+                    if (show.nextEpisode) show.nextEpisode.airDate = reviveFriendDate(show.nextEpisode.airDate);
+                    return typeof show.name === "string" && typeof show.imdb === "string";
+                });
+                const statArrays = [
+                    "topGenres", "topNetworks", "weekdayBars", "monthBuckets",
+                    "decadeBars", "ratingBars", "recentFeed", "milestones", "topShows",
+                ];
+                if (data.stats && (!statArrays.every((key) => Array.isArray(data.stats[key])) ||
+                    !data.stats.funFacts || typeof data.stats.funFacts !== "object")) data.stats = null;
+                if (data.stats) {
+                    for (const key of [
+                        "totalMinutes", "totalHours", "years", "months", "days", "hours",
+                        "epMinutes", "movieMinutes", "epPct", "moviePct", "episodesWatched",
+                        "episodePlays", "rewatches", "showsWatched", "completedShows",
+                        "showsWatchlist", "moviesWatched", "moviePlays", "moviesWatchlist",
+                        "listsCount", "followersCount", "followingCount", "friendsCount",
+                        "commentsTotal", "ratingsTotal", "avgRating", "last30Count",
+                        "thisYearCount", "currentStreak", "historySampleSize",
+                    ]) data.stats[key] = Number(data.stats[key]) || 0;
+                }
+                if (data.stats?.recentFeed) {
+                    data.stats.recentFeed.forEach((item) => { item.watchedAt = reviveFriendDate(item.watchedAt) || new Date(); });
+                }
+                view.data = data;
+                view.error = "";
+            } catch (err) {
+                view.error = err?.message || "Could not read friend's calendar";
+            }
+            view.loading = false;
+            render();
+        },
+        showError(pub, message) {
+            const view = state.friendView;
+            if (!view || view.pub !== pub) return;
+            view.error = String(message || "Friend's calendar is unavailable").slice(0, 160);
+            view.loading = false;
+            render();
+        },
+    };
 
     function isTraktConnected() {
         return Boolean(traktConfig && traktConfig.clientId && traktConfig.accessToken);
@@ -1499,14 +1624,14 @@
     }
 
     // -------------------- Filtering & Grouping (ALL Upcoming Days, Zero Empty Days) --------------------
-    function getFilteredEpisodes(mode) {
+    function getFilteredEpisodes(mode, episodes = state.episodes, query = state.searchQuery, ignoreHidden = false) {
         const now = new Date();
         const todayStart = startOfLocalDay(now).getTime();
         const pastCutoff = todayStart - TRAKT_RECENT_DAYS * 86400000;
-        const q = state.searchQuery.trim().toLowerCase();
+        const q = query.trim().toLowerCase();
 
-        const list = state.episodes.filter((ep) => {
-            if (hiddenShows.has(ep.imdb)) return false;
+        const list = episodes.filter((ep) => {
+            if (!ignoreHidden && hiddenShows.has(ep.imdb)) return false;
             if (ep.type !== "series") return false;
             if (ep.season === 0) return false; // Always hide specials (S0)
 
@@ -3756,7 +3881,7 @@
         }
     }
 
-    function renderEpisodeBanner(ep, isNextUp) {
+    function renderEpisodeBanner(ep, isNextUp, readOnly = false) {
         const isAired = ep.airDate.getTime() <= Date.now();
         const code = `S${pad2(ep.season)} E${pad2(ep.episode)}`;
         const isPremiere = ep.episode === 1 && ep.season >= 1;
@@ -3817,9 +3942,9 @@
                         </div>
 
                         <div class="ep-banner-actions">
-                            <button class="circle-btn subtle" data-hide-show="${escapeHtml(ep.imdb)}" title="Hide show">${ICONS.eyeOff}</button>
+                            ${readOnly ? "" : `<button class="circle-btn subtle" data-hide-show="${escapeHtml(ep.imdb)}" title="Hide show">${ICONS.eyeOff}</button>`}
                             ${
-                                isAired
+                                isAired && !readOnly
                                     ? `<button class="circle-btn ${ep.watched ? "watched" : ""}" data-toggle-watched="${escapeHtml(ep.key)}" title="Mark as watched">${ICONS.check}</button>`
                                     : ""
                             }
@@ -3827,7 +3952,7 @@
                         </div>
                     </div>
                 </article>
-                <div class="ep-lip-tray">
+                ${readOnly ? "" : `<div class="ep-lip-tray">
                     <div class="ep-lip-tray-inner">
                         <button type="button" class="ep-comment-lip" data-toggle-curtain="${escapeHtml(ep.key)}" title="View Trakt Comments &amp; Reactions">
                             <span class="ep-lip-inner">
@@ -3836,7 +3961,7 @@
                             </span>
                         </button>
                     </div>
-                </div>
+                </div>`}
                 <div class="ep-curtain">
                     <div class="ep-curtain-inner">
                         ${isOpen ? renderCurtainContent(ep) : ""}
@@ -3846,11 +3971,11 @@
         `;
     }
 
-    function renderShowsTab() {
-        const q = state.searchQuery.trim().toLowerCase();
-        const filtered = state.shows.filter((s) => !q || s.name.toLowerCase().includes(q));
-        const visibleShows = filtered.filter((s) => !hiddenShows.has(s.imdb));
-        const hiddenList = filtered.filter((s) => hiddenShows.has(s.imdb));
+    function renderShowsTab(shows = state.shows, readOnly = false, query = state.searchQuery) {
+        const q = query.trim().toLowerCase();
+        const filtered = shows.filter((s) => !q || s.name.toLowerCase().includes(q));
+        const visibleShows = readOnly ? filtered : filtered.filter((s) => !hiddenShows.has(s.imdb));
+        const hiddenList = readOnly ? [] : filtered.filter((s) => hiddenShows.has(s.imdb));
 
         if (!visibleShows.length && !hiddenList.length) {
             return `
@@ -3879,7 +4004,7 @@
                         <div class="show-sub">${escapeHtml(next ? next.episodeTitle : s.network || "Waiting for next season")}</div>
                         <div class="show-foot">
                             <span style="font-size:11px;color:var(--text-3);">${s.watchedEpisodes ? `${s.watchedEpisodes} eps` : ""}</span>
-                            <button class="mini-link" data-toggle-hide-show="${escapeHtml(s.imdb)}">${isHidden ? "Restore" : "Hide"}</button>
+                            ${readOnly ? "" : `<button class="mini-link" data-toggle-hide-show="${escapeHtml(s.imdb)}">${isHidden ? "Restore" : "Hide"}</button>`}
                         </div>
                     </div>
                 </div>
@@ -3908,16 +4033,15 @@
         `;
     }
 
-    function renderStatsTab() {
-        const connected = isTraktConnected();
-        const st = state.stats;
+    function renderStatsTab(st = state.stats, readOnly = false, username = traktConfig.username) {
+        const connected = readOnly ? !!st : isTraktConnected();
 
         if (!connected) {
             return `
                 <div class="empty">
-                    <h3>Connect Trakt to unlock your full Watch Stats</h3>
-                    <p>See your total time watched, top genres, weekly watch rhythm, rating distribution, top shows leaderboard, and milestones.</p>
-                    <button class="btn btn-solid" data-open-trakt="1">Connect Trakt</button>
+                    <h3>${readOnly ? "Stats are unavailable" : "Connect Trakt to unlock your full Watch Stats"}</h3>
+                    <p>${readOnly ? "Your friend has not connected Trakt or shared watch stats yet." : "See your total time watched, top genres, weekly watch rhythm, rating distribution, top shows leaderboard, and milestones."}</p>
+                    ${readOnly ? "" : '<button class="btn btn-solid" data-open-trakt="1">Connect Trakt</button>'}
                 </div>
             `;
         }
@@ -3943,7 +4067,7 @@
             <div class="stats-hero">
                 <div class="stats-hero-top">
                     <div>
-                        <div class="stats-eyebrow">Total Watch Time · @${escapeHtml(traktConfig.username || "trakt")}</div>
+                        <div class="stats-eyebrow">Total Watch Time · @${escapeHtml(username || "trakt")}</div>
                         <div class="time-odometer">
                             ${
                                 st.years > 0
@@ -4368,8 +4492,66 @@
         }
     }
 
+    function renderFriendPage(view) {
+        const data = view.data;
+        let body = "";
+        let upcoming = [], recent = [];
+        if (view.loading) {
+            body = "<div class=\"empty\"><h3>Loading your friend's calendar…</h3><p>Waiting for their encrypted reply.</p></div>";
+        } else if (view.error) {
+            body = `<div class="empty"><h3>Calendar unavailable</h3><p>${escapeHtml(view.error)}</p></div>`;
+        } else if (data) {
+            upcoming = getFilteredEpisodes("upcoming", data.episodes, view.searchQuery, true);
+            recent = getFilteredEpisodes("recent", data.episodes, view.searchQuery, true);
+            if (view.tab === "stats") body = renderStatsTab(data.stats, true, data.traktUsername);
+            else if (view.tab === "shows") body = renderShowsTab(data.shows, true, view.searchQuery);
+            else {
+                const list = view.tab === "recent" ? recent : upcoming;
+                body = list.length
+                    ? `<div class="banner-list">${list.map((ep, idx) => renderEpisodeBanner(ep, view.tab === "upcoming" && idx === 0, true)).join("")}</div>`
+                    : `<div class="empty"><h3>No ${view.tab === "recent" ? "recent" : "upcoming"} episodes</h3><p>Nothing is scheduled from this friend's shows right now.</p></div>`;
+            }
+        }
+        return `
+            <div class="wrap">
+                <div class="container">
+                    <header class="header">
+                        <div class="title-block">
+                            <button class="btn" data-friend-back="1" style="margin-bottom:12px">← My Calendar</button>
+                            <h1>${escapeHtml(view.name)}'s Calendar</h1>
+                            <div class="title-meta">${data ? `${data.shows.length} shows · ${upcoming.length} upcoming episodes` : "Shared privately through StremioSync"}</div>
+                        </div>
+                        <div class="header-right"><button class="btn" data-friend-refresh="1">${ICONS.refresh} Refresh</button></div>
+                    </header>
+                    <div class="nav-bar">
+                        <nav class="tabs">
+                            <button class="tab ${view.tab === "stats" ? "active" : ""}" data-friend-tab="stats">Stats</button>
+                            <button class="tab ${view.tab === "shows" ? "active" : ""}" data-friend-tab="shows">Shows${data ? ` <span class="tab-num">${data.shows.length}</span>` : ""}</button>
+                            <button class="tab ${view.tab === "upcoming" ? "active" : ""}" data-friend-tab="upcoming">Upcoming${data ? ` <span class="tab-num">${upcoming.length}</span>` : ""}</button>
+                            <button class="tab ${view.tab === "recent" ? "active" : ""}" data-friend-tab="recent">Recently Aired</button>
+                        </nav>
+                        ${data && view.tab !== "stats" ? `<div class="nav-controls"><div class="search-wrap">${ICONS.search}<input id="tvtc-friend-search" class="search-input" type="search" value="${escapeHtml(view.searchQuery)}" placeholder="Filter shows..." /></div></div>` : ""}
+                    </div>
+                    ${body}
+                </div>
+            </div>`;
+    }
+
     function render() {
         if (!shadowRoot) return;
+        if (state.friendView) {
+            const active = shadowRoot.activeElement;
+            const focused = active && active.id === "tvtc-friend-search";
+            const start = focused ? active.selectionStart : null;
+            const end = focused ? active.selectionEnd : null;
+            shadowRoot.innerHTML = `<style>${SHADOW_CSS}</style>${renderFriendPage(state.friendView)}`;
+            if (focused) {
+                const input = shadowRoot.getElementById("tvtc-friend-search");
+                input?.focus();
+                if (input && start !== null && end !== null) input.setSelectionRange(start, end);
+            }
+            return;
+        }
         const profile = getStremioProfile();
         const hideSpoilers = Boolean(profile?.settings?.hideSpoilers);
         const connected = isTraktConnected();
@@ -4545,6 +4727,11 @@
         });
 
         shadowRoot.addEventListener("input", (e) => {
+            if (e.target && e.target.id === "tvtc-friend-search" && state.friendView) {
+                state.friendView.searchQuery = e.target.value;
+                render();
+                return;
+            }
             if (e.target && e.target.id === "tvtc-search") {
                 state.searchQuery = e.target.value;
                 render();
@@ -4554,6 +4741,22 @@
         shadowRoot.addEventListener("click", async (e) => {
             const target = e.target;
             if (!(target instanceof Element)) return;
+
+            if (target.closest("[data-friend-back]")) {
+                state.friendView = null;
+                render();
+                return;
+            }
+            const friendTab = target.closest("[data-friend-tab]");
+            if (friendTab && state.friendView) {
+                state.friendView.tab = friendTab.getAttribute("data-friend-tab");
+                render();
+                return;
+            }
+            if (target.closest("[data-friend-refresh]") && state.friendView) {
+                window.StremioSyncCalendarBridge?.request(state.friendView.pub);
+                return;
+            }
 
             if (target.closest("[data-close-lightbox]")) {
                 e.stopPropagation();
@@ -4814,7 +5017,8 @@
             if (showLink) {
                 e.preventDefault();
                 e.stopPropagation();
-                location.hash = showLink.getAttribute("data-show-link");
+                const dest = showLink.getAttribute("data-show-link");
+                if (dest && (!state.friendView || /^#\/detail\/(series|movie)\/tt\d+/i.test(dest))) location.hash = dest;
                 return;
             }
 
@@ -4822,7 +5026,7 @@
             if (openEl) {
                 e.stopPropagation();
                 const dest = openEl.getAttribute("data-open-link");
-                if (dest) location.hash = dest;
+                if (dest && (!state.friendView || /^#\/detail\/(series|movie)\/tt\d+/i.test(dest))) location.hash = dest;
             }
         });
     }
@@ -6076,6 +6280,7 @@
         const onCalendar = isCalendarRoute();
 
         if (!onCalendar) {
+            state.friendView = null;
             if (currentContainer) currentContainer.classList.remove("tvtc-active");
             if (hostEl && hostEl.parentElement) hostEl.style.display = "none";
             return;
