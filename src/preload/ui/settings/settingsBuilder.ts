@@ -6,7 +6,7 @@ import { getLogger } from "../../../utils/logger";
 import { SELECTORS, CLASSES, STORAGE_KEYS, FILE_EXTENSIONS, ENHANCED_ROUTE } from "../../../constants";
 import { settingsAPI } from "../../api/settings";
 import { modController } from "../mod/modController";
-import { renderMarketplaceInline } from "../mod/modBrowser";
+import { sortModList } from "../mod/modBrowser";
 import { SETTINGS_STYLES, SETTINGS_STYLE_ID } from "./settingsStyles";
 import { TWO_COLUMNS_ICON, ONE_COLUMN_ICON, WIDE_LIST_ICON, NARROW_LIST_ICON } from "../../../utils/icons";
 import { mpvPlayerAPI } from "../../api/mpvPlayer";
@@ -19,7 +19,7 @@ import { buildControllerCategoryContent } from "./controllerSettings";
 
 const logger = getLogger("SettingsBuilder");
 
-const LIST_LAYOUT_CATEGORIES = new Set(["themes", "plugins", "marketplace"]);
+const LIST_LAYOUT_CATEGORIES = new Set(["themes", "plugins"]);
 
 let listColumns: "1" | "2" = (() => {
     try {
@@ -593,7 +593,8 @@ export const settingsBuilder = {
             const content = document.querySelector(SELECTORS.SETTINGS_CONTENT);
             if (!content) return false;
             const match = location.hash.match(/^#\/settings\/enhanced(?:\/([a-z]+))?/);
-            const current = match ? (match[1] || "themes") : "";
+            const current = match ? (match[1] === "marketplace" ? "plugins" : match[1] || "themes") : "";
+            if (match?.[1] === "marketplace") location.hash = `${ENHANCED_ROUTE}/plugins`;
             const selected = selectedClass();
 
             content.classList.toggle("enhanced-open", !!match);
@@ -609,9 +610,6 @@ export const settingsBuilder = {
                 for (const link of Array.from(document.querySelectorAll(`${SELECTORS.NAV_MENU} a:not([data-enhanced-item])`))) {
                     link.classList.remove(selected);
                 }
-                if (current === "marketplace") {
-                    renderMarketplaceInline();
-                }
             }
             return !!match;
         };
@@ -625,7 +623,7 @@ export const settingsBuilder = {
     },
 
     /**
-     * Add a category (Themes, Plugins, Marketplace, About) to a page, styled like Stremio's own sections.
+     * Add a category to a page, styled like Stremio's own sections.
      * The category's icon is shown on its sidebar item instead.
      */
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -658,22 +656,6 @@ export const settingsBuilder = {
                 const pluginsList = document.createElement("div");
                 pluginsList.id = "enhanced-plugins-list";
                 category.appendChild(pluginsList);
-            } else if (key === "marketplace") {
-                const marketplaceRow = document.createElement("div");
-                marketplaceRow.className = "enhanced-option enhanced-toolbar-row";
-                const marketplaceLayoutLabel = document.createElement("div");
-                marketplaceLayoutLabel.className = "enhanced-option-heading";
-                const marketplaceLayoutTitle = document.createElement("div");
-                marketplaceLayoutTitle.className = "enhanced-option-label";
-                marketplaceLayoutTitle.textContent = "View Layout";
-                marketplaceLayoutLabel.appendChild(marketplaceLayoutTitle);
-                marketplaceRow.appendChild(marketplaceLayoutLabel);
-                marketplaceRow.appendChild(createLayoutControls("marketplace"));
-                category.appendChild(marketplaceRow);
-
-                const marketplaceContent = document.createElement("div");
-                marketplaceContent.id = "enhanced-marketplace-content";
-                category.appendChild(marketplaceContent);
             } else if (key === "player") {
                 buildPlayerCategoryContent(category);
             } else if (key === "controller") {
@@ -682,9 +664,6 @@ export const settingsBuilder = {
 
             section.appendChild(category);
             syncListLayoutUI();
-            if (key === "marketplace") {
-                settingsBuilder.updateRoute();
-            }
         }).catch(err => logger.error(`Failed to add category: ${err}`));
     },
 
@@ -762,6 +741,7 @@ export const settingsBuilder = {
     },
 
     _addPlugin: async (fileName: string, metaData: MetaData): Promise<void> => {
+        if (Array.from(document.getElementsByName(`${fileName}-box`)).some((element) => element.parentElement?.id === "enhanced-plugins-list")) return;
         const enabledPlugins: string[] = JSON.parse(
             localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]"
         );
@@ -769,9 +749,13 @@ export const settingsBuilder = {
         const pluginContainer = document.createElement("div");
         pluginContainer.innerHTML = getPluginItemTemplate(fileName, metaData, enabledPlugins.includes(fileName));
         pluginContainer.setAttribute("name", `${fileName}-box`);
+        pluginContainer.dataset.installed = "true";
+        pluginContainer.dataset.name = metaData.name;
+        pluginContainer.dataset.search = `${metaData.name} ${metaData.description} ${metaData.author}`;
 
         const pluginsList = document.getElementById("enhanced-plugins-list") || document.querySelector(SELECTORS.PLUGINS_CATEGORY);
         pluginsList?.appendChild(pluginContainer);
+        sortModList("plugin");
 
         if(await settingsAPI.getRegisteredSettings(fileName.split(FILE_EXTENSIONS.PLUGIN)[0]) != null) {
             let optionBtn = document.getElementById(`${fileName}-settings`);
@@ -782,14 +766,19 @@ export const settingsBuilder = {
     },
 
     _addTheme: (fileName: string, metaData: MetaData): void => {
+        if (Array.from(document.getElementsByName(`${fileName}-box`)).some((element) => element.parentElement?.id === "enhanced-themes-list")) return;
         const currentTheme = localStorage.getItem(STORAGE_KEYS.CURRENT_THEME);
 
         const themeContainer = document.createElement("div");
         themeContainer.innerHTML = getThemeItemTemplate(fileName, metaData, currentTheme === fileName);
         themeContainer.setAttribute("name", `${fileName}-box`);
+        themeContainer.dataset.installed = "true";
+        themeContainer.dataset.name = metaData.name;
+        themeContainer.dataset.search = `${metaData.name} ${metaData.description} ${metaData.author}`;
 
         const themesList = document.getElementById("enhanced-themes-list") || document.querySelector(SELECTORS.THEMES_CATEGORY);
         themesList?.appendChild(themeContainer);
+        sortModList("theme");
         
         modController.checkForItemUpdatesUI(fileName);
     }

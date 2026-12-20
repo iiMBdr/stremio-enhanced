@@ -16,8 +16,7 @@ export function getThemeItemTemplate(
     });
 
     return template
-        .replace("{{ disabled }}", applied ? "disabled" : "")
         .replace(/\{\{\s*fileName\s*\}\}/g, filename)
-        .replace("{{ label }}", applied ? "Applied" : "Apply")
+        .replace("{{ label }}", applied ? "Disable" : "Apply")
         .replace("{{ buttonClass }}", applied ? "uninstall-button-container-oV4Yo" : "install-button-container-yfcq5");
 }

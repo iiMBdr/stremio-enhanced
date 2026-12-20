@@ -80,7 +80,6 @@ export const SETTINGS_STYLES = `
 
 #enhanced[data-show="themes"] > .enhanced-category:not([data-category="themes"]),
 #enhanced[data-show="plugins"] > .enhanced-category:not([data-category="plugins"]),
-#enhanced[data-show="marketplace"] > .enhanced-category:not([data-category="marketplace"]),
 #enhanced[data-show="player"] > .enhanced-category:not([data-category="player"]),
 #enhanced[data-show="controller"] > .enhanced-category:not([data-category="controller"]),
 #enhanced[data-show="about"] > .enhanced-category:not([data-category="about"]) { display: none; }
@@ -261,7 +260,6 @@ export const SETTINGS_STYLES = `
     background: rgba(252, 196, 25, 0.2);
     color: #ffe066;
 }
-#mods-list,
 #enhanced-plugins-list,
 #enhanced-themes-list {
     display: grid;
@@ -281,13 +279,11 @@ export const SETTINGS_STYLES = `
     width: 100%;
     margin-bottom: 0 !important;
 }
-#mods-list > :not(.marketplace-item-card),
-#enhanced-plugins-list > :not([name$="-box"]),
-#enhanced-themes-list > :not([name$="-box"]) {
+#enhanced-plugins-list > :not([name$="-box"]):not(.marketplace-item-card),
+#enhanced-themes-list > :not([name$="-box"]):not(.marketplace-item-card) {
     grid-column: 1 / -1;
 }
 @media (max-width: 720px) {
-    #mods-list,
     #enhanced-plugins-list,
     #enhanced-themes-list {
         grid-template-columns: 1fr;
@@ -318,7 +314,6 @@ export const SETTINGS_STYLES = `
     background: var(--accent-color, var(--primary-accent-color, #7b5bf5));
     border-color: transparent;
 }
-#enhanced[data-list-columns="1"] #mods-list,
 #enhanced[data-list-columns="1"] #enhanced-plugins-list,
 #enhanced[data-list-columns="1"] #enhanced-themes-list {
     grid-template-columns: 1fr;
@@ -348,4 +343,37 @@ export const SETTINGS_STYLES = `
 #enhanced .enhanced-option:focus-within {
     border-color: var(--accent-color, var(--primary-accent-color, #7b5bf5)) !important;
 }
+.enhanced-catalog-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin: 0.8rem 0 1rem;
+}
+.enhanced-catalog-controls input {
+    flex: 1 1 15rem;
+    min-width: 0;
+}
+.enhanced-catalog-controls input,
+.enhanced-catalog-controls select,
+.enhanced-catalog-controls button,
+.enhanced-remove-mod {
+    padding: 0.55rem 0.8rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 0.5rem;
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+    font: inherit;
+}
+.enhanced-catalog-controls select,
+.enhanced-catalog-controls button,
+.enhanced-remove-mod { cursor: pointer; }
+.enhanced-catalog-controls option { background: #202027; }
+.enhanced-catalog-status {
+    align-self: center;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 0.85rem;
+}
+.enhanced-remove-mod:hover { background: rgba(220, 60, 70, 0.3); }
+#enhanced-plugins-list > [hidden],
+#enhanced-themes-list > [hidden] { display: none !important; }
 `;

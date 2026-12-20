@@ -91,8 +91,6 @@ export const applyThemeAPI = {
 
         const newThemeElement = document.getElementById(theme);
         if (newThemeElement) {
-            newThemeElement.classList.add("disabled");
-
             if (theme !== "Default") {
                 newThemeElement.classList.remove("install-button-container-yfcq5");
                 newThemeElement.classList.add("uninstall-button-container-oV4Yo");
@@ -100,7 +98,7 @@ export const applyThemeAPI = {
                 newThemeElement.style.backgroundColor = "var(--surface-background-color, var(--overlay-color))";
             }
 
-            setThemeButtonLabel(newThemeElement, "Applied");
+            setThemeButtonLabel(newThemeElement, theme === "Default" ? "Applied" : "Disable");
         }
 
         logger.info(`${theme} applied!`);

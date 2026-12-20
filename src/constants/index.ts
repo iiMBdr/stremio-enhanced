@@ -20,7 +20,6 @@ export const SELECTORS = {
     ENHANCED_SECTION: '#enhanced',
     THEMES_CATEGORY: '#enhanced > [data-category="themes"]',
     PLUGINS_CATEGORY: '#enhanced > [data-category="plugins"]',
-    MARKETPLACE_CATEGORY: '#enhanced > [data-category="marketplace"]',
     PLAYER_CATEGORY: '#enhanced > [data-category="player"]',
     CONTROLLER_CATEGORY: '#enhanced > [data-category="controller"]',
     ABOUT_CATEGORY: '#enhanced > [data-category="about"]',
@@ -63,7 +62,7 @@ export const ICONS = {
     RESTORE: "M4,8H8V4H20V16H16V20H4V8M16,8V14H18V6H10V8H16M6,12V18H14V12H6Z",
 } as const;
 
-// Address of the Enhanced settings pages (#/settings/enhanced/themes, /plugins, /marketplace, /about)
+// Address of the Enhanced settings pages (#/settings/enhanced/themes, /plugins, /about)
 export const ENHANCED_ROUTE = '#/settings/enhanced';
 
 // LocalStorage keys

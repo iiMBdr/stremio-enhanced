@@ -102,6 +102,7 @@ async function syncHubPlugins(): Promise<void> {
                     const savedPath = await ModManager.downloadMod(mod.download, "plugin");
                     const savedName = basename(savedPath);
                     modController.loadPlugin(savedName);
+                    window.dispatchEvent(new Event("stremio-enhanced:hub-plugin-changed"));
                     logger.info(`Auto-installed default Hub plugin: ${savedName}`);
                 } catch (err) {
                     logger.warn(`Failed to auto-install default Hub plugin ${fileName}: ${(err as Error).message}`);

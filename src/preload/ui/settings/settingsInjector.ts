@@ -10,7 +10,7 @@ import ExtractMetaData from "../../../utils/ExtractMetaData";
 import { getDefaultThemeTemplate } from "../../../components/default-theme/defaultTheme";
 import { getAboutCategoryTemplate } from "../../../components/about-category/aboutCategory";
 import { STORAGE_KEYS, SELECTORS, FILE_EXTENSIONS, IPC_CHANNELS } from "../../../constants";
-import { getThemeIcon, getPluginIcon, getMarketplaceIcon, getPlayerIcon, getControllerIcon, getAboutIcon } from "../../../utils/icons";
+import { getThemeIcon, getPluginIcon, getPlayerIcon, getControllerIcon, getAboutIcon } from "../../../utils/icons";
 import { getTransparencyStatus } from "../titleBar";
 import {
     setupCheckUpdatesButton,
@@ -26,6 +26,7 @@ import {
 import { type ExternalPlayer } from "../../../interfaces/ExternalPlayerTypes";
 import { modController } from "../mod/modController";
 import { gpuRendererAPI } from "../../api/gpuRenderer";
+import { setupModCatalog } from "../mod/modBrowser";
 
 function writeAbout(): void {
     Helpers.waitForElm(SELECTORS.ABOUT_CATEGORY).then(async () => {
@@ -73,14 +74,12 @@ export function checkSettings() {
     settingsBuilder.addNavGroup("iMBerio", [
         { id: "themes", label: "Themes", icon: getThemeIcon() },
         { id: "plugins", label: "Plugins", icon: getPluginIcon() },
-        { id: "marketplace", label: "Marketplace", icon: getMarketplaceIcon() },
         { id: "player", label: "Player", icon: getPlayerIcon() },
         { id: "controller", label: "Controller", icon: getControllerIcon() },
         { id: "about", label: "About", icon: getAboutIcon() },
     ]);
     settingsBuilder.addCategory("Themes", "enhanced", getThemeIcon(), "themes");
     settingsBuilder.addCategory("Plugins", "enhanced", getPluginIcon(), "plugins");
-    settingsBuilder.addCategory("Community Marketplace", "enhanced", getMarketplaceIcon(), "marketplace");
     settingsBuilder.addCategory("Player", "enhanced", getPlayerIcon(), "player");
     settingsBuilder.addCategory("Controller", "enhanced", getControllerIcon(), "controller");
     settingsBuilder.addCategory("About", "enhanced", getAboutIcon(), "about");
@@ -118,6 +117,7 @@ export function checkSettings() {
                 settingsBuilder.addItem("theme", theme, { ...metaData });
             }
         });
+        setupModCatalog("theme");
     }).catch(err => logger.error("Failed to setup themes: " + err));
     
     pluginsList.forEach(plugin => {
@@ -126,6 +126,7 @@ export function checkSettings() {
             settingsBuilder.addItem("plugin", plugin, { ...metaData });
         }
     });
+    Helpers.waitForElm(SELECTORS.PLUGINS_CATEGORY).then(() => setupModCatalog("plugin"));
     
     modController.bindTogglePluginListener();
     modController.bindPluginOptionsListeners();
