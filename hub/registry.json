@@ -22,7 +22,7 @@
       "name": "StremioSync",
       "author": "LogicalKarma & iiMBdr",
       "description": "Watch Stremio together with Username Friend Search, Friends list & 1-click in-app Room Invites (E2EE over Nostr, zero servers).",
-      "version": "1.6.1",
+      "version": "1.7.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
       "default": true
