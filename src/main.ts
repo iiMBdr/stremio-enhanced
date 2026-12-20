@@ -17,7 +17,6 @@ import { isWindowFullscreen, onWindowFullscreenChange, setWindowFullscreen } fro
 import { setupPluginSettingsAPI } from "./controllers/api/SettingsApiController";
 import { setupPluginAlertAPI } from "./controllers/api/AlertApiController";
 import { setupWindowControls } from "./controllers/windowController";
-import { setupUpdater } from "./controllers/updaterController";
 import { setupWindowTransparency } from "./controllers/transparencyController";
 import { gpuController } from "./controllers/gpuController";
 import { externalPlayerController, openExternalUrlOrPlaylist } from "./controllers/externalPlayerController";
@@ -292,7 +291,6 @@ app.on("ready", async () => {
     setupMacApplicationMenu();
     createWindow();
     if (transparencyEnabled) setupWindowControls();
-    setupUpdater();
     setupWindowTransparency(transparencyFlagPath);
     gpuController.initIPC(userDataPath);
     externalPlayerController.initIPC();
