@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.0.2
+ * @version 3.0.3
  * @author iiMBdr
  * @default true
- * @changelog Added Add/Remove Watchlist button inside Trakt Status menu on every show & movie page, plus automatic Upcoming Calendar syncing (including future releases beyond 180 days via Cinemeta).
+ * @changelog Fixed List Picker global search so typing any movie or series name in Stremio (even unwatched) returns full Cinemeta + Trakt results immediately.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -6132,12 +6132,12 @@
                 fetch(`${CINEMETA_BASE}/catalog/series/top/search=${encoded}.json`).then((r) => (r.ok ? r.json() : { metas: [] })).catch(() => ({ metas: [] })),
                 fetch(`${CINEMETA_BASE}/catalog/movie/top/search=${encoded}.json`).then((r) => (r.ok ? r.json() : { metas: [] })).catch(() => ({ metas: [] })),
             ];
-            if (traktAuth?.clientId) {
+            if (traktConfig?.clientId) {
                 reqs.push(
                     fetch(`${TRAKT_API}/search/show,movie?query=${encoded}&limit=24`, {
                         headers: {
                             "trakt-api-version": "2",
-                            "trakt-api-key": traktAuth.clientId,
+                            "trakt-api-key": traktConfig.clientId,
                         },
                     })
                         .then((r) => (r.ok ? r.json() : []))
@@ -6148,7 +6148,16 @@
             if (!state.pickerModal || state.pickerModal.query.trim() !== curQuery) return;
             const out = [];
             const seen = new Set();
-            for (const m of [...(seriesRes?.metas || []), ...(movieRes?.metas || [])]) {
+            const sMetas = Array.isArray(seriesRes?.metas) ? seriesRes.metas : [];
+            const mMetas = Array.isArray(movieRes?.metas) ? movieRes.metas : [];
+            // Interleave series & movie Cinemeta hits so both appear near the top when "All" is selected
+            const interleaved = [];
+            const maxLen = Math.max(sMetas.length, mMetas.length);
+            for (let i = 0; i < maxLen; i++) {
+                if (i < sMetas.length) interleaved.push(sMetas[i]);
+                if (i < mMetas.length) interleaved.push(mMetas[i]);
+            }
+            for (const m of interleaved) {
                 const imdb = m?.imdb_id || m?.id;
                 if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
                 const type = m.type === "movie" ? "movie" : "series";
@@ -6184,7 +6193,9 @@
                     });
                 }
             }
-            state.pickerModal.remoteResults = out.slice(0, 50);
+            state.pickerModal.remoteResults = out.slice(0, 60);
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Picker search failed:", err);
         } finally {
             if (state.pickerModal && state.pickerModal.query.trim() === curQuery) {
                 state.pickerModal.searching = false;
