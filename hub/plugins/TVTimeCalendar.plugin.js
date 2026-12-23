@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.10
+ * @version 2.9.11
  * @author iiMBdr
  * @default true
- * @changelog Resized List Picker modal to match the unified 84% popup size (same as Plugins, Settings & Addons) with larger poster grid and sticky footer.
+ * @changelog Fixed squished poster rows in the spacious List Picker modal by separating the scroll container from the CSS Grid.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -4808,13 +4808,16 @@
         .picker-grid {
             flex: 1 1 auto;
             min-height: 0;
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
-            align-content: start;
-            gap: 14px;
+            display: block;
             overflow-y: auto;
             margin-top: 14px;
             padding-right: 6px;
+        }
+        .picker-grid-inner {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+            grid-auto-rows: max-content;
+            gap: 14px;
         }
         .picker-card {
             border-radius: 9px;
@@ -5910,7 +5913,7 @@
                     ${pm.searching ? `<div style="margin-top:8px;font-size:12px;color:var(--text-3);">Searching Cinemeta…</div>` : ""}
                     ${
                         displayItems.length
-                            ? `<div class="picker-grid">
+                            ? `<div class="picker-grid"><div class="picker-grid-inner">
                                 ${displayItems
                                     .map((it) => {
                                         const isSel = selectedSet.has(`${it.type}:${it.imdb}`);
@@ -5936,7 +5939,7 @@
                                         `;
                                     })
                                     .join("")}
-                            </div>`
+                            </div></div>`
                             : `<div class="empty" style="flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;margin-top:14px;padding:28px 16px;"><h3>No matching titles</h3><p>Type at least 2 characters to search all shows and movies.</p></div>`
                     }
                     <div style="flex:0 0 auto;display:flex;justify-content:flex-end;margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.07);">
