@@ -12,6 +12,8 @@ import type { ModMetaData } from "../../../components/marketplace-item/marketpla
 
 const logger = getLogger("PluginsModal");
 
+const HOST_ID = "imberio-plugins-modal-host";
+
 interface InstalledPluginEntry {
     fileName: string;
     name: string;
@@ -38,6 +40,7 @@ interface ModalState {
     open: boolean;
     loading: boolean;
     statusText: string;
+    hasUpdates: boolean;
     query: string;
     filter: "all" | "installed" | "available";
     installed: InstalledPluginEntry[];
@@ -48,14 +51,22 @@ const modalState: ModalState = {
     open: false,
     loading: false,
     statusText: "",
+    hasUpdates: false,
     query: "",
     filter: "all",
     installed: [],
     available: [],
 };
 
-let backdropDownTarget: EventTarget | null = null;
+let backdropDownOnBackdrop = false;
 let escListenerBound = false;
+
+const ICON_SEARCH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`;
+const ICON_REFRESH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`;
+const ICON_FOLDER = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>`;
+const ICON_TRASH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`;
+const ICON_DOWNLOAD = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>`;
+const ICON_CLOSE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
 
 function escapeHtml(text: string): string {
     return String(text || "")
@@ -84,294 +95,523 @@ function setDefaultDismissed(fileName: string, dismissed: boolean): void {
     } catch { /* ignore */ }
 }
 
-function ensureModalStyles(): void {
-    if (document.getElementById("imberio-plugins-modal-css")) return;
-    const style = document.createElement("style");
-    style.id = "imberio-plugins-modal-css";
-    style.textContent = `
-        #imberio-plugins-backdrop {
+function getShadowStyles(): string {
+    return `
+        :host {
+            all: initial;
             position: fixed;
             inset: 0;
             z-index: 2147482900;
-            background: rgba(6, 7, 15, 0.72);
-            backdrop-filter: blur(10px);
-            -webkit-backdrop-filter: blur(10px);
+            font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+            color: #f4f4f8;
+            -webkit-font-smoothing: antialiased;
+        }
+        *, *::before, *::after {
+            box-sizing: border-box;
+        }
+        .backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(8, 7, 16, 0.76);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
             display: flex;
             align-items: center;
             justify-content: center;
-            padding: 24px;
-            animation: imberioFadeIn 140ms ease-out;
+            padding: 28px;
+            animation: fadeIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
         }
-        @keyframes imberioFadeIn {
+        @keyframes fadeIn {
             from { opacity: 0; }
             to { opacity: 1; }
         }
-        .imberio-pm-sheet {
-            width: min(860px, 95vw);
-            max-height: min(82vh, 760px);
+        @keyframes sheetIn {
+            from { opacity: 0; transform: translateY(10px) scale(0.985); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        .sheet {
+            width: min(980px, 92vw);
+            height: min(82vh, 760px);
             display: flex;
             flex-direction: column;
-            border-radius: 18px;
-            background: rgba(16, 15, 28, 0.97);
-            border: 1px solid rgba(167, 139, 250, 0.28);
-            box-shadow: 0 28px 80px rgba(0, 0, 0, 0.7);
-            color: #f3f4f6;
+            border-radius: 20px;
+            background:
+                radial-gradient(640px 220px at 0% 0%, rgba(123, 91, 245, 0.14), transparent 70%),
+                #110f1f;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            box-shadow:
+                0 32px 96px rgba(0, 0, 0, 0.78),
+                0 0 0 1px rgba(123, 91, 245, 0.12) inset;
             overflow: hidden;
-            font-family: inherit;
+            animation: sheetIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
         }
-        .imberio-pm-hd {
+
+        /* Header */
+        .hd {
+            flex: 0 0 auto;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            padding: 18px 22px 14px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-            background: linear-gradient(135deg, rgba(124, 58, 237, 0.16), transparent);
+            gap: 16px;
+            padding: 20px 26px 18px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.07);
         }
-        .imberio-pm-title-wrap {
+        .title-wrap {
             display: flex;
             align-items: center;
-            gap: 11px;
+            gap: 14px;
+            min-width: 0;
         }
-        .imberio-pm-icon {
-            width: 34px;
-            height: 34px;
-            border-radius: 10px;
-            background: rgba(139, 92, 246, 0.2);
-            border: 1px solid rgba(167, 139, 250, 0.4);
-            color: #ddd6fe;
-            display: grid;
-            place-items: center;
-        }
-        .imberio-pm-icon svg { width: 18px; height: 18px; }
-        .imberio-pm-title {
-            font-size: 17px;
-            font-weight: 800;
-            color: #fff;
-            letter-spacing: -0.015em;
-        }
-        .imberio-pm-sub {
-            font-size: 12px;
-            color: rgba(255, 255, 255, 0.58);
-            margin-top: 2px;
-        }
-        .imberio-pm-hd-acts {
+        .icon-badge {
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            background: rgba(123, 91, 245, 0.18);
+            border: 1px solid rgba(123, 91, 245, 0.38);
+            color: #c4b5fd;
             display: flex;
             align-items: center;
-            gap: 8px;
+            justify-content: center;
+            flex: 0 0 auto;
         }
-        .imberio-pm-btn {
-            height: 33px;
-            padding: 0 13px;
-            border-radius: 999px;
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            background: rgba(255, 255, 255, 0.06);
-            color: #e5e7eb;
-            font-size: 12.5px;
+        .icon-badge svg {
+            width: 20px;
+            height: 20px;
+            display: block;
+        }
+        .title-text {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            min-width: 0;
+        }
+        .title {
+            font-size: 19px;
             font-weight: 700;
+            color: #ffffff;
+            letter-spacing: -0.02em;
+            line-height: 1.2;
+        }
+        .sub {
+            font-size: 12.5px;
+            color: rgba(255, 255, 255, 0.55);
+            line-height: 1.2;
+        }
+        .sub.accent {
+            color: #fbbf24;
+            font-weight: 600;
+        }
+        .hd-acts {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex: 0 0 auto;
+        }
+
+        /* Buttons */
+        .btn {
+            height: 36px;
+            padding: 0 15px;
+            border-radius: 999px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(255, 255, 255, 0.05);
+            color: rgba(255, 255, 255, 0.88);
+            font-size: 13px;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+            white-space: nowrap;
+            outline: none;
+        }
+        .btn:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.11);
+            border-color: rgba(255, 255, 255, 0.2);
+            color: #ffffff;
+        }
+        .btn:active:not(:disabled) {
+            transform: scale(0.98);
+        }
+        .btn:disabled {
+            opacity: 0.55;
+            cursor: default;
+        }
+        .btn.primary {
+            background: #7b5bf5;
+            border-color: rgba(167, 139, 250, 0.55);
+            color: #ffffff;
+            box-shadow: 0 4px 16px rgba(123, 91, 245, 0.28);
+        }
+        .btn.primary:hover:not(:disabled) {
+            background: #8a6df7;
+            border-color: rgba(196, 181, 253, 0.7);
+        }
+        .btn.update {
+            height: 30px;
+            padding: 0 12px;
+            font-size: 12px;
+            background: rgba(245, 158, 11, 0.16);
+            border-color: rgba(251, 191, 36, 0.45);
+            color: #fcd34d;
+        }
+        .btn.update:hover:not(:disabled) {
+            background: rgba(245, 158, 11, 0.26);
+            border-color: rgba(251, 191, 36, 0.7);
+            color: #fef3c7;
+        }
+        .btn.install {
+            height: 30px;
+            padding: 0 13px;
+            font-size: 12px;
+            background: rgba(123, 91, 245, 0.18);
+            border-color: rgba(123, 91, 245, 0.42);
+            color: #ddd6fe;
+        }
+        .btn.install:hover:not(:disabled) {
+            background: #7b5bf5;
+            border-color: #8a6df7;
+            color: #ffffff;
+        }
+        .btn.icon-only {
+            width: 32px;
+            height: 32px;
+            padding: 0;
+            border-radius: 10px;
+            background: transparent;
+            border-color: transparent;
+            color: rgba(255, 255, 255, 0.42);
+        }
+        .btn.icon-only:hover:not(:disabled) {
+            background: rgba(239, 68, 68, 0.14);
+            border-color: rgba(239, 68, 68, 0.32);
+            color: #fca5a5;
+        }
+        .close-btn {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(255, 255, 255, 0.04);
+            color: rgba(255, 255, 255, 0.7);
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+            outline: none;
+        }
+        .close-btn:hover {
+            background: rgba(255, 255, 255, 0.13);
+            border-color: rgba(255, 255, 255, 0.22);
+            color: #ffffff;
+        }
+        .spin svg {
+            animation: spin 0.85s linear infinite;
+        }
+
+        /* Toolbar */
+        .bar {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 14px 26px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            background: rgba(255, 255, 255, 0.015);
+            flex-wrap: wrap;
+        }
+        .search-wrap {
+            position: relative;
+            flex: 1 1 260px;
+            display: flex;
+            align-items: center;
+        }
+        .search-ico {
+            position: absolute;
+            left: 14px;
+            color: rgba(255, 255, 255, 0.42);
+            display: flex;
+            pointer-events: none;
+        }
+        .search {
+            width: 100%;
+            height: 38px;
+            padding: 0 14px 0 40px;
+            border-radius: 999px;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            background: rgba(255, 255, 255, 0.045);
+            color: #ffffff;
+            font-size: 13.5px;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.15s ease, background 0.15s ease;
+        }
+        .search::placeholder {
+            color: rgba(255, 255, 255, 0.38);
+        }
+        .search:focus {
+            border-color: rgba(123, 91, 245, 0.65);
+            background: rgba(255, 255, 255, 0.07);
+        }
+        .tabs {
+            display: inline-flex;
+            align-items: center;
+            padding: 4px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            gap: 2px;
+            flex: 0 0 auto;
+        }
+        .tab {
+            height: 30px;
+            padding: 0 14px;
+            border-radius: 999px;
+            border: 0;
+            background: transparent;
+            color: rgba(255, 255, 255, 0.6);
+            font-size: 12.5px;
+            font-weight: 600;
             font-family: inherit;
             cursor: pointer;
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            transition: background 0.14s, border-color 0.14s, color 0.14s;
-            white-space: nowrap;
-        }
-        .imberio-pm-btn:hover:not(:disabled) {
-            background: rgba(255, 255, 255, 0.13);
-            border-color: rgba(255, 255, 255, 0.24);
-            color: #fff;
-        }
-        .imberio-pm-btn:disabled { opacity: 0.55; cursor: default; }
-        .imberio-pm-btn.primary {
-            background: linear-gradient(135deg, #7c3aed, #6d28d9);
-            border-color: rgba(167, 139, 250, 0.5);
-            color: #fff;
-        }
-        .imberio-pm-btn.primary:hover:not(:disabled) { opacity: 0.92; }
-        .imberio-pm-btn.update {
-            background: linear-gradient(135deg, #f59e0b, #d97706);
-            border-color: rgba(251, 191, 36, 0.65);
-            color: #111827;
-        }
-        .imberio-pm-btn.danger {
-            background: rgba(239, 68, 68, 0.12);
-            border-color: rgba(239, 68, 68, 0.3);
-            color: #fca5a5;
-        }
-        .imberio-pm-btn.danger:hover:not(:disabled) {
-            background: rgba(239, 68, 68, 0.24);
-            color: #fff;
-        }
-        .imberio-pm-close {
-            width: 32px;
-            height: 32px;
-            border-radius: 50%;
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            background: rgba(255, 255, 255, 0.05);
-            color: #d1d5db;
-            cursor: pointer;
-            font-size: 14px;
-            display: grid;
-            place-items: center;
-        }
-        .imberio-pm-close:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
-        .imberio-pm-bar {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 12px 22px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-            flex-wrap: wrap;
-        }
-        .imberio-pm-search {
-            flex: 1;
-            min-width: 180px;
-            height: 34px;
-            padding: 0 13px;
-            border-radius: 999px;
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            background: rgba(255, 255, 255, 0.05);
-            color: #fff;
-            font-size: 13px;
-            font-family: inherit;
+            transition: background 0.15s ease, color 0.15s ease;
             outline: none;
         }
-        .imberio-pm-search:focus { border-color: rgba(167, 139, 250, 0.65); }
-        .imberio-pm-tabs {
-            display: inline-flex;
-            padding: 3px;
-            border-radius: 999px;
-            background: rgba(255, 255, 255, 0.05);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            gap: 2px;
+        .tab:hover {
+            color: rgba(255, 255, 255, 0.9);
         }
-        .imberio-pm-tab {
-            border: 0;
-            background: transparent;
-            color: rgba(255, 255, 255, 0.62);
-            font-size: 12px;
+        .tab.active {
+            background: #7b5bf5;
+            color: #ffffff;
+        }
+        .tab-count {
+            font-size: 11px;
             font-weight: 700;
-            font-family: inherit;
-            padding: 5px 12px;
-            border-radius: 999px;
-            cursor: pointer;
+            padding: 1px 6px;
+            border-radius: 99px;
+            background: rgba(255, 255, 255, 0.1);
+            color: inherit;
         }
-        .imberio-pm-tab.active {
-            background: rgba(139, 92, 246, 0.28);
-            color: #fff;
+        .tab.active .tab-count {
+            background: rgba(255, 255, 255, 0.22);
         }
-        .imberio-pm-body {
-            flex: 1;
+
+        /* Body */
+        .body {
+            flex: 1 1 auto;
             min-height: 0;
             overflow-y: auto;
-            padding: 16px 22px 22px;
+            padding: 20px 26px 26px;
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 22px;
         }
-        .imberio-pm-sec {
-            font-size: 11px;
-            font-weight: 800;
-            text-transform: uppercase;
-            letter-spacing: 0.07em;
-            color: rgba(255, 255, 255, 0.45);
-            margin: 6px 0 2px;
+        .body::-webkit-scrollbar {
+            width: 8px;
         }
-        .imberio-pm-card {
+        .body::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .body::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.14);
+            border-radius: 99px;
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
+        .body::-webkit-scrollbar-thumb:hover {
+            background: rgba(255, 255, 255, 0.26);
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
+        .section {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .sec-hd {
             display: flex;
             align-items: center;
             justify-content: space-between;
+            font-size: 11.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: rgba(255, 255, 255, 0.46);
+            padding: 0 2px;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 14px;
-            padding: 13px 15px;
-            border-radius: 13px;
-            background: rgba(255, 255, 255, 0.035);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            transition: border-color 0.14s, background 0.14s;
         }
-        .imberio-pm-card:hover {
-            border-color: rgba(167, 139, 250, 0.35);
-            background: rgba(255, 255, 255, 0.05);
+        @media (max-width: 740px) {
+            .grid {
+                grid-template-columns: 1fr;
+            }
         }
-        .imberio-pm-info { flex: 1; min-width: 0; }
-        .imberio-pm-name-row {
+
+        /* Cards */
+        .card {
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 16px 18px;
+            border-radius: 15px;
+            background: rgba(255, 255, 255, 0.032);
+            border: 1px solid rgba(255, 255, 255, 0.075);
+            transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+            min-height: 134px;
+        }
+        .card:hover {
+            background: rgba(255, 255, 255, 0.052);
+            border-color: rgba(123, 91, 245, 0.38);
+        }
+        .card.installed {
+            background: linear-gradient(180deg, rgba(123, 91, 245, 0.06) 0%, rgba(255, 255, 255, 0.028) 100%);
+            border-color: rgba(123, 91, 245, 0.2);
+        }
+        .card.installed:hover {
+            border-color: rgba(123, 91, 245, 0.48);
+        }
+        .card-top {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+        }
+        .name-col {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            min-width: 0;
+            flex: 1;
+        }
+        .name-row {
             display: flex;
             align-items: center;
             gap: 8px;
             flex-wrap: wrap;
         }
-        .imberio-pm-name {
-            font-size: 14.5px;
-            font-weight: 700;
-            color: #fff;
+        .status-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.22);
+            flex: 0 0 auto;
         }
-        .imberio-pm-ver {
-            font-size: 11px;
+        .status-dot.on {
+            background: #22c55e;
+            box-shadow: 0 0 8px rgba(34, 197, 94, 0.55);
+        }
+        .name {
+            font-size: 15px;
             font-weight: 700;
-            padding: 2px 7px;
+            color: #ffffff;
+            letter-spacing: -0.01em;
+            line-height: 1.3;
+        }
+        .ver {
+            font-size: 11px;
+            font-weight: 600;
+            padding: 2px 8px;
             border-radius: 99px;
-            background: rgba(139, 92, 246, 0.18);
-            color: #ddd6fe;
+            background: rgba(123, 91, 245, 0.16);
+            color: #c4b5fd;
+            border: 1px solid rgba(123, 91, 245, 0.26);
+            line-height: 1.3;
         }
-        .imberio-pm-desc {
-            margin-top: 4px;
-            font-size: 12.5px;
-            color: rgba(255, 255, 255, 0.68);
-            line-height: 1.4;
+        .desc {
+            font-size: 13px;
+            color: rgba(255, 255, 255, 0.66);
+            line-height: 1.5;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
         }
-        .imberio-pm-author {
-            margin-top: 4px;
-            font-size: 11px;
+        .card-ft {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding-top: 10px;
+            border-top: 1px solid rgba(255, 255, 255, 0.055);
+        }
+        .author {
+            font-size: 12px;
             color: rgba(255, 255, 255, 0.44);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
         }
-        .imberio-pm-acts {
+        .acts {
             display: flex;
             align-items: center;
             gap: 8px;
-            flex: none;
+            flex: 0 0 auto;
         }
-        .imberio-pm-switch {
+
+        /* Toggle Switch */
+        .switch {
             position: relative;
-            width: 40px;
-            height: 22px;
-            border-radius: 99px;
-            border: 0;
-            background: rgba(255, 255, 255, 0.16);
+            width: 42px;
+            height: 24px;
+            border-radius: 999px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.12);
             cursor: pointer;
-            transition: background 0.16s;
+            transition: background 0.18s ease, border-color 0.18s ease;
             padding: 0;
-            flex: none;
+            flex: 0 0 auto;
+            outline: none;
         }
-        .imberio-pm-switch::after {
+        .switch::after {
             content: "";
             position: absolute;
-            top: 3px;
-            left: 3px;
-            width: 16px;
-            height: 16px;
+            top: 2px;
+            left: 2px;
+            width: 18px;
+            height: 18px;
             border-radius: 50%;
-            background: #fff;
-            transition: transform 0.16s;
+            background: #ffffff;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+            transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
         }
-        .imberio-pm-switch.on {
-            background: #7c3aed;
+        .switch.on {
+            background: #7b5bf5;
+            border-color: rgba(167, 139, 250, 0.6);
         }
-        .imberio-pm-switch.on::after {
+        .switch.on::after {
             transform: translateX(18px);
         }
-        .imberio-pm-empty {
-            padding: 36px 16px;
+
+        /* Empty state */
+        .empty {
+            padding: 56px 20px;
             text-align: center;
-            color: rgba(255, 255, 255, 0.5);
-            font-size: 13px;
+            color: rgba(255, 255, 255, 0.48);
+            font-size: 14px;
         }
     `;
-    document.head.appendChild(style);
 }
 
 async function refreshModalData(checkUpdates: boolean): Promise<void> {
     modalState.loading = true;
     modalState.statusText = checkUpdates ? "Checking for updates..." : "Loading plugins...";
+    modalState.hasUpdates = false;
     renderModal();
 
     try {
@@ -429,14 +669,15 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
 
         modalState.installed = installedEntries;
         modalState.available = availableEntries;
+        modalState.hasUpdates = updateCount > 0;
         modalState.statusText = updateCount > 0
             ? `${updateCount} ${updateCount === 1 ? "update" : "updates"} available`
             : checkUpdates
-              ? "All plugins up to date"
+              ? `All plugins up to date · ${installedEntries.length} installed`
               : `${installedEntries.length} installed · ${availableEntries.length} available`;
     } catch (err) {
         logger.error(`Plugins modal refresh failed: ${(err as Error).message}`);
-        modalState.statusText = "Could not load catalog";
+        modalState.statusText = "Could not load plugin catalog";
     } finally {
         modalState.loading = false;
         renderModal();
@@ -445,11 +686,10 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
 
 export function closePluginsModal(): void {
     modalState.open = false;
-    document.getElementById("imberio-plugins-backdrop")?.remove();
+    document.getElementById(HOST_ID)?.remove();
 }
 
 export function openPluginsModal(): void {
-    ensureModalStyles();
     modalState.open = true;
     modalState.query = "";
     renderModal();
@@ -466,18 +706,28 @@ export function openPluginsModal(): void {
     }
 }
 
+function getOrCreateShadowRoot(): ShadowRoot {
+    let host = document.getElementById(HOST_ID);
+    if (!host) {
+        host = document.createElement("div");
+        host.id = HOST_ID;
+        document.body.appendChild(host);
+    }
+    return host.shadowRoot || host.attachShadow({ mode: "open" });
+}
+
 function renderModal(): void {
     if (!modalState.open) {
-        document.getElementById("imberio-plugins-backdrop")?.remove();
+        document.getElementById(HOST_ID)?.remove();
         return;
     }
-    ensureModalStyles();
 
-    const prevBodyScroll = document.querySelector<HTMLElement>(".imberio-pm-body")?.scrollTop ?? 0;
-    const activeInput = document.activeElement as HTMLInputElement | null;
-    const wasSearchFocused = activeInput?.id === "imberio-pm-search";
-    const selStart = wasSearchFocused ? activeInput.selectionStart : null;
-    const selEnd = wasSearchFocused ? activeInput.selectionEnd : null;
+    const shadow = getOrCreateShadowRoot();
+    const prevBodyScroll = shadow.querySelector<HTMLElement>(".body")?.scrollTop ?? 0;
+    const activeEl = shadow.activeElement as HTMLInputElement | null;
+    const wasSearchFocused = activeEl?.id === "pm-search";
+    const selStart = wasSearchFocused ? activeEl.selectionStart : null;
+    const selEnd = wasSearchFocused ? activeEl.selectionEnd : null;
 
     const q = modalState.query.trim().toLowerCase();
     const matchQ = (name: string, desc: string, author: string) =>
@@ -488,110 +738,133 @@ function renderModal(): void {
         : modalState.installed.filter((p) => matchQ(p.name, p.description, p.author));
     const available = modalState.filter === "installed"
         ? []
-        : modalState.available.filter((p) => matchQ(p.mod.name, p.mod.description, p.mod.author));
+        : modalState.available.filter((a) => matchQ(a.mod.name || "", a.mod.description || "", a.mod.author || ""));
 
     const installedHtml = installed.length
-        ? `<div class="imberio-pm-sec">Installed (${installed.length})</div>` +
-          installed
-              .map(
-                  (p) => `
-                  <div class="imberio-pm-card">
-                      <div class="imberio-pm-info">
-                          <div class="imberio-pm-name-row">
-                              <span class="imberio-pm-name">${escapeHtml(p.name)}</span>
-                              <span class="imberio-pm-ver">v${escapeHtml(p.version)}</span>
-                          </div>
-                          <div class="imberio-pm-desc">${escapeHtml(p.description)}</div>
-                          <div class="imberio-pm-author">By ${escapeHtml(p.author)}</div>
-                      </div>
-                      <div class="imberio-pm-acts">
-                          ${
-                              p.update
-                                  ? `<button type="button" class="imberio-pm-btn update" data-pm-update="${escapeHtml(p.fileName)}">Update v${escapeHtml(p.update.newVersion)}</button>`
-                                  : ""
-                          }
-                          <button type="button" class="imberio-pm-switch ${p.enabled ? "on" : ""}" data-pm-toggle="${escapeHtml(p.fileName)}" title="${p.enabled ? "Disable" : "Enable"}"></button>
-                          <button type="button" class="imberio-pm-btn danger" data-pm-delete="${escapeHtml(p.fileName)}">Delete</button>
-                      </div>
-                  </div>`
-              )
-              .join("")
+        ? `
+        <div class="section">
+            <div class="sec-hd"><span>Installed</span><span>${installed.length}</span></div>
+            <div class="grid">
+                ${installed
+                    .map(
+                        (p) => `
+                        <div class="card installed">
+                            <div class="card-top">
+                                <div class="name-col">
+                                    <div class="name-row">
+                                        <span class="status-dot ${p.enabled ? "on" : ""}" title="${p.enabled ? "Active" : "Disabled"}"></span>
+                                        <span class="name">${escapeHtml(p.name)}</span>
+                                        <span class="ver">v${escapeHtml(p.version)}</span>
+                                    </div>
+                                    <div class="desc" title="${escapeHtml(p.description)}">${escapeHtml(p.description)}</div>
+                                </div>
+                                <button type="button" class="switch ${p.enabled ? "on" : ""}" data-pm-toggle="${escapeHtml(p.fileName)}" title="${p.enabled ? "Disable plugin" : "Enable plugin"}"></button>
+                            </div>
+                            <div class="card-ft">
+                                <span class="author">By ${escapeHtml(p.author)}</span>
+                                <div class="acts">
+                                    ${
+                                        p.update
+                                            ? `<button type="button" class="btn update" data-pm-update="${escapeHtml(p.fileName)}">Update v${escapeHtml(p.update.newVersion)}</button>`
+                                            : ""
+                                    }
+                                    <button type="button" class="btn icon-only" data-pm-delete="${escapeHtml(p.fileName)}" title="Delete plugin">${ICON_TRASH}</button>
+                                </div>
+                            </div>
+                        </div>`
+                    )
+                    .join("")}
+            </div>
+        </div>`
         : "";
 
     const availableHtml = available.length
-        ? `<div class="imberio-pm-sec">Available (${available.length})</div>` +
-          available
-              .map(
-                  (a) => `
-                  <div class="imberio-pm-card">
-                      <div class="imberio-pm-info">
-                          <div class="imberio-pm-name-row">
-                              <span class="imberio-pm-name">${escapeHtml(a.mod.name)}</span>
-                              <span class="imberio-pm-ver">v${escapeHtml(a.mod.version || "1.0.0")}</span>
-                          </div>
-                          <div class="imberio-pm-desc">${escapeHtml(a.mod.description || "")}</div>
-                          <div class="imberio-pm-author">By ${escapeHtml(a.mod.author || "Unknown")}</div>
-                      </div>
-                      <div class="imberio-pm-acts">
-                          <button type="button" class="imberio-pm-btn primary" data-pm-install="${escapeHtml(a.fileName)}">Install</button>
-                      </div>
-                  </div>`
-              )
-              .join("")
+        ? `
+        <div class="section">
+            <div class="sec-hd"><span>Available in Hub</span><span>${available.length}</span></div>
+            <div class="grid">
+                ${available
+                    .map(
+                        (a) => `
+                        <div class="card">
+                            <div class="card-top">
+                                <div class="name-col">
+                                    <div class="name-row">
+                                        <span class="name">${escapeHtml(a.mod.name || a.fileName)}</span>
+                                        <span class="ver">v${escapeHtml(a.mod.version || "1.0.0")}</span>
+                                    </div>
+                                    <div class="desc" title="${escapeHtml(a.mod.description || "")}">${escapeHtml(a.mod.description || "No description provided.")}</div>
+                                </div>
+                            </div>
+                            <div class="card-ft">
+                                <span class="author">By ${escapeHtml(a.mod.author || "Unknown")}</span>
+                                <div class="acts">
+                                    <button type="button" class="btn install" data-pm-install="${escapeHtml(a.fileName)}">${ICON_DOWNLOAD} Install</button>
+                                </div>
+                            </div>
+                        </div>`
+                    )
+                    .join("")}
+            </div>
+        </div>`
         : "";
 
     const bodyContent =
         installedHtml || availableHtml
             ? `${installedHtml}${availableHtml}`
-            : `<div class="imberio-pm-empty">${modalState.loading ? "Loading plugins..." : "No matching plugins found."}</div>`;
+            : `<div class="empty">${modalState.loading ? "Loading plugins..." : "No matching plugins found."}</div>`;
 
-    let backdrop = document.getElementById("imberio-plugins-backdrop");
-    if (!backdrop) {
-        backdrop = document.createElement("div");
-        backdrop.id = "imberio-plugins-backdrop";
-        backdrop.addEventListener("mousedown", (e) => {
-            backdropDownTarget = e.target;
-        });
-        backdrop.addEventListener("click", (e) => {
-            if (e.target === backdrop && backdropDownTarget === backdrop) {
-                closePluginsModal();
-            }
-        });
-        document.body.appendChild(backdrop);
-    }
-
-    backdrop.innerHTML = `
-        <div class="imberio-pm-sheet">
-            <div class="imberio-pm-hd">
-                <div class="imberio-pm-title-wrap">
-                    <div class="imberio-pm-icon">${getPluginIcon()}</div>
-                    <div>
-                        <div class="imberio-pm-title">Plugins</div>
-                        <div class="imberio-pm-sub">${escapeHtml(modalState.statusText || `${modalState.installed.length} installed`)}</div>
+    shadow.innerHTML = `
+        <style>${getShadowStyles()}</style>
+        <div class="backdrop" id="pm-backdrop">
+            <div class="sheet" id="pm-sheet">
+                <div class="hd">
+                    <div class="title-wrap">
+                        <div class="icon-badge">${getPluginIcon()}</div>
+                        <div class="title-text">
+                            <div class="title">Plugins</div>
+                            <div class="sub ${modalState.hasUpdates ? "accent" : ""}">${escapeHtml(modalState.statusText || `${modalState.installed.length} installed`)}</div>
+                        </div>
+                    </div>
+                    <div class="hd-acts">
+                        <button type="button" class="btn primary ${modalState.loading ? "spin" : ""}" data-pm-refresh="1" ${modalState.loading ? "disabled" : ""}>${ICON_REFRESH} ${modalState.loading ? "Checking..." : "Refresh"}</button>
+                        <button type="button" class="btn" data-pm-folder="1">${ICON_FOLDER} Folder</button>
+                        <button type="button" class="close-btn" data-pm-close="1" title="Close (Esc)">${ICON_CLOSE}</button>
                     </div>
                 </div>
-                <div class="imberio-pm-hd-acts">
-                    <button type="button" class="imberio-pm-btn primary" data-pm-refresh="1" ${modalState.loading ? "disabled" : ""}>${modalState.loading ? "Checking..." : "Refresh"}</button>
-                    <button type="button" class="imberio-pm-btn" data-pm-folder="1">Folder</button>
-                    <button type="button" class="imberio-pm-close" data-pm-close="1" title="Close">✕</button>
+                <div class="bar">
+                    <div class="search-wrap">
+                        <span class="search-ico">${ICON_SEARCH}</span>
+                        <input id="pm-search" class="search" type="search" value="${escapeHtml(modalState.query)}" placeholder="Search plugins..." spellcheck="false" />
+                    </div>
+                    <div class="tabs">
+                        <button type="button" class="tab ${modalState.filter === "all" ? "active" : ""}" data-pm-filter="all">All <span class="tab-count">${modalState.installed.length + modalState.available.length}</span></button>
+                        <button type="button" class="tab ${modalState.filter === "installed" ? "active" : ""}" data-pm-filter="installed">Installed <span class="tab-count">${modalState.installed.length}</span></button>
+                        <button type="button" class="tab ${modalState.filter === "available" ? "active" : ""}" data-pm-filter="available">Available <span class="tab-count">${modalState.available.length}</span></button>
+                    </div>
                 </div>
+                <div class="body">${bodyContent}</div>
             </div>
-            <div class="imberio-pm-bar">
-                <input id="imberio-pm-search" class="imberio-pm-search" type="search" value="${escapeHtml(modalState.query)}" placeholder="Search plugins..." spellcheck="false" />
-                <div class="imberio-pm-tabs">
-                    <button type="button" class="imberio-pm-tab ${modalState.filter === "all" ? "active" : ""}" data-pm-filter="all">All</button>
-                    <button type="button" class="imberio-pm-tab ${modalState.filter === "installed" ? "active" : ""}" data-pm-filter="installed">Installed</button>
-                    <button type="button" class="imberio-pm-tab ${modalState.filter === "available" ? "active" : ""}" data-pm-filter="available">Available</button>
-                </div>
-            </div>
-            <div class="imberio-pm-body">${bodyContent}</div>
         </div>
     `;
 
-    const bodyEl = backdrop.querySelector<HTMLElement>(".imberio-pm-body");
+    const bodyEl = shadow.querySelector<HTMLElement>(".body");
     if (bodyEl) bodyEl.scrollTop = prevBodyScroll;
 
-    const searchInput = backdrop.querySelector<HTMLInputElement>("#imberio-pm-search");
+    const backdrop = shadow.getElementById("pm-backdrop");
+    if (backdrop) {
+        backdrop.addEventListener("mousedown", (e) => {
+            backdropDownOnBackdrop = e.target === backdrop;
+        });
+        backdrop.addEventListener("click", (e) => {
+            if (e.target === backdrop && backdropDownOnBackdrop) {
+                closePluginsModal();
+            }
+            backdropDownOnBackdrop = false;
+        });
+    }
+
+    const searchInput = shadow.getElementById("pm-search") as HTMLInputElement | null;
     if (searchInput) {
         const stopKey = (e: KeyboardEvent) => {
             if (e.key !== "Escape") e.stopPropagation();
@@ -608,7 +881,7 @@ function renderModal(): void {
         }
     }
 
-    const sheet = backdrop.querySelector<HTMLElement>(".imberio-pm-sheet");
+    const sheet = shadow.getElementById("pm-sheet");
     sheet?.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement | null;
         if (!target) return;
@@ -713,7 +986,7 @@ function renderModal(): void {
             } catch (err) {
                 logger.error(`Install failed: ${(err as Error).message}`);
                 installBtn.disabled = false;
-                installBtn.textContent = "Install";
+                installBtn.innerHTML = `${ICON_DOWNLOAD} Install`;
             }
         }
     });
