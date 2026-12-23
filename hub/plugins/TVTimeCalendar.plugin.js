@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.0.1
+ * @version 3.0.2
  * @author iiMBdr
  * @default true
- * @changelog Fixed accidental crash in Stremio loader & prevented Trakt 429 rate-limit from wiping Calendar/My Shows; debounced status sync refreshes so bulk organizing never hits rate limits.
+ * @changelog Added Add/Remove Watchlist button inside Trakt Status menu on every show & movie page, plus automatic Upcoming Calendar syncing (including future releases beyond 180 days via Cinemeta).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -236,6 +236,7 @@
         countdownTimer: null,
         friendView: null, // Read-only snapshot received from a StremioSync friend
         watchedCatalog: [], // Combined deduplicated series + movies for list picker
+        watchlistSet: new Set(), // "series:tt..." | "movie:tt..." synced with Trakt Watchlist
         editingStatsLayout: false,
         listModal: null,
         pickerModal: null,
@@ -1244,6 +1245,16 @@
             userLists: Array.isArray(userListsRaw) ? userListsRaw : [],
         });
 
+        const watchlistSet = new Set();
+        for (const item of Array.isArray(watchlistShowsRaw) ? watchlistShowsRaw : []) {
+            const imdb = item?.show?.ids?.imdb;
+            if (imdb) watchlistSet.add(`series:${imdb}`);
+        }
+        for (const item of Array.isArray(watchlistMoviesRaw) ? watchlistMoviesRaw : []) {
+            const imdb = item?.movie?.ids?.imdb;
+            if (imdb) watchlistSet.add(`movie:${imdb}`);
+        }
+
         return {
             episodes,
             shows: Array.from(showsMap.values()),
@@ -1252,6 +1263,7 @@
                 ...(Array.isArray(watchlistMoviesRaw) ? watchlistMoviesRaw : []),
             ],
             watchedSet,
+            watchlistSet,
             traktDroppedSet,
             statsData,
         };
@@ -1796,7 +1808,9 @@
         });
         if (markWatched) state.watchedMoviesSet.add(imdb);
         else state.watchedMoviesSet.delete(imdb);
+        const prev = detailLiveStatusCache.get(imdb) || {};
         detailLiveStatusCache.set(imdb, {
+            ...prev,
             ts: Date.now(),
             movieWatched: Boolean(markWatched),
         });
@@ -1805,15 +1819,59 @@
         return true;
     }
 
+    async function traktToggleWatchlist(imdb, type = "series", addToWatchlist = true) {
+        if (!isTraktConnected()) throw new Error("Connect Trakt first");
+        const ids = buildTraktIdsPayload(imdb);
+        if (!ids) throw new Error("Missing title ID");
+        const isMovie = type === "movie";
+        const endpoint = addToWatchlist ? "/sync/watchlist" : "/sync/watchlist/remove";
+        const payload = isMovie ? { movies: [{ ids }] } : { shows: [{ ids }] };
+        await traktFetch(endpoint, {
+            method: "POST",
+            body: JSON.stringify(payload),
+        });
+        const wKey = `${isMovie ? "movie" : "series"}:${imdb}`;
+        if (addToWatchlist) state.watchlistSet.add(wKey);
+        else state.watchlistSet.delete(wKey);
+
+        const prev = detailLiveStatusCache.get(imdb) || {};
+        detailLiveStatusCache.set(imdb, {
+            ...prev,
+            ts: Date.now(),
+            inWatchlist: Boolean(addToWatchlist),
+        });
+
+        if (!isMovie) {
+            const showObj = state.shows.find((x) => x.imdb === imdb);
+            if (showObj) {
+                showObj.inWatchlist = Boolean(addToWatchlist);
+            }
+            if (addToWatchlist) {
+                // Pull upcoming episodes from Trakt + Cinemeta into Upcoming Calendar
+                scheduleSoftRefresh(2500);
+            }
+        }
+        render();
+        syncDetailStatusButton();
+        return true;
+    }
+
     function getCachedTraktTitleStatus(imdb, type = "series") {
-        if (type === "movie") {
-            const live = detailLiveStatusCache.get(imdb);
+        const isMovie = type === "movie";
+        const live = detailLiveStatusCache.get(imdb);
+        const inWatchlist = Boolean(
+            (live && typeof live.inWatchlist === "boolean" ? live.inWatchlist : false) ||
+            state.watchlistSet.has(`${isMovie ? "movie" : "series"}:${imdb}`) ||
+            (!isMovie && state.shows.find((x) => x.imdb === imdb)?.inWatchlist)
+        );
+        if (isMovie) {
             const watched = live && typeof live.movieWatched === "boolean"
                 ? live.movieWatched
                 : state.watchedMoviesSet.has(imdb);
-            return { kind: watched ? "done" : "none", watched, label: watched ? "Watched on Trakt" : "Not watched" };
+            if (watched) return { kind: "done", watched: true, inWatchlist, label: "Watched on Trakt" };
+            if (inWatchlist) return { kind: "watchlist", watched: false, inWatchlist: true, label: "In Watchlist" };
+            return { kind: "none", watched: false, inWatchlist: false, label: "Not watched" };
         }
-        const live = detailLiveStatusCache.get(imdb);
         const s = state.shows.find((x) => x.imdb === imdb);
         const isDropped = Boolean(
             (live && typeof live.dropped === "boolean" ? live.dropped : false) ||
@@ -1823,19 +1881,23 @@
         const watched = Number(live?.watched ?? s?.watchedEpisodes ?? 0);
         const aired = Number(live?.aired ?? s?.airedEpisodes ?? 0);
         const isDone = !isDropped && aired > 0 && watched >= aired;
-        if (isDropped) return { kind: "dropped", dropped: true, watched, aired, label: "Dropped on Trakt" };
-        if (isDone) return { kind: "done", dropped: false, watched, aired, label: `Completed · ${watched}/${aired}` };
+        if (isDropped) return { kind: "dropped", dropped: true, inWatchlist, watched, aired, label: "Dropped on Trakt" };
+        if (isDone) return { kind: "done", dropped: false, inWatchlist, watched, aired, label: `Completed · ${watched}/${aired}` };
         if (watched > 0) {
             const pct = aired > 0 ? Math.min(99, Math.round((watched / aired) * 100)) : 0;
             return {
                 kind: "watching",
                 dropped: false,
+                inWatchlist,
                 watched,
                 aired,
                 label: aired > 0 ? `Watching · ${watched}/${aired} (${pct}%)` : `Watching · ${watched} eps`,
             };
         }
-        return { kind: "none", dropped: false, watched: 0, aired, label: "Not started on Trakt" };
+        if (inWatchlist) {
+            return { kind: "watchlist", dropped: false, inWatchlist: true, watched: 0, aired, label: "In Watchlist · Upcoming" };
+        }
+        return { kind: "none", dropped: false, inWatchlist: false, watched: 0, aired, label: "Not started on Trakt" };
     }
 
     async function fetchLiveTraktTitleStatus(imdb, type = "series", force = false) {
@@ -1846,15 +1908,39 @@
         }
         try {
             if (type === "movie") {
-                const hist = await traktFetch(`/sync/history/movies/${encodeURIComponent(imdb)}?limit=1`).catch(() => []);
-                detailLiveStatusCache.set(imdb, { ts: Date.now(), movieWatched: Array.isArray(hist) && hist.length > 0 });
+                const [hist, wlMovies] = await Promise.all([
+                    traktFetch(`/sync/history/movies/${encodeURIComponent(imdb)}?limit=1`).catch(() => []),
+                    state.watchlistSet.size
+                        ? Promise.resolve(null)
+                        : traktFetch("/sync/watchlist/movies?limit=250").catch(() => []),
+                ]);
+                if (Array.isArray(wlMovies)) {
+                    for (const item of wlMovies) {
+                        const mid = item?.movie?.ids?.imdb;
+                        if (mid) state.watchlistSet.add(`movie:${mid}`);
+                    }
+                }
+                detailLiveStatusCache.set(imdb, {
+                    ts: Date.now(),
+                    movieWatched: Array.isArray(hist) && hist.length > 0,
+                    inWatchlist: state.watchlistSet.has(`movie:${imdb}`),
+                });
                 return getCachedTraktTitleStatus(imdb, type);
             }
-            const [prog, droppedList, hiddenList] = await Promise.all([
+            const [prog, droppedList, hiddenList, wlShows] = await Promise.all([
                 traktFetch(`/shows/${encodeURIComponent(imdb)}/progress/watched?hidden=false&specials=false&count_specials=false`).catch(() => null),
                 traktFetch("/users/hidden/dropped?type=show&limit=100").catch(() => []),
                 traktFetch("/users/hidden/progress_watched?type=show&limit=100").catch(() => []),
+                state.watchlistSet.size
+                    ? Promise.resolve(null)
+                    : traktFetch("/sync/watchlist/shows?limit=250").catch(() => []),
             ]);
+            if (Array.isArray(wlShows)) {
+                for (const item of wlShows) {
+                    const sid = item?.show?.ids?.imdb;
+                    if (sid) state.watchlistSet.add(`series:${sid}`);
+                }
+            }
             const isDroppedOnTrakt = [...(Array.isArray(droppedList) ? droppedList : []), ...(Array.isArray(hiddenList) ? hiddenList : [])].some(
                 (item) => item?.show?.ids?.imdb === imdb
             );
@@ -1863,9 +1949,11 @@
             saveDroppedShows();
             const watched = Number(prog?.completed ?? 0);
             const aired = Number(prog?.aired ?? 0);
+            const inWl = state.watchlistSet.has(`series:${imdb}`);
             detailLiveStatusCache.set(imdb, {
                 ts: Date.now(),
                 dropped: isDroppedOnTrakt,
+                inWatchlist: inWl,
                 watched,
                 aired,
                 completed: !isDroppedOnTrakt && aired > 0 && watched >= aired,
@@ -1873,6 +1961,7 @@
             const s = state.shows.find((x) => x.imdb === imdb);
             if (s) {
                 s.dropped = isDroppedOnTrakt;
+                s.inWatchlist = inWl;
                 if (aired > 0) s.airedEpisodes = aired;
                 if (watched >= 0) s.watchedEpisodes = watched;
             }
@@ -2353,8 +2442,11 @@
                 }
             }
 
-            const safeTraktRes = traktRes || { episodes: [], shows: [], watchedSet: new Set(), statsData: null, traktDroppedSet: new Set(), watchedMovies: [] };
+            const safeTraktRes = traktRes || { episodes: [], shows: [], watchedSet: new Set(), watchlistSet: new Set(), statsData: null, traktDroppedSet: new Set(), watchedMovies: [] };
             state.traktWatchedSet = safeTraktRes.watchedSet || new Set();
+            if (safeTraktRes.watchlistSet instanceof Set && safeTraktRes.watchlistSet.size) {
+                state.watchlistSet = safeTraktRes.watchlistSet;
+            }
             state.stats = safeTraktRes.statsData || state.stats || null;
 
             const epMap = new Map();
@@ -2375,6 +2467,49 @@
                     existing.watched = existing.watched || ep.watched;
                 } else {
                     epMap.set(ep.key, ep);
+                }
+            }
+
+            // Also fetch future episode dates from Cinemeta for Trakt Watchlisted shows (covers unreleased shows > 180 days out!)
+            const stremioImdbSet = new Set(stremioRes.shows.map((s) => s.imdb));
+            const extraWlIds = safeTraktRes.shows
+                .filter((s) => s.inWatchlist && s.imdb && /^tt\d+$/i.test(s.imdb) && !stremioImdbSet.has(s.imdb))
+                .map((s) => s.imdb);
+            if (extraWlIds.length) {
+                const wlMetas = await fetchCinemetaCalendar(extraWlIds, force).catch(() => []);
+                for (const meta of wlMetas) {
+                    if (!meta || !meta.id || !Array.isArray(meta.videos)) continue;
+                    const imdb = meta.id;
+                    for (const v of meta.videos) {
+                        const rawDate = v.released || v.firstAired;
+                        if (!rawDate) continue;
+                        const airDate = new Date(rawDate);
+                        if (Number.isNaN(airDate.getTime())) continue;
+                        const season = Number(v.season ?? 0);
+                        const episode = Number(v.episode ?? v.number ?? 0);
+                        if (season === 0) continue;
+                        const key = `${imdb}:${season}:${episode}`;
+                        if (epMap.has(key)) continue;
+                        epMap.set(key, {
+                            key,
+                            type: "series",
+                            imdb,
+                            showName: meta.name || imdb,
+                            season,
+                            episode,
+                            episodeTitle: v.name || v.title || `Episode ${episode}`,
+                            overview: v.overview || "",
+                            runtime: 0,
+                            network: "",
+                            airDate,
+                            poster: meta.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
+                            background: meta.background || `https://images.metahub.space/background/medium/${imdb}/img`,
+                            thumbnail: v.thumbnail || `https://episodes.metahub.space/${imdb}/${season}/${episode}/w780.jpg`,
+                            deepLink: `#/detail/series/${imdb}/${imdb}:${season}:${episode}`,
+                            showLink: `#/detail/series/${imdb}`,
+                            watched: state.traktWatchedSet.has(key) || localWatched.has(key),
+                        });
+                    }
                 }
             }
 
@@ -2778,6 +2913,7 @@
             }
             .tvtc-status-indicator.is-done { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.75); }
             .tvtc-status-indicator.is-watching { background: #a78bfa; box-shadow: 0 0 8px rgba(167, 139, 250, 0.75); }
+            .tvtc-status-indicator.is-watchlist { background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.75); }
             .tvtc-status-indicator.is-dropped { background: #fb7185; box-shadow: 0 0 8px rgba(251, 113, 133, 0.75); }
             .tvtc-detail-comments-btn .tvtc-native-tip,
             .tvtc-detail-status-btn .tvtc-native-tip {
@@ -9760,7 +9896,16 @@
             renderDetailStatusPopover();
 
             try {
-                if (action === "resume") {
+                if (action === "watchlist-add") {
+                    await traktToggleWatchlist(imdb, statusPopState.route?.type || "series", true);
+                    statusPopState.message =
+                        statusPopState.route?.type === "movie"
+                            ? "Added to Watchlist on Trakt"
+                            : "Added to Watchlist · Upcoming episodes will appear in Calendar";
+                } else if (action === "watchlist-remove") {
+                    await traktToggleWatchlist(imdb, statusPopState.route?.type || "series", false);
+                    statusPopState.message = "Removed from Trakt Watchlist";
+                } else if (action === "resume") {
                     await traktResumeShow(imdb);
                     statusPopState.message = "Moved to Continue Watching on Trakt";
                 } else if (action === "complete") {
@@ -9806,15 +9951,32 @@
                 ? { bg: "rgba(52,211,153,0.16)", bd: "rgba(52,211,153,0.42)", fg: "#6ee7b7" }
                 : st.kind === "watching"
                   ? { bg: "rgba(139,92,246,0.2)", bd: "rgba(167,139,250,0.45)", fg: "#ddd6fe" }
-                  : st.kind === "dropped"
-                    ? { bg: "rgba(251,113,133,0.16)", bd: "rgba(251,113,133,0.42)", fg: "#fda4af" }
-                    : { bg: "rgba(255,255,255,0.06)", bd: "rgba(255,255,255,0.12)", fg: "rgba(255,255,255,0.72)" };
+                  : st.kind === "watchlist"
+                    ? { bg: "rgba(56,189,248,0.16)", bd: "rgba(56,189,248,0.45)", fg: "#7dd3fc" }
+                    : st.kind === "dropped"
+                      ? { bg: "rgba(251,113,133,0.16)", bd: "rgba(251,113,133,0.42)", fg: "#fda4af" }
+                      : { bg: "rgba(255,255,255,0.06)", bd: "rgba(255,255,255,0.12)", fg: "rgba(255,255,255,0.72)" };
 
         const busy = Boolean(statusPopState.busy);
+        const wlAction = st.inWatchlist ? "watchlist-remove" : "watchlist-add";
+        const wlLabel =
+            statusPopState.busy === "watchlist-add"
+                ? "Adding to Watchlist…"
+                : statusPopState.busy === "watchlist-remove"
+                  ? "Removing from Watchlist…"
+                  : st.inWatchlist
+                    ? "Remove from Watchlist"
+                    : "Add to Watchlist";
+        const wlBtnHtml = `
+                <button type="button" class="sp-act ${st.inWatchlist ? "is-current" : ""}" data-sp-action="${wlAction}" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#38bdf8"></span>
+                    <span>${wlLabel}</span>
+                </button>`;
         const actionsHtml = !connected
             ? `<button type="button" class="sp-act primary" data-sp-connect="1">Connect Trakt Account</button>`
             : r.type === "movie"
               ? `
+                ${wlBtnHtml}
                 <button type="button" class="sp-act ${st.watched ? "is-current" : ""}" data-sp-action="movie-watch" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#34d399"></span>
                     <span>${statusPopState.busy === "movie-watch" ? "Syncing…" : "Mark Watched on Trakt"}</span>
@@ -9825,6 +9987,7 @@
                 </button>
               `
               : `
+                ${wlBtnHtml}
                 <button type="button" class="sp-act ${st.kind === "watching" ? "is-current" : ""}" data-sp-action="resume" ${busy ? "disabled" : ""}>
                     <span class="sp-dot" style="background:#a78bfa"></span>
                     <span>${statusPopState.busy === "resume" ? "Updating Trakt…" : "Continue Watching"}</span>
@@ -9945,7 +10108,7 @@
         if (!bar) return;
 
         const st = getCachedTraktTitleStatus(route.imdb, route.type);
-        const dotCls = st.kind === "done" ? "is-done" : st.kind === "watching" ? "is-watching" : st.kind === "dropped" ? "is-dropped" : "";
+        const dotCls = st.kind === "done" ? "is-done" : st.kind === "watching" ? "is-watching" : st.kind === "watchlist" ? "is-watchlist" : st.kind === "dropped" ? "is-dropped" : "";
         let btn = bar.container.querySelector(".tvtc-detail-status-btn");
         if (btn) {
             const dot = btn.querySelector(".tvtc-status-indicator");
