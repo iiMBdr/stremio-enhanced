@@ -13,101 +13,97 @@ on:
       - 'version'
       - '.github/workflows/build.yml'
 
+concurrency:
+  group: build-win-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build Windows x64
+  build-and-release:
+    name: Build & Release Windows x64
     runs-on: windows-latest
 
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '23.x'
-
-      - name: Install Python to fix node-gyp issues
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.x'
-
-      - name: Cache Node.js modules
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.npm
-            node_modules
-          key: v2-${{ runner.os }}-x64-node-modules-${{ hashFiles('**/package-lock.json') }}
-          restore-keys: |
-            v2-${{ runner.os }}-x64-node-modules-
-
-      - name: Install dependencies
-        run: |
-          npm install --no-optional
-          npm install -g @electron/rebuild
-
-      - name: Rebuild native dependencies
-        run: |
-          npx @electron/rebuild -f --arch=x64 -o electron-libmpv
-        env:
-          PYTHON: python3
-
-      - name: Build the app
-        run: npm run dist
-
-      - name: Build Windows installer with electron-builder
-        run: |
-          node ./scripts/bundle-libmpv.js --platform win --arch x64
-          npx electron-builder --win --x64 --publish never
-
-      - name: Prepare Windows artifacts
-        shell: pwsh
-        run: |
-          mkdir -p release-artifacts
-          if (Test-Path "release-builds/*.exe") {
-              Copy-Item "release-builds/*.exe" "release-artifacts/"
-          }
-          if (Test-Path "release-builds/win-unpacked") {
-              Compress-Archive -Path "release-builds/win-unpacked/*" -DestinationPath "release-artifacts/win-unpacked-x64.zip" -Force
-          }
-          Get-ChildItem release-artifacts
-
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-release-x64
-          path: release-artifacts/*
-
-  release:
-    needs: build
-    runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '23.x'
+
+      - name: Cache dependencies, Electron & libmpv
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            node_modules
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+            resources/libmpv
+          key: v3-${{ runner.os }}-x64-deps-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            v3-${{ runner.os }}-x64-deps-
+
+      - name: Install Python (only on cache miss)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install & rebuild native dependencies (only on cache miss)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: |
+          npm install --no-optional
+          npx @electron/rebuild -f --arch=x64 -o electron-libmpv
+        env:
+          PYTHON: python3
+
+      - name: Build TypeScript & copy assets
+        run: npm run dist
+
+      - name: Bundle libmpv (only if missing)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "resources/libmpv/win-x64/libmpv-2.dll")) {
+            node ./scripts/bundle-libmpv.js --platform win --arch x64
+          } else {
+            Write-Host "Using cached libmpv-2.dll"
+          }
+
+      - name: Build Windows installer with electron-builder
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Prepare release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          if (Test-Path "release-builds/*.exe") {
+              Copy-Item "release-builds/*.exe" "release-artifacts/"
+          }
+          if (Test-Path "release-builds/win-unpacked") {
+              Compress-Archive -Path "release-builds/win-unpacked/*" -DestinationPath "release-artifacts/win-unpacked-x64.zip" -CompressionLevel Fastest -Force
+          }
+          Get-ChildItem release-artifacts
+
       - name: Determine Release Tag
         id: tag
+        shell: pwsh
         run: |
-          APP_VER=$(tr -d '\r\n ' < version)
-          TAG_NAME="v${APP_VER}"
-          if git rev-parse "$TAG_NAME" >/dev/null 2>&1; then
-            TAG_NAME="v${APP_VER}-r${GITHUB_RUN_NUMBER}"
-          fi
-          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version=${APP_VER}" >> "$GITHUB_OUTPUT"
-          echo "Selected release tag: ${TAG_NAME}"
-
-      - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-release-x64
-          path: release-artifacts
+          $appVer = (Get-Content version -Raw).Trim()
+          $tagName = "v$appVer"
+          git rev-parse $tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+              $tagName = "v$appVer-r$env:GITHUB_RUN_NUMBER"
+          }
+          "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Selected release tag: $tagName"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -116,10 +112,10 @@ jobs:
           name: "iMBerio v${{ steps.tag.outputs.version }}"
           body: |
             ### iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr)
-            - Rebranded to **iMBerio** (Developed by **iiMBdr**).
-            - Fixed Custom Shortcuts: instant single-click recording & full `keydown` + `keyup` remapping for smooth seeking and hold actions.
-            - Added **TVTime Calendar** plugin to the built-in Plugin Hub (chronological upcoming schedule with Trakt PKCE sync & visual watch stats).
-            - Runs `server.js` directly inside iMBerio (no separate `StremioService` app or second tray icon).
+            - Added native **Plugins** shortcut directly above **Addons** in the account menu.
+            - In-app **Plugins → Refresh** update checker with **What's New** changelog preview & 1-click **Update & Reload** (no silent auto-updates, no need to close iMBerio).
+            - Integrated **TVTime Calendar** & **StremioSync** in the Plugin Hub.
+            - Runs `server.js` directly inside iMBerio (single tray icon, no separate `StremioService` window).
           files: |
             release-artifacts/*.exe
             release-artifacts/*.zip
