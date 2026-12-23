@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.3
+ * @version 2.9.4
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -22,6 +22,7 @@
         FRIEND_CACHE: "tvtc_friend_cache_v1",
         FRIEND_TRAKT_MAP: "tvtc_friend_trakt_v1",
         LIKED_COMMENTS: "tvtc_liked_comments_v1",
+        DROPPED_SHOWS: "tvtc_dropped_shows_v1",
     };
 
     const DEFAULT_STATS_ORDER = [
@@ -200,8 +201,14 @@
     if (!traktConfig.redirectUri) traktConfig.redirectUri = DEFAULT_REDIRECT_URI;
 
     let hiddenShows = new Set(readJSON(STORAGE_KEYS.HIDDEN_SHOWS, []));
+    let droppedShows = new Set(readJSON(STORAGE_KEYS.DROPPED_SHOWS, []));
     let localWatched = new Set(readJSON(STORAGE_KEYS.LOCAL_WATCHED, []));
     let likedComments = new Set(readJSON(STORAGE_KEYS.LIKED_COMMENTS, []).map(Number).filter(Boolean));
+
+    function saveDroppedShows() {
+        writeJSON(STORAGE_KEYS.DROPPED_SHOWS, Array.from(droppedShows));
+        notifySnapshotUpdated();
+    }
 
     function saveLikedComments() {
         writeJSON(STORAGE_KEYS.LIKED_COMMENTS, Array.from(likedComments).slice(-500));
@@ -326,6 +333,7 @@
             network: show.network, status: show.status, watchedEpisodes: show.watchedEpisodes,
             airedEpisodes: show.airedEpisodes, firstWatchedAt: show.firstWatchedAt,
             lastWatchedAt: show.lastWatchedAt, lastAirDate: show.lastAirDate,
+            dropped: Boolean(show.dropped || droppedShows.has(show.imdb)),
             nextEpisode: show.nextEpisode ? {
                 season: show.nextEpisode.season, episode: show.nextEpisode.episode,
                 airDate: show.nextEpisode.airDate, episodeTitle: show.nextEpisode.episodeTitle,
@@ -994,6 +1002,8 @@
             recentHistoryRaw,
             ratingsRaw,
             userListsRaw,
+            droppedRaw,
+            hiddenProgressRaw,
         ] = await Promise.all([
             Promise.all(showCalPromises),
             traktFetchAllPages("/sync/watched/shows?extended=full", 250, 20).catch(() => []),
@@ -1010,7 +1020,14 @@
             userSlug
                 ? traktFetch(`/users/${encodeURIComponent(userSlug)}/lists`).catch(() => [])
                 : Promise.resolve([]),
+            traktFetchAllPages("/users/hidden/dropped?type=show", 100, 5).catch(() => []),
+            traktFetchAllPages("/users/hidden/progress_watched?type=show", 100, 5).catch(() => []),
         ]);
+        const traktDroppedSet = new Set();
+        for (const item of [...(Array.isArray(droppedRaw) ? droppedRaw : []), ...(Array.isArray(hiddenProgressRaw) ? hiddenProgressRaw : [])]) {
+            const imdb = item?.show?.ids?.imdb;
+            if (imdb) traktDroppedSet.add(imdb);
+        }
         const watchlistRaw = watchlistShowsRaw;
 
         const watchedSet = new Set();
@@ -1186,6 +1203,7 @@
                 ...(Array.isArray(watchlistMoviesRaw) ? watchlistMoviesRaw : []),
             ],
             watchedSet,
+            traktDroppedSet,
             statsData,
         };
     }
@@ -2045,8 +2063,10 @@
                 }
             }
 
+            const traktDroppedSet = traktRes.traktDroppedSet instanceof Set ? traktRes.traktDroppedSet : new Set();
             const allShows = Array.from(showsMap.values()).map((s) => ({
                 ...s,
+                dropped: droppedShows.has(s.imdb) || traktDroppedSet.has(s.imdb),
                 nextEpisode: nextByShow.get(s.imdb) || null,
                 lastAirDate: lastAirByShow.get(s.imdb) || null,
             }));
@@ -3594,7 +3614,57 @@
             border-color: rgba(139, 92, 246, 0.7);
             box-shadow: 0 8px 24px rgba(123, 91, 245, 0.16);
         }
+        .show-card.status-done:hover {
+            border-color: rgba(52, 211, 153, 0.65);
+            box-shadow: 0 8px 24px rgba(16, 185, 129, 0.16);
+        }
+        .show-card.status-dropped {
+            border-color: rgba(244, 63, 94, 0.28);
+        }
+        .show-card.status-dropped:hover {
+            border-color: rgba(244, 63, 94, 0.65);
+            box-shadow: 0 8px 24px rgba(244, 63, 94, 0.16);
+        }
         .show-card.hidden-card { opacity: 0.42; }
+        .show-prog-track {
+            width: 100%;
+            height: 4px;
+            background: rgba(255, 255, 255, 0.08);
+            overflow: hidden;
+            flex-shrink: 0;
+        }
+        .show-prog-fill {
+            height: 100%;
+            border-radius: 0 99px 99px 0;
+            transition: width 0.25s ease;
+        }
+        .show-prog-fill.is-done {
+            background: linear-gradient(90deg, #10b981, #34d399);
+            box-shadow: 0 0 10px rgba(52, 211, 153, 0.55);
+        }
+        .show-prog-fill.is-watching {
+            background: linear-gradient(90deg, #7c3aed, #a78bfa);
+            box-shadow: 0 0 10px rgba(139, 92, 246, 0.5);
+        }
+        .show-prog-fill.is-dropped {
+            background: linear-gradient(90deg, #dc2626, #fb7185);
+            box-shadow: 0 0 10px rgba(244, 63, 94, 0.55);
+        }
+        .show-stat-text {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        .show-stat-text.is-done { color: #6ee7b7; }
+        .show-stat-text.is-watching { color: #c4b5fd; }
+        .show-stat-text.is-dropped { color: #fda4af; }
+        .show-foot-acts {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
         .show-poster-wrap {
             position: relative;
             aspect-ratio: 2 / 3;
@@ -5215,6 +5285,7 @@
         ["ended", "Ended shows first"],
         ["ongoing", "Ongoing shows first"],
         ["completed", "Completed first"],
+        ["dropped", "Dropped shows first"],
         ["aired-new", "Last aired · newest"],
         ["aired-old", "Last aired · oldest"],
         ["watched", "Most episodes watched"],
@@ -5253,6 +5324,7 @@
                 order = mode === "ended" ? (aStatus === 2 ? 0 : aStatus === 1 ? 1 : 2) - (bStatus === 2 ? 0 : bStatus === 1 ? 1 : 2)
                     : (aStatus === 1 ? 0 : aStatus === 2 ? 1 : 2) - (bStatus === 1 ? 0 : bStatus === 2 ? 1 : 2);
             } else if (mode === "completed") order = Number(completed(b)) - Number(completed(a));
+            else if (mode === "dropped") order = Number(Boolean(b.dropped || droppedShows.has(b.imdb))) - Number(Boolean(a.dropped || droppedShows.has(a.imdb)));
             else if (mode === "watched") order = Number(b.watchedEpisodes || 0) - Number(a.watchedEpisodes || 0);
             else if (mode === "title-desc") order = -title(a, b);
             else if (mode === "title-asc") order = title(a, b);
@@ -5284,22 +5356,56 @@
         const renderCard = (s, isHidden) => {
             const next = s.nextEpisode;
             const nextIsToday = next && diffLocalDays(next.airDate, new Date()) === 0;
+            const watched = Number(s.watchedEpisodes || 0);
+            const aired = Number(s.airedEpisodes || 0);
+            const isDropped = Boolean(readOnly ? s.dropped : (s.dropped || droppedShows.has(s.imdb)));
+            const isDone = !isDropped && aired > 0 && watched >= aired;
+            const pct = isDropped
+                ? 100
+                : isDone
+                  ? 100
+                  : aired > 0 && watched > 0
+                    ? Math.max(6, Math.min(99, Math.round((watched / aired) * 100)))
+                    : watched > 0
+                      ? 25
+                      : 0;
+            const statusCls = isDropped ? "is-dropped" : isDone ? "is-done" : "is-watching";
+            const cardStatusCls = isDropped ? "status-dropped" : isDone ? "status-done" : "status-watching";
+            const statLabel = isDropped
+                ? "Dropped"
+                : isDone
+                  ? `${watched}/${aired} · 100%`
+                  : aired > 0
+                    ? `${watched}/${aired} · ${Math.min(99, Math.round((watched / aired) * 100))}%`
+                    : watched > 0
+                      ? `${watched} eps`
+                      : "";
             return `
-                <div class="show-card ${isHidden ? "hidden-card" : ""}" data-open-link="#/detail/series/${escapeHtml(s.imdb)}">
+                <div class="show-card ${cardStatusCls} ${isHidden ? "hidden-card" : ""}" data-open-link="#/detail/series/${escapeHtml(s.imdb)}">
                     <div class="show-poster-wrap">
                         <img class="show-poster" src="${escapeHtml(s.poster)}" loading="lazy" alt="" />
                         ${
-                            next
+                            next && !isDropped
                                 ? `<div class="show-next ${nextIsToday ? "today" : ""}">S${pad2(next.season)}E${pad2(next.episode)} · ${escapeHtml(formatCountdown(next.airDate))}</div>`
                                 : ""
                         }
                     </div>
+                    <div class="show-prog-track" title="${escapeHtml(statLabel || "Not started")}">
+                        <div class="show-prog-fill ${statusCls}" style="width:${pct}%"></div>
+                    </div>
                     <div class="show-body">
                         <div class="show-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-                        <div class="show-sub">${escapeHtml(next ? next.episodeTitle : s.network || "Waiting for next season")}</div>
+                        <div class="show-sub">${escapeHtml(next && !isDropped ? next.episodeTitle : s.network || (isDone ? "Completed" : "Waiting for next season"))}</div>
                         <div class="show-foot">
-                            <span style="font-size:11px;color:var(--text-3);">${s.watchedEpisodes ? `${s.watchedEpisodes} eps` : ""}</span>
-                            ${readOnly ? "" : `<button class="mini-link" data-toggle-hide-show="${escapeHtml(s.imdb)}">${isHidden ? "Restore" : "Hide"}</button>`}
+                            <span class="show-stat-text ${statusCls}">${escapeHtml(statLabel)}</span>
+                            ${
+                                readOnly
+                                    ? ""
+                                    : `<span class="show-foot-acts">
+                                        <button class="mini-link" data-toggle-drop-show="${escapeHtml(s.imdb)}" title="${isDropped ? "Resume watching" : "Mark as dropped / stopped"}">${isDropped ? "Resume" : "Drop"}</button>
+                                        <button class="mini-link" data-toggle-hide-show="${escapeHtml(s.imdb)}">${isHidden ? "Restore" : "Hide"}</button>
+                                    </span>`
+                            }
                         </div>
                     </div>
                 </div>
@@ -7083,6 +7189,30 @@
                         showToast(`Trakt sync error: ${err.message}`, "error");
                     }
                 }
+                return;
+            }
+
+            const dropBtn = target.closest("[data-toggle-drop-show]");
+            if (dropBtn) {
+                e.stopPropagation();
+                const imdb = dropBtn.getAttribute("data-toggle-drop-show");
+                if (!imdb) return;
+                const showObj = state.shows.find((x) => x.imdb === imdb);
+                const currentlyDropped = Boolean(showObj?.dropped || droppedShows.has(imdb));
+                const nextDropped = !currentlyDropped;
+                if (nextDropped) droppedShows.add(imdb);
+                else droppedShows.delete(imdb);
+                if (showObj) showObj.dropped = nextDropped;
+                saveDroppedShows();
+                render();
+                if (isTraktConnected()) {
+                    const epPath = nextDropped ? "/users/hidden/dropped" : "/users/hidden/dropped/remove";
+                    traktFetch(epPath, {
+                        method: "POST",
+                        body: JSON.stringify({ shows: [{ ids: { imdb } }] }),
+                    }).catch(() => {});
+                }
+                showToast(nextDropped ? "Marked show as Dropped" : "Resumed show", "info");
                 return;
             }
 
