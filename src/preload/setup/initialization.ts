@@ -7,6 +7,7 @@ import Helpers from "../../utils/Helpers";
 import logger from "../../utils/logger";
 import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
 import { modController } from "../ui/mod/modController";
+import { openPluginsModal } from "../ui/mod/pluginsModal";
 import { getPluginIcon } from "../../utils/icons";
 
 export function initializeUserSettings(): void {
@@ -87,17 +88,16 @@ export function loadEnabledPlugins(): void {
 let accountMenuObserverStarted = false;
 
 function injectAccountMenuPluginsItem(): void {
-    const candidates = document.querySelectorAll<HTMLElement>(
-        'a[href="#/addons"], [class*="nav-menu-option"], [class*="menu-container"] a, [class*="menu-container"] [role="button"], [class*="menu-container"] [tabindex="0"]'
-    );
+    if (document.getElementById("imberio-menu-plugins")) return;
+
+    const candidates = document.querySelectorAll<HTMLAnchorElement>('a[href="#/addons"]');
     for (const el of candidates) {
-        if (el.id === "imberio-menu-plugins") continue;
         if (el.closest('[class*="vertical-nav-bar"]')) continue;
         const text = (el.textContent || "").trim();
         if (text !== "Addons") continue;
 
         const parent = el.parentElement;
-        if (!parent || parent.querySelector("#imberio-menu-plugins")) continue;
+        if (!parent) continue;
 
         // Confirm this is the top-right account dropdown menu (contains Settings & Play URL/Magnet link)
         let menuRoot: HTMLElement | null = parent;
@@ -111,11 +111,9 @@ function injectAccountMenuPluginsItem(): void {
         }
         if (!isAccountDropdown) continue;
 
-        const pluginsEl = el.cloneNode(true) as HTMLElement;
+        const pluginsEl = el.cloneNode(true) as HTMLAnchorElement;
         pluginsEl.id = "imberio-menu-plugins";
-        if (pluginsEl.tagName === "A") {
-            pluginsEl.setAttribute("href", "#/settings/enhanced/plugins");
-        }
+        pluginsEl.setAttribute("href", "#");
         pluginsEl.setAttribute("title", "Plugins");
 
         const origSvg = pluginsEl.querySelector("svg");
@@ -145,13 +143,15 @@ function injectAccountMenuPluginsItem(): void {
         pluginsEl.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
-            location.hash = "#/settings/enhanced/plugins";
             // Close the account dropdown smoothly
             document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
             document.body.click();
+            // Open standalone Plugins popup overlay right over the current page
+            openPluginsModal();
         });
 
         parent.insertBefore(pluginsEl, el);
+        return;
     }
 }
 

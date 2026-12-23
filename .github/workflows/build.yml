@@ -116,7 +116,8 @@ jobs:
             ### App & Plugin Manager
             - **Top-Bar Update Pill & Drawer**: When a new iMBerio update arrives, a sleek **Update** pill appears next to your Profile button — click it to open a dropdown drawer with **What's New** and an **Update Now** button.
             - **Background Download & Silent Auto-Restart**: Keep browsing while the update downloads in the background; once finished, iMBerio closes itself, silently installs the update, and reopens automatically (no more "app is still running" warnings).
-            - **Native `Plugins` Menu Shortcut**: Official-styled **Plugins** button right above **Addons** in the top-right account menu.
+            - **Standalone `Plugins` Popup Modal**: Click **Plugins** directly above **Addons** in the top-right account menu to open a sleek standalone Plugins overlay over any page — click outside or press `Esc` to close.
+            - **Fixed Account Menu Shortcut**: Removed the duplicate `Plugins` label next to **Addons**.
             - **Manual In-App Plugin Updates**: Click **Refresh** in **Plugins** to check for updates, preview **What's New**, and click **Update & Reload** without closing iMBerio.
 
             ### TVTime Calendar (`v2.9.8`)
