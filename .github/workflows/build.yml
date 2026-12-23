@@ -9,6 +9,7 @@ on:
     paths:
       - 'src/**'
       - 'package.json'
+      - 'package-lock.json'
       - 'version'
       - '.github/workflows/build.yml'
 
@@ -40,9 +41,9 @@ jobs:
           path: |
             ~/.npm
             node_modules
-          key: ${{ runner.os }}-x64-node-modules-${{ hashFiles('**/package-lock.json') }}
+          key: v2-${{ runner.os }}-x64-node-modules-${{ hashFiles('**/package-lock.json') }}
           restore-keys: |
-            ${{ runner.os }}-x64-node-modules-
+            v2-${{ runner.os }}-x64-node-modules-
 
       - name: Install dependencies
         run: |

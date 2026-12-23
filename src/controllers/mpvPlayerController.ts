@@ -358,7 +358,7 @@ class MpvPlayerController {
             this.mpv = new MPV({
                 libmpvPath,
                 configPath,
-                appName: 'Stremio Enhanced',
+                appName: 'iMBerio',
                 width: this.viewportWidth,
                 height: this.viewportHeight,
                 onEvent: (event) => this.handleMpvEvent(event),
