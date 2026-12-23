@@ -1,3 +1,5 @@
+import { ipcRenderer } from "electron";
+
 const STYLE_ID = "imberio-route-modal-css";
 const HEADER_HOST_ID = "imberio-rm-header-host";
 const POPUP_PLUGIN_ID = "PopupPanels.plugin.js";
@@ -5,6 +7,7 @@ const POPUP_PLUGIN_ID = "PopupPanels.plugin.js";
 let initialized = false;
 let lastNonModalHash = "#/";
 let downOnBackdrop = false;
+let capturingBackdrop = false;
 
 export function isPopupPanelsEnabled(): boolean {
     if (Boolean(document.getElementById(POPUP_PLUGIN_ID))) return true;
@@ -60,14 +63,29 @@ function injectRouteModalStyles(): void {
             position: fixed !important;
             inset: 0 !important;
             z-index: 40 !important;
-            background: rgba(8, 7, 16, 0.78) !important;
+            background: rgba(8, 7, 16, 0.76) !important;
             backdrop-filter: blur(14px) !important;
             -webkit-backdrop-filter: blur(14px) !important;
             display: flex !important;
             align-items: center !important;
             justify-content: center !important;
             padding: 28px !important;
+            overflow: hidden !important;
             animation: imberioRmFade 150ms cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        /* Live blurred snapshot of the underlying Stremio page (matches Plugins popup backdrop!) */
+        html.imberio-route-modal-active .route-container:last-child::before {
+            content: "" !important;
+            position: fixed !important;
+            inset: -24px !important;
+            z-index: -1 !important;
+            background-image: var(--imberio-rm-backdrop-img, none) !important;
+            background-size: cover !important;
+            background-position: center !important;
+            filter: blur(18px) saturate(1.08) brightness(0.38) !important;
+            transform: scale(1.04) !important;
+            pointer-events: none !important;
         }
 
         /* ONLY turn .route-content into the centered floating card (NEVER .modals-container sibling!) */
@@ -282,6 +300,7 @@ function syncRouteModalState(): void {
         if (location.hash) lastNonModalHash = location.hash;
         document.documentElement.classList.remove("imberio-route-modal-active");
         delete document.documentElement.dataset.imberioRouteModal;
+        document.documentElement.style.removeProperty("--imberio-rm-backdrop-img");
         document.querySelectorAll(`#${HEADER_HOST_ID}`).forEach((el) => el.remove());
     }
 }
@@ -315,6 +334,34 @@ export function setupRouteModals(): void {
     }, true);
 
     window.addEventListener("click", (e) => {
+        // Capture live blurred page backdrop right before opening Addons or Settings popup
+        if (isPopupPanelsEnabled() && !getModalRouteType(location.hash) && !capturingBackdrop) {
+            const targetEl = e.target as HTMLElement | null;
+            const link = targetEl?.closest<HTMLAnchorElement>('a[href="#/addons"], a[href^="#/addons/"], a[href="#/settings"], a[href^="#/settings/"]');
+            const href = link?.getAttribute("href") || "";
+            if (link && href && getModalRouteType(href)) {
+                e.preventDefault();
+                e.stopPropagation();
+                capturingBackdrop = true;
+                // Dismiss any open dropdown first so the screenshot shows the clean page behind it
+                document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+                document.body.click();
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(async () => {
+                        try {
+                            const dataUrl = await ipcRenderer.invoke("imberio-capture-backdrop");
+                            if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+                                document.documentElement.style.setProperty("--imberio-rm-backdrop-img", `url("${dataUrl}")`);
+                            }
+                        } catch { /* fallback to dark backdrop */ }
+                        capturingBackdrop = false;
+                        location.hash = href;
+                    });
+                });
+                return;
+            }
+        }
+
         if (!document.documentElement.classList.contains("imberio-route-modal-active")) return;
         if (hasOpenStremioInnerModal()) return;
         const backdrop = document.querySelector(".route-container:last-child");

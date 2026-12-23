@@ -513,6 +513,17 @@ app.on('browser-window-created', (_, window) => {
     });
 });
 
+ipcMain.handle("imberio-capture-backdrop", async () => {
+    try {
+        if (!mainWindow || mainWindow.isDestroyed()) return "";
+        const img = await mainWindow.webContents.capturePage();
+        const resized = img.resize({ width: 480, quality: "good" });
+        return `data:image/jpeg;base64,${resized.toJPEG(68).toString("base64")}`;
+    } catch {
+        return "";
+    }
+});
+
 function handleStremioURL(url: string) {
     try {
         console.log('Received stremio:// URL:', url);
