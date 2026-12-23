@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.0.4
+ * @version 3.0.5
  * @author iiMBdr
  * @default true
- * @changelog Added watched & watchlisted Movies to My Shows with All / Series / Movies filter, search, and 1-click Watched/Unwatch Trakt sync.
+ * @changelog Removed All filter in My Shows (kept Series & Movies only), matched My Shows count to total visible Series + Movies, and fixed wrapped action labels on show cards.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -237,7 +237,7 @@
         friendView: null, // Read-only snapshot received from a StremioSync friend
         watchedCatalog: [], // Combined deduplicated series + movies for list picker
         movies: [], // Watched & watchlisted movies from Trakt for My Shows tab
-        showsTypeFilter: "all", // "all" | "series" | "movie"
+        showsTypeFilter: "series", // "series" | "movie"
         watchlistSet: new Set(), // "series:tt..." | "movie:tt..." synced with Trakt Watchlist
         editingStatsLayout: false,
         listModal: null,
@@ -4269,9 +4269,9 @@
             margin-top: auto;
             padding-top: 6px;
             display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 6px;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 5px;
         }
         .mini-link {
             border: none;
@@ -4282,6 +4282,7 @@
             font-weight: 600;
             padding: 0;
             cursor: pointer;
+            white-space: nowrap;
         }
         .mini-link:hover { color: var(--text); }
 
@@ -6045,28 +6046,23 @@
 
     function renderShowsTab(shows = state.shows, readOnly = false, query = state.searchQuery) {
         const q = query.trim().toLowerCase();
-        const typeFilter = readOnly ? "series" : (state.showsTypeFilter || "all");
+        const typeFilter = readOnly ? "series" : (state.showsTypeFilter === "movie" ? "movie" : "series");
         const movies = readOnly ? [] : (Array.isArray(state.movies) ? state.movies : []);
 
         const filteredSeries = shows.filter((s) => !q || String(s.name || "").toLowerCase().includes(q));
         const filteredMovies = movies.filter((m) => !q || String(m.name || "").toLowerCase().includes(q));
+        const visSeriesCount = readOnly ? filteredSeries.length : filteredSeries.filter((s) => !hiddenShows.has(s.imdb)).length;
+        const visMoviesCount = readOnly ? filteredMovies.length : filteredMovies.filter((m) => !hiddenShows.has(m.imdb)).length;
 
-        const combined =
-            typeFilter === "series"
-                ? filteredSeries
-                : typeFilter === "movie"
-                  ? filteredMovies
-                  : [...filteredSeries, ...filteredMovies];
-
-        const visibleItems = sortShows(readOnly ? combined : combined.filter((s) => !hiddenShows.has(s.imdb)));
-        const hiddenList = readOnly ? [] : sortShows(combined.filter((s) => hiddenShows.has(s.imdb)));
+        const activeSource = typeFilter === "movie" ? filteredMovies : filteredSeries;
+        const visibleItems = sortShows(readOnly ? activeSource : activeSource.filter((s) => !hiddenShows.has(s.imdb)));
+        const hiddenList = readOnly ? [] : sortShows(activeSource.filter((s) => hiddenShows.has(s.imdb)));
 
         const filterBarHtml = !readOnly && movies.length > 0
             ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">
                 <div class="view-seg">
-                    <button type="button" class="view-seg-btn ${typeFilter === "all" ? "active" : ""}" data-shows-type="all">All (${filteredSeries.length + filteredMovies.length})</button>
-                    <button type="button" class="view-seg-btn ${typeFilter === "series" ? "active" : ""}" data-shows-type="series">Series (${filteredSeries.length})</button>
-                    <button type="button" class="view-seg-btn ${typeFilter === "movie" ? "active" : ""}" data-shows-type="movie">Movies (${filteredMovies.length})</button>
+                    <button type="button" class="view-seg-btn ${typeFilter === "series" ? "active" : ""}" data-shows-type="series">Series (${visSeriesCount})</button>
+                    <button type="button" class="view-seg-btn ${typeFilter === "movie" ? "active" : ""}" data-shows-type="movie">Movies (${visMoviesCount})</button>
                 </div>
             </div>`
             : "";
@@ -6075,8 +6071,8 @@
             return `
                 ${filterBarHtml}
                 <div class="empty">
-                    <h3>${q ? "No matching titles" : "No tracked shows yet"}</h3>
-                    <p>${q ? "Try another search term or switch between All, Series, and Movies." : "Add ongoing series to your Stremio Library or connect Trakt to track every upcoming episode."}</p>
+                    <h3>${q ? "No matching titles" : typeFilter === "movie" ? "No tracked movies yet" : "No tracked shows yet"}</h3>
+                    <p>${q ? "Try another search term or switch between Series and Movies." : "Add ongoing series to your Stremio Library or connect Trakt to track every upcoming episode."}</p>
                 </div>
             `;
         }
@@ -7190,6 +7186,8 @@
         const upcomingList = getFilteredEpisodes("upcoming");
         const recentList = getFilteredEpisodes("recent");
         const visibleShowsCount = state.shows.filter((s) => !hiddenShows.has(s.imdb)).length;
+        const visibleMoviesCount = (Array.isArray(state.movies) ? state.movies : []).filter((m) => !hiddenShows.has(m.imdb)).length;
+        const totalMyTitlesCount = visibleShowsCount + visibleMoviesCount;
         const upcomingShowsCount = new Set(upcomingList.map((ep) => ep.imdb)).size;
         const showMode = prefs.upcomingView === "show";
         const upcomingBadge = showMode ? upcomingShowsCount : upcomingList.length;
@@ -7250,8 +7248,8 @@
                         <div class="title-block">
                             <h1>Upcoming Calendar</h1>
                             <div class="title-meta">${
-                                state.shows.length
-                                    ? (showMode ? `${visibleShowsCount} shows · ${upcomingShowsCount} upcoming shows` : `${visibleShowsCount} shows · ${upcomingList.length} upcoming episodes`)
+                                totalMyTitlesCount > 0
+                                    ? (showMode ? `${totalMyTitlesCount} titles · ${upcomingShowsCount} upcoming shows` : `${totalMyTitlesCount} titles · ${upcomingList.length} upcoming episodes`)
                                     : "Chronological episode schedule"
                             }</div>
                         </div>
@@ -7279,7 +7277,7 @@
                             </button>
                             <button class="tab ${prefs.tab === "shows" ? "active" : ""}" data-tab="shows">
                                 <span>My Shows</span>
-                                <span class="tab-num">${visibleShowsCount}</span>
+                                <span class="tab-num">${totalMyTitlesCount}</span>
                             </button>
                             <button class="tab ${prefs.tab === "stats" ? "active" : ""}" data-tab="stats">
                                 <span>Stats</span>
@@ -8094,7 +8092,7 @@
             if (showsTypeBtn) {
                 e.stopPropagation();
                 const tf = showsTypeBtn.getAttribute("data-shows-type");
-                if (tf === "all" || tf === "series" || tf === "movie") {
+                if (tf === "series" || tf === "movie") {
                     state.showsTypeFilter = tf;
                     render();
                 }
