@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.5
+ * @version 2.9.6
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -1840,13 +1840,22 @@
     function isReallyWatchedStremioItem(it) {
         if (!it || it.removed || it.temp) return false;
         const st = it.state || {};
-        if (Number(st.timesWatched || 0) > 0) return true;
-        if (Number(st.flaggedWatched || 0) > 0) return true;
-        if (typeof st.watched === "string" && st.watched.trim().length > 0) return true;
-        const dur = Number(st.duration || 0);
-        const off = Number(st.timeOffset || 0);
-        if (dur > 0 && off / dur >= 0.75) return true;
-        if (Number(st.overallTimeWatched || 0) >= 20 * 60 * 1000) return true;
+        if (it.type === "series") {
+            // Series: must have completed at least 1 episode
+            if (Number(st.timesWatched || 0) >= 1) return true;
+            if (Number(st.flaggedWatched || 0) >= 1) return true;
+            if (typeof st.watched === "string" && st.watched.trim().length > 0) return true;
+            return false;
+        }
+        if (it.type === "movie") {
+            // Movie: must be watched fully or >= 75%
+            if (Number(st.timesWatched || 0) >= 1) return true;
+            if (Number(st.flaggedWatched || 0) >= 1) return true;
+            const dur = Number(st.duration || 0);
+            const off = Number(st.timeOffset || 0);
+            if (dur > 0 && off / dur >= 0.75) return true;
+            return false;
+        }
         return false;
     }
 
@@ -2100,7 +2109,7 @@
             const watchedMoviesSet = new Set();
             for (const s of allShows) {
                 if (!s?.imdb) continue;
-                if (isTraktConnected() && !s.watchedEpisodes && !s.inWatchlist) continue;
+                if (isTraktConnected() && Number(s.watchedEpisodes || 0) < 1) continue;
                 catMap.set(`series:${s.imdb}`, {
                     imdb: s.imdb,
                     type: "series",
