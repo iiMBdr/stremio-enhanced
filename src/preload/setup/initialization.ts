@@ -1,5 +1,5 @@
 import { readdirSync, existsSync } from "fs";
-import { basename } from "path";
+import { basename, join } from "path";
 import { pathToFileURL } from "url";
 import properties from "../../core/Properties";
 import ModManager from "../../core/ModManager";
