@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.11
+ * @version 3.0.0
  * @author iiMBdr
  * @default true
- * @changelog Fixed squished poster rows in the spacious List Picker modal by separating the scroll container from the CSS Grid.
+ * @changelog Full Trakt show status controls (Continue Watching / Mark Completed 100% / Drop / Remove History) right on My Shows & every Detail page; fixed Trakt comment posting, likes, replies, and viewing replies.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -1006,6 +1006,7 @@
             userListsRaw,
             droppedRaw,
             hiddenProgressRaw,
+            likedCommentsRaw,
         ] = await Promise.all([
             Promise.all(showCalPromises),
             traktFetchAllPages("/sync/watched/shows?extended=full", 250, 20).catch(() => []),
@@ -1024,11 +1025,23 @@
                 : Promise.resolve([]),
             traktFetchAllPages("/users/hidden/dropped?type=show", 100, 5).catch(() => []),
             traktFetchAllPages("/users/hidden/progress_watched?type=show", 100, 5).catch(() => []),
+            traktFetch("/users/likes/comments?limit=250").catch(() => []),
         ]);
+        if (Array.isArray(likedCommentsRaw) && likedCommentsRaw.length) {
+            for (const row of likedCommentsRaw) {
+                const cid = Number(row?.comment?.id || row?.id);
+                if (cid) likedComments.add(cid);
+            }
+            saveLikedComments();
+        }
         const traktDroppedSet = new Set();
+        const droppedShowObjects = [];
         for (const item of [...(Array.isArray(droppedRaw) ? droppedRaw : []), ...(Array.isArray(hiddenProgressRaw) ? hiddenProgressRaw : [])]) {
             const imdb = item?.show?.ids?.imdb;
-            if (imdb) traktDroppedSet.add(imdb);
+            if (imdb) {
+                traktDroppedSet.add(imdb);
+                droppedShowObjects.push(item.show);
+            }
         }
         const watchlistRaw = watchlistShowsRaw;
 
@@ -1126,6 +1139,26 @@
                     existing.inWatchlist = true;
                 }
             }
+        }
+
+        // Ensure every show dropped/hidden on Trakt is always visible in My Shows so it can be resumed anytime
+        for (const dShow of droppedShowObjects) {
+            const imdb = dShow?.ids?.imdb;
+            if (!imdb || showsMap.has(imdb)) continue;
+            showsMap.set(imdb, {
+                imdb,
+                name: dShow.title || imdb,
+                poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                background: `https://images.metahub.space/background/medium/${imdb}/img`,
+                status: dShow.status || "",
+                network: dShow.network || "",
+                runtime: Number(dShow.runtime || 42),
+                airedEpisodes: Number(dShow.aired_episodes || 0),
+                watchedEpisodes: 0,
+                plays: 0,
+                genres: Array.isArray(dShow.genres) ? dShow.genres : [],
+                dropped: true,
+            });
         }
 
         const episodes = [];
@@ -1563,6 +1596,266 @@
         return true;
     }
 
+    // -------------------- Full Trakt Show & Movie Status Controls --------------------
+    const detailLiveStatusCache = new Map(); // imdb -> { ts, dropped, watched, aired, completed, movieWatched }
+
+    function buildTraktIdsPayload(id) {
+        const s = String(id || "").trim();
+        if (!s) return null;
+        if (/^tt\d+$/i.test(s)) return { imdb: s };
+        if (/^\d+$/.test(s)) return { trakt: Number(s) };
+        return { slug: s };
+    }
+
+    async function traktResumeShow(imdb) {
+        const ids = buildTraktIdsPayload(imdb);
+        if (!ids) throw new Error("Missing show ID");
+        if (isTraktConnected()) {
+            const body = JSON.stringify({ shows: [{ ids }] });
+            const results = await Promise.allSettled([
+                traktFetch("/users/hidden/dropped/remove", { method: "POST", body }),
+                traktFetch("/users/hidden/progress_watched/remove", { method: "POST", body }),
+                traktFetch("/users/hidden/calendar/remove", { method: "POST", body }),
+            ]);
+            if (results.every((r) => r.status === "rejected")) {
+                throw results[0].reason || new Error("Could not resume show on Trakt");
+            }
+        }
+        droppedShows.delete(imdb);
+        hiddenShows.delete(imdb);
+        saveDroppedShows();
+        saveHiddenShows();
+        const showObj = state.shows.find((x) => x.imdb === imdb);
+        if (showObj) showObj.dropped = false;
+        const cached = detailLiveStatusCache.get(imdb);
+        if (cached) cached.dropped = false;
+        render();
+        syncDetailStatusButton();
+        setTimeout(() => { void loadCalendarData(true); }, 600);
+        return true;
+    }
+
+    async function traktDropShow(imdb) {
+        const ids = buildTraktIdsPayload(imdb);
+        if (!ids) throw new Error("Missing show ID");
+        if (isTraktConnected()) {
+            const body = JSON.stringify({ shows: [{ ids }] });
+            const results = await Promise.allSettled([
+                traktFetch("/users/hidden/dropped", { method: "POST", body }),
+                traktFetch("/users/hidden/progress_watched", { method: "POST", body }),
+            ]);
+            if (results.every((r) => r.status === "rejected")) {
+                throw results[0].reason || new Error("Could not drop show on Trakt");
+            }
+        }
+        droppedShows.add(imdb);
+        saveDroppedShows();
+        const showObj = state.shows.find((x) => x.imdb === imdb);
+        if (showObj) showObj.dropped = true;
+        const cached = detailLiveStatusCache.get(imdb);
+        if (cached) cached.dropped = true;
+        render();
+        syncDetailStatusButton();
+        return true;
+    }
+
+    async function traktMarkShowCompleted(imdb) {
+        if (!isTraktConnected()) throw new Error("Connect Trakt first");
+        const ids = buildTraktIdsPayload(imdb);
+        if (!ids) throw new Error("Missing show ID");
+
+        // 1. Un-drop / unhide on Trakt first so it returns to active progress
+        const unhideBody = JSON.stringify({ shows: [{ ids }] });
+        await Promise.allSettled([
+            traktFetch("/users/hidden/dropped/remove", { method: "POST", body: unhideBody }),
+            traktFetch("/users/hidden/progress_watched/remove", { method: "POST", body: unhideBody }),
+            traktFetch("/users/hidden/calendar/remove", { method: "POST", body: unhideBody }),
+        ]);
+
+        // 2. Fetch all regular seasons (exclude Season 0 Specials!) and only already-aired episodes
+        const seasonsRaw = await traktFetch(`/shows/${encodeURIComponent(imdb)}/seasons?extended=episodes`);
+        const nowMs = Date.now();
+        const seasonsPayload = [];
+        let totalAired = 0;
+        if (Array.isArray(seasonsRaw)) {
+            for (const s of seasonsRaw) {
+                const sNum = Number(s?.number ?? 0);
+                if (sNum <= 0 || !Array.isArray(s.episodes)) continue;
+                const airedEps = [];
+                for (const ep of s.episodes) {
+                    const epNum = Number(ep?.number ?? 0);
+                    if (epNum <= 0) continue;
+                    if (ep.first_aired) {
+                        const airMs = new Date(ep.first_aired).getTime();
+                        if (!Number.isNaN(airMs) && airMs > nowMs) continue;
+                    }
+                    airedEps.push({ number: epNum });
+                }
+                if (airedEps.length) {
+                    seasonsPayload.push({ number: sNum, episodes: airedEps });
+                    totalAired += airedEps.length;
+                }
+            }
+        }
+        if (!seasonsPayload.length) {
+            throw new Error("No aired regular episodes found to mark completed");
+        }
+
+        await traktFetch("/sync/history", {
+            method: "POST",
+            body: JSON.stringify({ shows: [{ ids, seasons: seasonsPayload }] }),
+        });
+
+        droppedShows.delete(imdb);
+        hiddenShows.delete(imdb);
+        saveDroppedShows();
+        saveHiddenShows();
+        const showObj = state.shows.find((x) => x.imdb === imdb);
+        if (showObj) {
+            showObj.dropped = false;
+            showObj.airedEpisodes = Math.max(Number(showObj.airedEpisodes || 0), totalAired);
+            showObj.watchedEpisodes = showObj.airedEpisodes;
+        }
+        detailLiveStatusCache.set(imdb, {
+            ts: Date.now(),
+            dropped: false,
+            watched: totalAired,
+            aired: totalAired,
+            completed: true,
+        });
+        render();
+        syncDetailStatusButton();
+        setTimeout(() => { void loadCalendarData(true); }, 700);
+        return totalAired;
+    }
+
+    async function traktMarkShowUnwatched(imdb) {
+        if (!isTraktConnected()) throw new Error("Connect Trakt first");
+        const ids = buildTraktIdsPayload(imdb);
+        if (!ids) throw new Error("Missing show ID");
+        const body = JSON.stringify({ shows: [{ ids }] });
+        await Promise.allSettled([
+            traktFetch("/users/hidden/dropped/remove", { method: "POST", body }),
+            traktFetch("/users/hidden/progress_watched/remove", { method: "POST", body }),
+            traktFetch("/users/hidden/calendar/remove", { method: "POST", body }),
+        ]);
+        await traktFetch("/sync/history/remove", { method: "POST", body });
+
+        droppedShows.delete(imdb);
+        saveDroppedShows();
+        const showObj = state.shows.find((x) => x.imdb === imdb);
+        if (showObj) {
+            showObj.dropped = false;
+            showObj.watchedEpisodes = 0;
+        }
+        detailLiveStatusCache.set(imdb, {
+            ts: Date.now(),
+            dropped: false,
+            watched: 0,
+            aired: Number(showObj?.airedEpisodes || 0),
+            completed: false,
+        });
+        render();
+        syncDetailStatusButton();
+        setTimeout(() => { void loadCalendarData(true); }, 700);
+        return true;
+    }
+
+    async function traktToggleMovieWatched(imdb, markWatched) {
+        if (!isTraktConnected()) throw new Error("Connect Trakt first");
+        const ids = buildTraktIdsPayload(imdb);
+        if (!ids) throw new Error("Missing movie ID");
+        const endpoint = markWatched ? "/sync/history" : "/sync/history/remove";
+        await traktFetch(endpoint, {
+            method: "POST",
+            body: JSON.stringify({ movies: [{ ids }] }),
+        });
+        if (markWatched) state.watchedMoviesSet.add(imdb);
+        else state.watchedMoviesSet.delete(imdb);
+        detailLiveStatusCache.set(imdb, {
+            ts: Date.now(),
+            movieWatched: Boolean(markWatched),
+        });
+        render();
+        syncDetailStatusButton();
+        return true;
+    }
+
+    function getCachedTraktTitleStatus(imdb, type = "series") {
+        if (type === "movie") {
+            const live = detailLiveStatusCache.get(imdb);
+            const watched = live && typeof live.movieWatched === "boolean"
+                ? live.movieWatched
+                : state.watchedMoviesSet.has(imdb);
+            return { kind: watched ? "done" : "none", watched, label: watched ? "Watched on Trakt" : "Not watched" };
+        }
+        const live = detailLiveStatusCache.get(imdb);
+        const s = state.shows.find((x) => x.imdb === imdb);
+        const isDropped = Boolean(
+            (live && typeof live.dropped === "boolean" ? live.dropped : false) ||
+            s?.dropped ||
+            droppedShows.has(imdb)
+        );
+        const watched = Number(live?.watched ?? s?.watchedEpisodes ?? 0);
+        const aired = Number(live?.aired ?? s?.airedEpisodes ?? 0);
+        const isDone = !isDropped && aired > 0 && watched >= aired;
+        if (isDropped) return { kind: "dropped", dropped: true, watched, aired, label: "Dropped on Trakt" };
+        if (isDone) return { kind: "done", dropped: false, watched, aired, label: `Completed · ${watched}/${aired}` };
+        if (watched > 0) {
+            const pct = aired > 0 ? Math.min(99, Math.round((watched / aired) * 100)) : 0;
+            return {
+                kind: "watching",
+                dropped: false,
+                watched,
+                aired,
+                label: aired > 0 ? `Watching · ${watched}/${aired} (${pct}%)` : `Watching · ${watched} eps`,
+            };
+        }
+        return { kind: "none", dropped: false, watched: 0, aired, label: "Not started on Trakt" };
+    }
+
+    async function fetchLiveTraktTitleStatus(imdb, type = "series", force = false) {
+        if (!imdb || !isTraktConnected()) return getCachedTraktTitleStatus(imdb, type);
+        const existing = detailLiveStatusCache.get(imdb);
+        if (!force && existing && Date.now() - existing.ts < 60 * 1000) {
+            return getCachedTraktTitleStatus(imdb, type);
+        }
+        try {
+            if (type === "movie") {
+                const hist = await traktFetch(`/sync/history/movies/${encodeURIComponent(imdb)}?limit=1`).catch(() => []);
+                detailLiveStatusCache.set(imdb, { ts: Date.now(), movieWatched: Array.isArray(hist) && hist.length > 0 });
+                return getCachedTraktTitleStatus(imdb, type);
+            }
+            const [prog, droppedList, hiddenList] = await Promise.all([
+                traktFetch(`/shows/${encodeURIComponent(imdb)}/progress/watched?hidden=false&specials=false&count_specials=false`).catch(() => null),
+                traktFetch("/users/hidden/dropped?type=show&limit=100").catch(() => []),
+                traktFetch("/users/hidden/progress_watched?type=show&limit=100").catch(() => []),
+            ]);
+            const isDroppedOnTrakt = [...(Array.isArray(droppedList) ? droppedList : []), ...(Array.isArray(hiddenList) ? hiddenList : [])].some(
+                (item) => item?.show?.ids?.imdb === imdb
+            );
+            if (isDroppedOnTrakt) droppedShows.add(imdb);
+            else droppedShows.delete(imdb);
+            saveDroppedShows();
+            const watched = Number(prog?.completed ?? 0);
+            const aired = Number(prog?.aired ?? 0);
+            detailLiveStatusCache.set(imdb, {
+                ts: Date.now(),
+                dropped: isDroppedOnTrakt,
+                watched,
+                aired,
+                completed: !isDroppedOnTrakt && aired > 0 && watched >= aired,
+            });
+            const s = state.shows.find((x) => x.imdb === imdb);
+            if (s) {
+                s.dropped = isDroppedOnTrakt;
+                if (aired > 0) s.airedEpisodes = aired;
+                if (watched >= 0) s.watchedEpisodes = watched;
+            }
+        } catch {}
+        return getCachedTraktTitleStatus(imdb, type);
+    }
+
     // -------------------- Trakt Episode & Show Comments + Media Parser --------------------
     const resolvedMediaCache = new Map(); // pageUrl -> direct media url or ""
 
@@ -1950,6 +2243,26 @@
         const ids = seriesList.map((s) => s.imdb);
         const metas = await fetchCinemetaCalendar(ids, force);
         const metaById = new Map(metas.map((m) => [m.id, m]));
+
+        // Ensure every show dropped/hidden on Trakt is always visible in My Shows so it can be resumed anytime
+        for (const dShow of droppedShowObjects) {
+            const imdb = dShow?.ids?.imdb;
+            if (!imdb || showsMap.has(imdb)) continue;
+            showsMap.set(imdb, {
+                imdb,
+                name: dShow.title || imdb,
+                poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                background: `https://images.metahub.space/background/medium/${imdb}/img`,
+                status: dShow.status || "",
+                network: dShow.network || "",
+                runtime: Number(dShow.runtime || 42),
+                airedEpisodes: Number(dShow.aired_episodes || 0),
+                watchedEpisodes: 0,
+                plays: 0,
+                genres: Array.isArray(dShow.genres) ? dShow.genres : [],
+                dropped: true,
+            });
+        }
 
         const episodes = [];
         const shows = seriesList.map((s) => {
@@ -2395,8 +2708,9 @@
                 overflow: hidden;
                 display: block;
             }
-            /* Native-matched Detail Page Trakt Comments Action Button */
-            .tvtc-detail-comments-btn {
+            /* Native-matched Detail Page Trakt Comments & Status Action Buttons */
+            .tvtc-detail-comments-btn,
+            .tvtc-detail-status-btn {
                 position: relative;
                 flex: none;
                 display: inline-flex;
@@ -2407,7 +2721,8 @@
                 outline: none;
                 color: var(--foreground-color-primary, rgba(255, 255, 255, 0.92));
             }
-            .tvtc-detail-comments-btn.tvtc-fallback-round {
+            .tvtc-detail-comments-btn.tvtc-fallback-round,
+            .tvtc-detail-status-btn.tvtc-fallback-round {
                 width: 3.5rem;
                 height: 3.5rem;
                 padding: 0;
@@ -2417,20 +2732,39 @@
                 transition: background-color 0.15s ease;
             }
             .tvtc-detail-comments-btn.tvtc-fallback-round:hover,
-            .tvtc-detail-comments-btn.tvtc-fallback-round:focus-visible {
+            .tvtc-detail-comments-btn.tvtc-fallback-round:focus-visible,
+            .tvtc-detail-status-btn.tvtc-fallback-round:hover,
+            .tvtc-detail-status-btn.tvtc-fallback-round:focus-visible {
                 background-color: rgba(255, 255, 255, 0.16);
             }
-            .tvtc-detail-comments-btn svg {
+            .tvtc-detail-comments-btn svg,
+            .tvtc-detail-status-btn svg {
                 flex: none;
                 width: 1.375rem;
                 height: 1.375rem;
                 opacity: 0.9;
                 transition: opacity 0.15s ease, transform 0.15s ease;
             }
-            .tvtc-detail-comments-btn:hover svg {
+            .tvtc-detail-comments-btn:hover svg,
+            .tvtc-detail-status-btn:hover svg {
                 opacity: 1;
             }
-            .tvtc-detail-comments-btn .tvtc-native-tip {
+            .tvtc-status-indicator {
+                position: absolute;
+                top: 7px;
+                right: 7px;
+                width: 9px;
+                height: 9px;
+                border-radius: 50%;
+                border: 2px solid rgba(15, 14, 26, 0.95);
+                background: rgba(255, 255, 255, 0.35);
+                pointer-events: none;
+            }
+            .tvtc-status-indicator.is-done { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.75); }
+            .tvtc-status-indicator.is-watching { background: #a78bfa; box-shadow: 0 0 8px rgba(167, 139, 250, 0.75); }
+            .tvtc-status-indicator.is-dropped { background: #fb7185; box-shadow: 0 0 8px rgba(251, 113, 133, 0.75); }
+            .tvtc-detail-comments-btn .tvtc-native-tip,
+            .tvtc-detail-status-btn .tvtc-native-tip {
                 position: absolute;
                 bottom: calc(100% + 10px);
                 left: 50%;
@@ -2451,9 +2785,20 @@
                 z-index: 50;
             }
             .tvtc-detail-comments-btn:hover .tvtc-native-tip,
-            .tvtc-detail-comments-btn:focus-visible .tvtc-native-tip {
+            .tvtc-detail-comments-btn:focus-visible .tvtc-native-tip,
+            .tvtc-detail-status-btn:hover .tvtc-native-tip,
+            .tvtc-detail-status-btn:focus-visible .tvtc-native-tip {
                 opacity: 1;
                 transform: translateX(-50%) translateY(0);
+            }
+            #tvtc-status-popover-host {
+                position: fixed;
+                inset: 0;
+                z-index: 99998;
+                pointer-events: none;
+            }
+            #tvtc-status-popover-host.is-open {
+                pointer-events: auto;
             }
             #tvtc-detail-modal-host {
                 position: fixed;
@@ -5136,17 +5481,23 @@
                                     </div>
                                     ${
                                         detailState.replyOpenId === Number(c.id)
-                                            ? `<div class="c-reply-box">
-                                                <textarea id="tvtc-dm-reply-input" class="c-reply-input" placeholder="Write a reply on Trakt (at least 5 words)...">${escapeHtml(detailState.replyDraft || "")}</textarea>
-                                                ${detailState.replyError ? `<div class="c-reply-err">${escapeHtml(detailState.replyError)}</div>` : ""}
-                                                <div class="c-reply-bar">
-                                                    <label class="c-reply-spoiler"><input id="tvtc-dm-reply-spoiler" type="checkbox" ${detailState.replySpoiler ? "checked" : ""} /> Spoiler</label>
-                                                    <div style="display:flex;gap:6px;">
-                                                        <button type="button" class="c-act-btn" data-dm-reply-cancel="1">Cancel</button>
-                                                        <button type="button" class="c-act-btn active" data-dm-reply-submit="${Number(c.id) || 0}" ${detailState.replySending ? "disabled" : ""}>${detailState.replySending ? "Posting…" : "Post Reply"}</button>
-                                                    </div>
-                                                </div>
-                                            </div>`
+                                            ? (() => {
+                                                  const rwc = String(detailState.replyDraft || "").trim().split(/\s+/).filter(Boolean).length;
+                                                  return `<div class="c-reply-box">
+                                                      <textarea id="tvtc-dm-reply-input" class="c-reply-input" placeholder="Write a reply on Trakt (at least 5 words)...">${escapeHtml(detailState.replyDraft || "")}</textarea>
+                                                      ${detailState.replyError ? `<div class="c-reply-err">${escapeHtml(detailState.replyError)}</div>` : ""}
+                                                      <div class="c-reply-bar">
+                                                          <div style="display:flex;align-items:center;gap:10px;">
+                                                              <label class="c-reply-spoiler"><input id="tvtc-dm-reply-spoiler" type="checkbox" ${detailState.replySpoiler ? "checked" : ""} /> Spoiler</label>
+                                                              <span data-dm-rwc="1" style="font-size:11px;color:${rwc >= 5 ? "#34d399" : "#9ca3af"};">${rwc} / 5 words min</span>
+                                                          </div>
+                                                          <div style="display:flex;gap:6px;">
+                                                              <button type="button" class="c-act-btn" data-dm-reply-cancel="1">Cancel</button>
+                                                              <button type="button" class="c-act-btn active" data-dm-reply-submit="${Number(c.id) || 0}" ${detailState.replySending ? "disabled" : ""}>${detailState.replySending ? "Posting…" : "Post Reply"}</button>
+                                                          </div>
+                                                      </div>
+                                                  </div>`;
+                                              })()
                                             : ""
                                     }
                                     ${
@@ -5158,8 +5509,49 @@
                                                   if (!repState.replies.length) return `<div class="c-replies-list"><div class="c-reply-item">No replies yet.</div></div>`;
                                                   return `<div class="c-replies-list">${repState.replies
                                                       .map((rp) => {
-                                                          const ru = rp.user?.name || rp.user?.username || "Trakt User";
-                                                          return `<div class="c-reply-item"><div class="c-reply-item-hd"><strong>${escapeHtml(ru)}</strong><span>${escapeHtml(formatRelativeAgo(rp.created_at))}</span></div><div>${escapeHtml(rp.comment || "")}</div></div>`;
+                                                          const rUser = rp.user || {};
+                                                          const ru = rUser.username || rUser.name || "Trakt User";
+                                                          const rAv = rUser.images?.avatar?.full || "";
+                                                          const rInit = escapeHtml(String(ru)[0]?.toUpperCase() || "?");
+                                                          const rParsed = parseTraktCommentBody(rp.comment || "", rp);
+                                                          const rid = Number(rp.id) || 0;
+                                                          const rLiked = rid && likedComments.has(rid);
+                                                          return `<div class="c-reply-item">
+                                                              <div class="c-reply-item-hd">
+                                                                  <span class="c-reply-user">
+                                                                      ${rAv ? `<img class="c-reply-avatar" src="${escapeHtml(rAv)}" referrerpolicy="no-referrer" alt="" />` : `<span class="c-reply-avatar">${rInit}</span>`}
+                                                                      <strong>${escapeHtml(ru)}</strong>
+                                                                      ${rUser.vip ? `<span class="c-vip">VIP</span>` : ""}
+                                                                  </span>
+                                                                  <span>${escapeHtml(formatTimeAgo(rp.created_at))}</span>
+                                                              </div>
+                                                              <div class="c-body-wrap ${rp.spoiler ? "is-spoiler" : ""}" style="min-height:0;">
+                                                                  ${rParsed.html ? `<div class="c-body" style="font-size:12px;">${rParsed.html}</div>` : ""}
+                                                                  ${
+                                                                      rParsed.media.length
+                                                                          ? `<div class="c-media-strip" style="margin-top:6px;">${rParsed.media
+                                                                                .map((m) =>
+                                                                                    m.needsResolve
+                                                                                        ? `<div class="c-media-loading" data-resolve-media="${escapeHtml(m.url)}"></div>`
+                                                                                        : isVideoMediaUrl(m.url)
+                                                                                          ? `<video class="c-media-video" src="${escapeHtml(m.url)}" data-zoom-video="${escapeHtml(m.url)}" autoplay loop muted playsinline></video>`
+                                                                                          : `<img class="c-media-img" src="${escapeHtml(m.url)}" data-zoom-img="${escapeHtml(m.url)}" referrerpolicy="no-referrer" loading="lazy" alt="" />`
+                                                                                )
+                                                                                .join("")}</div>`
+                                                                          : ""
+                                                                  }
+                                                                  ${rp.spoiler ? `<div class="c-spoiler-veil" data-reveal-spoiler="1"><button class="c-spoiler-btn" type="button">Spoiler · Reveal</button></div>` : ""}
+                                                              </div>
+                                                              ${
+                                                                  rid
+                                                                      ? `<div class="c-reply-ft">
+                                                                          <button type="button" class="c-act-btn ${rLiked ? "liked" : ""}" data-dm-like="${rid}" title="${rLiked ? "Unlike" : "Like reply"}">
+                                                                              ${ICONS.heart}<span>${formatNum(rp.likes || 0)}</span>
+                                                                          </button>
+                                                                      </div>`
+                                                                      : ""
+                                                              }
+                                                          </div>`;
                                                       })
                                                       .join("")}</div>`;
                                               })()
@@ -5536,7 +5928,8 @@
                                 readOnly
                                     ? ""
                                     : `<span class="show-foot-acts">
-                                        <button class="mini-link" data-toggle-drop-show="${escapeHtml(s.imdb)}" title="${isDropped ? "Resume watching" : "Mark as dropped / stopped"}">${isDropped ? "Resume" : "Drop"}</button>
+                                        ${!isDone ? `<button class="mini-link" data-complete-show="${escapeHtml(s.imdb)}" title="Mark 100% completed on Trakt (excludes Specials)">Complete</button>` : ""}
+                                        <button class="mini-link" data-toggle-drop-show="${escapeHtml(s.imdb)}" title="${isDropped ? "Move back to Continue Watching on Trakt" : "Mark as Dropped on Trakt"}">${isDropped ? "Continue" : "Drop"}</button>
                                         <button class="mini-link" data-toggle-hide-show="${escapeHtml(s.imdb)}">${isHidden ? "Restore" : "Hide"}</button>
                                     </span>`
                             }
@@ -7448,6 +7841,25 @@
                 return;
             }
 
+            const completeBtn = target.closest("[data-complete-show]");
+            if (completeBtn) {
+                e.stopPropagation();
+                const imdb = completeBtn.getAttribute("data-complete-show");
+                if (!imdb) return;
+                if (!isTraktConnected()) {
+                    showToast("Connect Trakt first to mark completed", "error");
+                    return;
+                }
+                showToast("Marking 100% completed on Trakt…", "info");
+                try {
+                    const count = await traktMarkShowCompleted(imdb);
+                    showToast(`Marked ${count} aired episodes watched on Trakt (100%)`, "success");
+                } catch (err) {
+                    showToast(`Trakt error: ${err?.message || "Could not mark completed"}`, "error");
+                }
+                return;
+            }
+
             const dropBtn = target.closest("[data-toggle-drop-show]");
             if (dropBtn) {
                 e.stopPropagation();
@@ -7455,20 +7867,17 @@
                 if (!imdb) return;
                 const showObj = state.shows.find((x) => x.imdb === imdb);
                 const currentlyDropped = Boolean(showObj?.dropped || droppedShows.has(imdb));
-                const nextDropped = !currentlyDropped;
-                if (nextDropped) droppedShows.add(imdb);
-                else droppedShows.delete(imdb);
-                if (showObj) showObj.dropped = nextDropped;
-                saveDroppedShows();
-                render();
-                if (isTraktConnected()) {
-                    const epPath = nextDropped ? "/users/hidden/dropped" : "/users/hidden/dropped/remove";
-                    traktFetch(epPath, {
-                        method: "POST",
-                        body: JSON.stringify({ shows: [{ ids: { imdb } }] }),
-                    }).catch(() => {});
+                try {
+                    if (currentlyDropped) {
+                        await traktResumeShow(imdb);
+                        showToast("Moved back to Continue Watching on Trakt", "success");
+                    } else {
+                        await traktDropShow(imdb);
+                        showToast("Moved show to Dropped on Trakt", "info");
+                    }
+                } catch (err) {
+                    showToast(`Trakt error: ${err?.message || "Status update failed"}`, "error");
                 }
-                showToast(nextDropped ? "Marked show as Dropped" : "Resumed show", "info");
                 return;
             }
 
@@ -7515,6 +7924,38 @@
     let detailModalShadow = null;
     const detailCommentsCache = new Map(); // cacheKey -> { ts, comments, info, loading, error }
     const detailRepliesCache = new Map(); // commentId -> { loading, error, replies }
+    let traktLikesSynced = false;
+
+    function detailCacheKey(route, scope = "show", sort = "likes") {
+        if (!route) return "";
+        return scope === "episode" && route.type === "series" && route.episode > 0
+            ? `detail:ep:${route.rawId}:${route.season}:${route.episode}:${sort}`
+            : `detail:${route.type}:${route.rawId}:${sort}`;
+    }
+
+    async function syncTraktLikedCommentsOnce() {
+        if (traktLikesSynced || !isTraktConnected()) return;
+        traktLikesSynced = true;
+        try {
+            const rows = await traktFetch("/users/likes/comments?limit=250");
+            if (Array.isArray(rows) && rows.length) {
+                let changed = false;
+                for (const row of rows) {
+                    const cid = Number(row?.comment?.id || row?.id);
+                    if (cid && !likedComments.has(cid)) {
+                        likedComments.add(cid);
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    saveLikedComments();
+                    if (detailState.open) renderDetailModal();
+                }
+            }
+        } catch {
+            traktLikesSynced = false;
+        }
+    }
     const detailState = {
         open: false,
         route: null, // { type, rawId, traktId, season, episode, title, backdrop, poster }
@@ -7982,6 +8423,8 @@
         }
         .c-card.is-expanded {
             aspect-ratio: auto !important;
+            height: auto !important;
+            max-height: none !important;
             overflow: visible !important;
             min-height: 290px;
         }
@@ -8109,34 +8552,60 @@
         }
         .c-reply-err { font-size: 11.5px; color: #fda4af; }
         .c-replies-list {
-            margin-top: 9px;
-            padding-top: 8px;
-            border-top: 1px solid rgba(255, 255, 255, 0.07);
+            margin-top: 10px;
+            padding-top: 9px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
             display: flex;
             flex-direction: column;
-            gap: 7px;
-            max-height: 150px;
+            gap: 8px;
+            max-height: 260px;
             overflow-y: auto;
         }
         .c-reply-item {
-            padding: 7px 9px;
-            border-radius: 8px;
-            background: rgba(255, 255, 255, 0.03);
-            border: 1px solid rgba(255, 255, 255, 0.06);
+            padding: 9px 10px;
+            border-radius: 9px;
+            background: rgba(255, 255, 255, 0.035);
+            border: 1px solid rgba(255, 255, 255, 0.07);
             font-size: 12px;
-            line-height: 1.4;
-            color: #d1d5db;
+            line-height: 1.48;
+            color: #d8dce6;
         }
         .c-reply-item-hd {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 6px;
-            margin-bottom: 3px;
+            gap: 8px;
+            margin-bottom: 5px;
             font-size: 11px;
             color: #9ca3af;
         }
+        .c-reply-user {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+        }
+        .c-reply-avatar {
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            object-fit: cover;
+            background: rgba(139, 92, 246, 0.25);
+            color: #e9d5ff;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 10px;
+            font-weight: 700;
+            flex: none;
+        }
         .c-reply-item-hd strong { color: #f3f4f6; font-weight: 700; }
+        .c-reply-ft {
+            margin-top: 6px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
         .dm-empty {
             text-align: center;
             padding: 56px 20px;
@@ -8250,8 +8719,8 @@
                 });
                 if (!heartGroup) heartGroup = groups[groups.length - 1];
                 const shareBtn =
-                    sec.querySelector(':scope > [class*="round-"]:not(.tvtc-detail-comments-btn)') ||
-                    sec.querySelector(':scope > [aria-label*="share" i]:not(.tvtc-detail-comments-btn)');
+                    sec.querySelector(':scope > [class*="round-"]:not(.tvtc-detail-comments-btn):not(.tvtc-detail-status-btn)') ||
+                    sec.querySelector(':scope > [aria-label*="share" i]:not(.tvtc-detail-comments-btn):not(.tvtc-detail-status-btn)');
                 return { container: sec, anchorGroup: heartGroup, shareBtn };
             }
         }
@@ -8421,6 +8890,12 @@
             if (!e.target) return;
             if (e.target.id === "tvtc-dm-reply-input") {
                 detailState.replyDraft = e.target.value;
+                const rwc = detailModalShadow.querySelector("[data-dm-rwc]");
+                if (rwc) {
+                    const n = e.target.value.trim().split(/\s+/).filter(Boolean).length;
+                    rwc.textContent = `${n} / 5 words min`;
+                    rwc.style.color = n >= 5 ? "#34d399" : "#9ca3af";
+                }
             } else if (e.target.id === "tvtc-dm-new-input") {
                 detailState.composerText = e.target.value;
                 const wc = detailModalShadow.querySelector("[data-dm-wc]");
@@ -8489,28 +8964,44 @@
                 renderDetailModal();
                 try {
                     const r = detailState.route;
+                    const resolvedId = r.traktId || r.imdb || (await resolveDetailTraktId(r));
+                    if (resolvedId) r.traktId = resolvedId;
                     const isEp = detailState.scope === "episode" && r.type === "series" && r.episode > 0;
                     const key = detailCacheKey(r, detailState.scope, detailState.sort);
-                    const entry = detailCommentsCache.get(key);
+                    let entry = detailCommentsCache.get(key);
                     const payload = { comment: fullComment, spoiler: Boolean(detailState.composerSpoiler) };
                     if (isEp) {
                         let epTraktId = entry?.info?.ids?.trakt;
-                        if (!epTraktId && r.traktId) {
-                            const epMeta = await traktFetch(`/shows/${encodeURIComponent(r.traktId)}/seasons/${r.season}/episodes/${r.episode}?extended=full`).catch(() => null);
+                        if (!epTraktId && resolvedId) {
+                            const epMeta = await traktFetch(`/shows/${encodeURIComponent(resolvedId)}/seasons/${r.season}/episodes/${r.episode}?extended=full`).catch(() => null);
                             epTraktId = epMeta?.ids?.trakt;
                         }
                         if (!epTraktId) throw new Error("Could not resolve Trakt episode ID.");
-                        payload.episode = { ids: { trakt: epTraktId } };
+                        payload.episode = { ids: { trakt: Number(epTraktId) } };
                     } else if (r.type === "movie") {
-                        payload.movie = { ids: { imdb: r.imdb || r.traktId } };
+                        const mIds = entry?.info?.ids?.trakt
+                            ? { trakt: Number(entry.info.ids.trakt) }
+                            : buildTraktIdsPayload(r.imdb || resolvedId);
+                        if (!mIds) throw new Error("Could not resolve Trakt movie ID.");
+                        payload.movie = { ids: mIds };
                     } else {
-                        payload.show = { ids: { imdb: r.imdb || r.traktId } };
+                        const sIds = entry?.info?.ids?.trakt
+                            ? { trakt: Number(entry.info.ids.trakt) }
+                            : buildTraktIdsPayload(r.imdb || resolvedId);
+                        if (!sIds) throw new Error("Could not resolve Trakt show ID.");
+                        payload.show = { ids: sIds };
                     }
                     const created = await traktFetch("/comments", {
                         method: "POST",
                         body: JSON.stringify(payload),
                     });
-                    if (entry && created && typeof created === "object") {
+                    if (!entry) {
+                        entry = { ts: Date.now(), comments: [], info: null, loading: false, error: "" };
+                        detailCommentsCache.set(key, entry);
+                    }
+                    if (created && typeof created === "object") {
+                        if (!created.user) created.user = { username: traktConfig.username || "You" };
+                        if (!created.created_at) created.created_at = new Date().toISOString();
                         entry.comments.unshift(created);
                     }
                     detailState.composerOpen = false;
@@ -8534,7 +9025,16 @@
                 if (!cid) return;
                 const key = detailCacheKey(detailState.route, detailState.scope, detailState.sort);
                 const entry = detailCommentsCache.get(key);
-                const commentObj = entry?.comments?.find((x) => Number(x.id) === cid);
+                let commentObj = entry?.comments?.find((x) => Number(x.id) === cid) || null;
+                if (!commentObj) {
+                    for (const repCache of detailRepliesCache.values()) {
+                        const hit = repCache?.replies?.find((x) => Number(x.id) === cid);
+                        if (hit) {
+                            commentObj = hit;
+                            break;
+                        }
+                    }
+                }
                 const wasLiked = likedComments.has(cid);
                 detailState.actionError = "";
                 if (wasLiked) {
@@ -8549,7 +9049,7 @@
                 try {
                     await traktFetch(
                         `/comments/${cid}/like`,
-                        wasLiked ? { method: "DELETE" } : { method: "POST", body: "{}" }
+                        { method: wasLiked ? "DELETE" : "POST" }
                     );
                 } catch (err) {
                     if (wasLiked) {
@@ -8618,7 +9118,11 @@
                     const commentObj = entry?.comments?.find((x) => Number(x.id) === cid);
                     if (commentObj) commentObj.replies = Number(commentObj.replies || 0) + 1;
                     const cachedRep = detailRepliesCache.get(cid) || { loading: false, error: "", replies: [] };
-                    if (created && typeof created === "object") cachedRep.replies.push(created);
+                    if (created && typeof created === "object") {
+                        if (!created.user) created.user = { username: traktConfig.username || "You" };
+                        if (!created.created_at) created.created_at = new Date().toISOString();
+                        cachedRep.replies.push(created);
+                    }
                     detailRepliesCache.set(cid, cachedRep);
                     detailState.expandedReplies.add(cid);
                     detailState.replyOpenId = null;
@@ -8649,7 +9153,7 @@
                     detailRepliesCache.set(cid, { loading: true, error: "", replies: [] });
                     renderDetailModal();
                     try {
-                        const reps = await traktFetch(`/comments/${cid}/replies?extended=full&limit=25`);
+                        const reps = await traktFetch(`/comments/${cid}/replies?extended=full,images&limit=50`);
                         detailRepliesCache.set(cid, { loading: false, error: "", replies: Array.isArray(reps) ? reps : [] });
                     } catch (err) {
                         detailRepliesCache.set(cid, { loading: false, error: err?.message || "Failed to load replies", replies: [] });
@@ -8779,6 +9283,7 @@
         detailModalHost.classList.add("is-open");
         renderDetailModal();
         if (isTraktConnected()) {
+            void syncTraktLikedCommentsOnce();
             loadDetailComments(detailState.route, detailState.scope, detailState.sort);
         }
     }
@@ -8928,17 +9433,23 @@
                                     </div>
                                     ${
                                         detailState.replyOpenId === Number(c.id)
-                                            ? `<div class="c-reply-box">
-                                                <textarea id="tvtc-dm-reply-input" class="c-reply-input" placeholder="Write a reply on Trakt (at least 5 words)...">${escapeHtml(detailState.replyDraft || "")}</textarea>
-                                                ${detailState.replyError ? `<div class="c-reply-err">${escapeHtml(detailState.replyError)}</div>` : ""}
-                                                <div class="c-reply-bar">
-                                                    <label class="c-reply-spoiler"><input id="tvtc-dm-reply-spoiler" type="checkbox" ${detailState.replySpoiler ? "checked" : ""} /> Spoiler</label>
-                                                    <div style="display:flex;gap:6px;">
-                                                        <button type="button" class="c-act-btn" data-dm-reply-cancel="1">Cancel</button>
-                                                        <button type="button" class="c-act-btn active" data-dm-reply-submit="${Number(c.id) || 0}" ${detailState.replySending ? "disabled" : ""}>${detailState.replySending ? "Posting…" : "Post Reply"}</button>
-                                                    </div>
-                                                </div>
-                                            </div>`
+                                            ? (() => {
+                                                  const rwc = String(detailState.replyDraft || "").trim().split(/\s+/).filter(Boolean).length;
+                                                  return `<div class="c-reply-box">
+                                                      <textarea id="tvtc-dm-reply-input" class="c-reply-input" placeholder="Write a reply on Trakt (at least 5 words)...">${escapeHtml(detailState.replyDraft || "")}</textarea>
+                                                      ${detailState.replyError ? `<div class="c-reply-err">${escapeHtml(detailState.replyError)}</div>` : ""}
+                                                      <div class="c-reply-bar">
+                                                          <div style="display:flex;align-items:center;gap:10px;">
+                                                              <label class="c-reply-spoiler"><input id="tvtc-dm-reply-spoiler" type="checkbox" ${detailState.replySpoiler ? "checked" : ""} /> Spoiler</label>
+                                                              <span data-dm-rwc="1" style="font-size:11px;color:${rwc >= 5 ? "#34d399" : "#9ca3af"};">${rwc} / 5 words min</span>
+                                                          </div>
+                                                          <div style="display:flex;gap:6px;">
+                                                              <button type="button" class="c-act-btn" data-dm-reply-cancel="1">Cancel</button>
+                                                              <button type="button" class="c-act-btn active" data-dm-reply-submit="${Number(c.id) || 0}" ${detailState.replySending ? "disabled" : ""}>${detailState.replySending ? "Posting…" : "Post Reply"}</button>
+                                                          </div>
+                                                      </div>
+                                                  </div>`;
+                                              })()
                                             : ""
                                     }
                                     ${
@@ -8950,8 +9461,49 @@
                                                   if (!repState.replies.length) return `<div class="c-replies-list"><div class="c-reply-item">No replies yet.</div></div>`;
                                                   return `<div class="c-replies-list">${repState.replies
                                                       .map((rp) => {
-                                                          const ru = rp.user?.name || rp.user?.username || "Trakt User";
-                                                          return `<div class="c-reply-item"><div class="c-reply-item-hd"><strong>${escapeHtml(ru)}</strong><span>${escapeHtml(formatRelativeAgo(rp.created_at))}</span></div><div>${escapeHtml(rp.comment || "")}</div></div>`;
+                                                          const rUser = rp.user || {};
+                                                          const ru = rUser.username || rUser.name || "Trakt User";
+                                                          const rAv = rUser.images?.avatar?.full || "";
+                                                          const rInit = escapeHtml(String(ru)[0]?.toUpperCase() || "?");
+                                                          const rParsed = parseTraktCommentBody(rp.comment || "", rp);
+                                                          const rid = Number(rp.id) || 0;
+                                                          const rLiked = rid && likedComments.has(rid);
+                                                          return `<div class="c-reply-item">
+                                                              <div class="c-reply-item-hd">
+                                                                  <span class="c-reply-user">
+                                                                      ${rAv ? `<img class="c-reply-avatar" src="${escapeHtml(rAv)}" referrerpolicy="no-referrer" alt="" />` : `<span class="c-reply-avatar">${rInit}</span>`}
+                                                                      <strong>${escapeHtml(ru)}</strong>
+                                                                      ${rUser.vip ? `<span class="c-vip">VIP</span>` : ""}
+                                                                  </span>
+                                                                  <span>${escapeHtml(formatTimeAgo(rp.created_at))}</span>
+                                                              </div>
+                                                              <div class="c-body-wrap ${rp.spoiler ? "is-spoiler" : ""}" style="min-height:0;">
+                                                                  ${rParsed.html ? `<div class="c-body" style="font-size:12px;">${rParsed.html}</div>` : ""}
+                                                                  ${
+                                                                      rParsed.media.length
+                                                                          ? `<div class="c-media-strip" style="margin-top:6px;">${rParsed.media
+                                                                                .map((m) =>
+                                                                                    m.needsResolve
+                                                                                        ? `<div class="c-media-loading" data-resolve-media="${escapeHtml(m.url)}"></div>`
+                                                                                        : isVideoMediaUrl(m.url)
+                                                                                          ? `<video class="c-media-video" src="${escapeHtml(m.url)}" data-zoom-video="${escapeHtml(m.url)}" autoplay loop muted playsinline></video>`
+                                                                                          : `<img class="c-media-img" src="${escapeHtml(m.url)}" data-zoom-img="${escapeHtml(m.url)}" referrerpolicy="no-referrer" loading="lazy" alt="" />`
+                                                                                )
+                                                                                .join("")}</div>`
+                                                                          : ""
+                                                                  }
+                                                                  ${rp.spoiler ? `<div class="c-spoiler-veil" data-reveal-spoiler="1"><button class="c-spoiler-btn" type="button">Spoiler · Reveal</button></div>` : ""}
+                                                              </div>
+                                                              ${
+                                                                  rid
+                                                                      ? `<div class="c-reply-ft">
+                                                                          <button type="button" class="c-act-btn ${rLiked ? "liked" : ""}" data-dm-like="${rid}" title="${rLiked ? "Unlike" : "Like reply"}">
+                                                                              ${ICONS.heart}<span>${formatNum(rp.likes || 0)}</span>
+                                                                          </button>
+                                                                      </div>`
+                                                                      : ""
+                                                              }
+                                                          </div>`;
                                                       })
                                                       .join("")}</div>`;
                                               })()
@@ -9121,13 +9673,311 @@
             if (e.key === "Enter" || e.key === " ") triggerOpen(e);
         });
 
-        // Place directly next to the Heart icon ([👍 ♡] -> [💬] -> [🔗])
+        // Place directly next to the Heart icon ([👍 ♡] -> [💬] -> [✓ Trakt Status] -> [🔗])
         if (bar.anchorGroup && bar.anchorGroup.parentElement === bar.container) {
             bar.anchorGroup.insertAdjacentElement("afterend", btn);
         } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
             bar.shareBtn.insertAdjacentElement("beforebegin", btn);
         } else {
             bar.container.appendChild(btn);
+        }
+        syncDetailStatusButton();
+    }
+
+    // -------------------- Detail Page Native Trakt Status Button & Popover --------------------
+    let statusPopHost = null;
+    let statusPopShadow = null;
+    const statusPopState = {
+        open: false,
+        route: null,
+        imdb: "",
+        anchorRect: null,
+        busy: "",
+        message: "",
+        error: "",
+        loading: false,
+    };
+
+    const STATUS_BTN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`;
+
+    function closeDetailStatusPopover() {
+        statusPopState.open = false;
+        statusPopState.busy = "";
+        statusPopState.error = "";
+        statusPopState.message = "";
+        if (statusPopHost) statusPopHost.classList.remove("is-open");
+        if (statusPopShadow) statusPopShadow.innerHTML = "";
+    }
+
+    function ensureStatusPopoverHost() {
+        if (statusPopHost && statusPopShadow) return;
+        statusPopHost = document.createElement("div");
+        statusPopHost.id = "tvtc-status-popover-host";
+        statusPopShadow = statusPopHost.attachShadow({ mode: "open" });
+        document.body.appendChild(statusPopHost);
+
+        statusPopShadow.addEventListener("click", async (e) => {
+            const target = e.target;
+            if (!(target instanceof Element)) return;
+            if (target.classList.contains("sp-backdrop") || target.closest("[data-sp-close]")) {
+                e.stopPropagation();
+                closeDetailStatusPopover();
+                return;
+            }
+            if (target.closest("[data-sp-connect]")) {
+                e.stopPropagation();
+                closeDetailStatusPopover();
+                state.showTraktModal = true;
+                location.hash = "#/calendar";
+                return;
+            }
+            const actBtn = target.closest("[data-sp-action]");
+            if (!actBtn || statusPopState.busy) return;
+            e.stopPropagation();
+            const action = actBtn.getAttribute("data-sp-action");
+            const imdb = statusPopState.imdb;
+            if (!imdb) return;
+
+            statusPopState.busy = action;
+            statusPopState.error = "";
+            statusPopState.message = "";
+            renderDetailStatusPopover();
+
+            try {
+                if (action === "resume") {
+                    await traktResumeShow(imdb);
+                    statusPopState.message = "Moved to Continue Watching on Trakt";
+                } else if (action === "complete") {
+                    const count = await traktMarkShowCompleted(imdb);
+                    statusPopState.message = `Marked ${count} aired episodes watched (100%)`;
+                } else if (action === "drop") {
+                    await traktDropShow(imdb);
+                    statusPopState.message = "Moved to Dropped Shows on Trakt";
+                } else if (action === "unwatch") {
+                    await traktMarkShowUnwatched(imdb);
+                    statusPopState.message = "Removed from Trakt watch history";
+                } else if (action === "movie-watch") {
+                    await traktToggleMovieWatched(imdb, true);
+                    statusPopState.message = "Marked movie watched on Trakt";
+                } else if (action === "movie-unwatch") {
+                    await traktToggleMovieWatched(imdb, false);
+                    statusPopState.message = "Removed movie from Trakt history";
+                }
+            } catch (err) {
+                statusPopState.error = err?.message || "Trakt action failed";
+            } finally {
+                statusPopState.busy = "";
+                renderDetailStatusPopover();
+                syncDetailStatusButton();
+            }
+        });
+    }
+
+    function renderDetailStatusPopover() {
+        if (!statusPopShadow || !statusPopState.open || !statusPopState.route) return;
+        const r = statusPopState.route;
+        const rect = statusPopState.anchorRect;
+        const connected = isTraktConnected();
+        const st = getCachedTraktTitleStatus(statusPopState.imdb || r.imdb, r.type);
+
+        const popW = 290;
+        let left = rect ? rect.left + rect.width / 2 - popW / 2 : window.innerWidth / 2 - popW / 2;
+        left = Math.max(16, Math.min(window.innerWidth - popW - 16, left));
+        const bottom = rect ? Math.max(16, window.innerHeight - rect.top + 12) : 90;
+
+        const pillColor =
+            st.kind === "done"
+                ? { bg: "rgba(52,211,153,0.16)", bd: "rgba(52,211,153,0.42)", fg: "#6ee7b7" }
+                : st.kind === "watching"
+                  ? { bg: "rgba(139,92,246,0.2)", bd: "rgba(167,139,250,0.45)", fg: "#ddd6fe" }
+                  : st.kind === "dropped"
+                    ? { bg: "rgba(251,113,133,0.16)", bd: "rgba(251,113,133,0.42)", fg: "#fda4af" }
+                    : { bg: "rgba(255,255,255,0.06)", bd: "rgba(255,255,255,0.12)", fg: "rgba(255,255,255,0.72)" };
+
+        const busy = Boolean(statusPopState.busy);
+        const actionsHtml = !connected
+            ? `<button type="button" class="sp-act primary" data-sp-connect="1">Connect Trakt Account</button>`
+            : r.type === "movie"
+              ? `
+                <button type="button" class="sp-act ${st.watched ? "is-current" : ""}" data-sp-action="movie-watch" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#34d399"></span>
+                    <span>${statusPopState.busy === "movie-watch" ? "Syncing…" : "Mark Watched on Trakt"}</span>
+                </button>
+                <button type="button" class="sp-act" data-sp-action="movie-unwatch" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#9ca3af"></span>
+                    <span>${statusPopState.busy === "movie-unwatch" ? "Syncing…" : "Remove from History"}</span>
+                </button>
+              `
+              : `
+                <button type="button" class="sp-act ${st.kind === "watching" ? "is-current" : ""}" data-sp-action="resume" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#a78bfa"></span>
+                    <span>${statusPopState.busy === "resume" ? "Updating Trakt…" : "Continue Watching"}</span>
+                </button>
+                <button type="button" class="sp-act ${st.kind === "done" ? "is-current" : ""}" data-sp-action="complete" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#34d399"></span>
+                    <span>${statusPopState.busy === "complete" ? "Marking 100%…" : "Mark Completed (100%)"}</span>
+                </button>
+                <button type="button" class="sp-act ${st.kind === "dropped" ? "is-current" : ""}" data-sp-action="drop" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#fb7185"></span>
+                    <span>${statusPopState.busy === "drop" ? "Updating Trakt…" : "Move to Dropped"}</span>
+                </button>
+                <button type="button" class="sp-act subtle" data-sp-action="unwatch" ${busy ? "disabled" : ""}>
+                    <span class="sp-dot" style="background:#6b7280"></span>
+                    <span>${statusPopState.busy === "unwatch" ? "Removing…" : "Remove Watch History"}</span>
+                </button>
+              `;
+
+        statusPopShadow.innerHTML = `
+            <style>
+                :host { all: initial; font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, sans-serif; color: #f4f4f8; }
+                *, *::before, *::after { box-sizing: border-box; }
+                .sp-backdrop { position: fixed; inset: 0; background: transparent; }
+                @keyframes spIn { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+                .sp-card {
+                    position: fixed;
+                    left: ${Math.round(left)}px;
+                    bottom: ${Math.round(bottom)}px;
+                    width: ${popW}px;
+                    border-radius: 16px;
+                    background: radial-gradient(280px 120px at 0% 0%, rgba(123, 91, 245, 0.16), transparent 70%), #121022;
+                    border: 1px solid rgba(255, 255, 255, 0.12);
+                    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
+                    padding: 14px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 10px;
+                    animation: spIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
+                }
+                .sp-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+                .sp-title { font-size: 13px; font-weight: 700; color: #fff; }
+                .sp-x { width: 24px; height: 24px; border-radius: 50%; border: 0; background: rgba(255,255,255,0.06); color: #cbd5e1; cursor: pointer; display: grid; place-items: center; font-size: 12px; }
+                .sp-x:hover { background: rgba(255,255,255,0.14); color: #fff; }
+                .sp-pill {
+                    display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 99px;
+                    font-size: 11.5px; font-weight: 600; align-self: flex-start;
+                    background: ${pillColor.bg}; border: 1px solid ${pillColor.bd}; color: ${pillColor.fg};
+                }
+                .sp-list { display: flex; flex-direction: column; gap: 6px; }
+                .sp-act {
+                    width: 100%; height: 36px; padding: 0 12px; border-radius: 10px;
+                    border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.04);
+                    color: #f3f4f6; font-size: 12.5px; font-weight: 600; font-family: inherit;
+                    display: flex; align-items: center; gap: 9px; cursor: pointer; text-align: left;
+                    transition: background 0.14s, border-color 0.14s;
+                }
+                .sp-act:hover:not(:disabled) { background: rgba(123, 91, 245, 0.2); border-color: rgba(167, 139, 250, 0.5); }
+                .sp-act.is-current { border-color: rgba(167, 139, 250, 0.45); background: rgba(123, 91, 245, 0.14); }
+                .sp-act.subtle { color: rgba(255,255,255,0.68); }
+                .sp-act.primary { justify-content: center; background: #7b5bf5; border-color: #8b6df7; color: #fff; }
+                .sp-act:disabled { opacity: 0.55; cursor: default; }
+                .sp-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+                .sp-msg { font-size: 11.5px; color: #6ee7b7; padding: 6px 9px; border-radius: 8px; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.3); }
+                .sp-err { font-size: 11.5px; color: #fecaca; padding: 6px 9px; border-radius: 8px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); }
+            </style>
+            <div class="sp-backdrop">
+                <div class="sp-card">
+                    <div class="sp-hd">
+                        <span class="sp-title">Trakt Status</span>
+                        <button type="button" class="sp-x" data-sp-close="1">✕</button>
+                    </div>
+                    <div class="sp-pill">${escapeHtml(statusPopState.loading ? "Checking Trakt…" : st.label)}</div>
+                    ${statusPopState.message ? `<div class="sp-msg">${escapeHtml(statusPopState.message)}</div>` : ""}
+                    ${statusPopState.error ? `<div class="sp-err">${escapeHtml(statusPopState.error)}</div>` : ""}
+                    <div class="sp-list">${actionsHtml}</div>
+                </div>
+            </div>
+        `;
+    }
+
+    async function openDetailStatusPopover(route, anchorBtn) {
+        ensureStatusPopoverHost();
+        statusPopState.open = true;
+        statusPopState.route = route;
+        statusPopState.imdb = route.imdb || "";
+        statusPopState.anchorRect = anchorBtn.getBoundingClientRect();
+        statusPopState.busy = "";
+        statusPopState.message = "";
+        statusPopState.error = "";
+        statusPopState.loading = isTraktConnected();
+        statusPopHost.classList.add("is-open");
+        renderDetailStatusPopover();
+
+        if (!statusPopState.imdb && isTraktConnected()) {
+            const resolved = await resolveDetailTraktId(route).catch(() => "");
+            if (resolved) statusPopState.imdb = resolved;
+        }
+        if (statusPopState.imdb && isTraktConnected()) {
+            await fetchLiveTraktTitleStatus(statusPopState.imdb, route.type, true);
+        }
+        statusPopState.loading = false;
+        if (statusPopState.open) {
+            renderDetailStatusPopover();
+            syncDetailStatusButton();
+        }
+    }
+
+    function syncDetailStatusButton() {
+        const route = parseDetailRoute();
+        if (!route) {
+            if (statusPopState.open) closeDetailStatusPopover();
+            return;
+        }
+        if (statusPopState.open && statusPopState.route && statusPopState.route.key !== route.key) {
+            closeDetailStatusPopover();
+        }
+        const bar = findActiveDetailActionsBar();
+        if (!bar) return;
+
+        const st = getCachedTraktTitleStatus(route.imdb, route.type);
+        const dotCls = st.kind === "done" ? "is-done" : st.kind === "watching" ? "is-watching" : st.kind === "dropped" ? "is-dropped" : "";
+        let btn = bar.container.querySelector(".tvtc-detail-status-btn");
+        if (btn) {
+            const dot = btn.querySelector(".tvtc-status-indicator");
+            if (dot) dot.className = `tvtc-status-indicator ${dotCls}`;
+            const tip = btn.querySelector(".tvtc-native-tip");
+            if (tip) tip.textContent = `Trakt · ${st.label}`;
+            return;
+        }
+
+        btn = document.createElement("div");
+        if (bar.shareBtn && bar.shareBtn.className) {
+            btn.className = `${bar.shareBtn.className} tvtc-detail-status-btn`;
+        } else {
+            btn.className = "tvtc-detail-status-btn tvtc-fallback-round";
+        }
+        btn.setAttribute("role", "button");
+        btn.setAttribute("tabindex", "0");
+        btn.setAttribute("aria-label", "Trakt Status");
+        btn.innerHTML = `
+            <span class="tvtc-native-tip">Trakt · ${escapeHtml(st.label)}</span>
+            ${STATUS_BTN_ICON}
+            <span class="tvtc-status-indicator ${dotCls}"></span>
+        `;
+
+        const triggerStatus = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const cur = parseDetailRoute();
+            if (!cur) return;
+            if (statusPopState.open) closeDetailStatusPopover();
+            else void openDetailStatusPopover(cur, btn);
+        };
+        btn.addEventListener("click", triggerStatus);
+        btn.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") triggerStatus(e);
+        });
+
+        const commentsBtn = bar.container.querySelector(".tvtc-detail-comments-btn");
+        if (commentsBtn && commentsBtn.parentElement === bar.container) {
+            commentsBtn.insertAdjacentElement("afterend", btn);
+        } else if (bar.shareBtn && bar.shareBtn.parentElement === bar.container) {
+            bar.shareBtn.insertAdjacentElement("beforebegin", btn);
+        } else {
+            bar.container.appendChild(btn);
+        }
+
+        if (route.imdb && isTraktConnected() && !detailLiveStatusCache.has(route.imdb)) {
+            void fetchLiveTraktTitleStatus(route.imdb, route.type, false).then(() => syncDetailStatusButton());
         }
     }
 
@@ -9243,7 +10093,12 @@
     }
 
     window.addEventListener("keydown", (e) => {
-        if (e.key !== "Escape" || !detailState.open) return;
+        if (e.key !== "Escape") return;
+        if (statusPopState.open) {
+            closeDetailStatusPopover();
+            return;
+        }
+        if (!detailState.open) return;
         const lb = detailModalShadow?.querySelector(".dm-lightbox");
         if (lb) {
             lb.remove();
@@ -9325,6 +10180,7 @@
             mountDebounce = null;
             syncCalendarMount();
             syncDetailCommentsButton();
+            syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
         }, 120);
     }
@@ -9338,7 +10194,7 @@
             }
         } else if (parseDetailRoute()) {
             const bar = findActiveDetailActionsBar();
-            const needsActionBtn = bar && !bar.container.querySelector(".tvtc-detail-comments-btn");
+            const needsActionBtn = bar && (!bar.container.querySelector(".tvtc-detail-comments-btn") || !bar.container.querySelector(".tvtc-detail-status-btn"));
             const needsEpBtns = Boolean(
                 document.querySelector('div[class*="row-"] [class*="video-"]:not(:has(> .tvtc-ep-comments-btn))')
             );
@@ -9353,6 +10209,7 @@
             observer.observe(document.body, { childList: true, subtree: true });
             syncCalendarMount();
             syncDetailCommentsButton();
+            syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
         } else {
             document.addEventListener("DOMContentLoaded", init, { once: true });
