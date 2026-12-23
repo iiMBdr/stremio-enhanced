@@ -1,5 +1,7 @@
 import { join } from "path";
-import { mkdirSync, existsSync } from "fs";
+import { mkdirSync, existsSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { spawn } from "child_process";
 import Updater from "./core/Updater";
 import Properties from "./core/Properties";
 import logger from "./utils/logger";
@@ -366,6 +368,57 @@ async function useServerJS() {
 }
 
 let quitCleanupDone = false;
+
+ipcMain.handle("install-client-update", async (_event, installerPath: string) => {
+    if (typeof installerPath !== "string" || !installerPath || !existsSync(installerPath)) {
+        throw new Error("Installer file not found");
+    }
+    if (process.platform === "win32" && installerPath.toLowerCase().endsWith(".exe")) {
+        const scriptPath = join(tmpdir(), `imberio-apply-update-${Date.now()}.ps1`);
+        const psScript = [
+            "param([int]$ParentPid, [string]$Installer, [string]$AppExe)",
+            "for ($i = 0; $i -lt 48; $i++) {",
+            "    if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }",
+            "    Start-Sleep -Milliseconds 250",
+            "}",
+            "Get-Process -Name 'iMBerio' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
+            "Start-Sleep -Milliseconds 600",
+            "Start-Process -FilePath $Installer -ArgumentList '/S' -Wait",
+            "Start-Sleep -Milliseconds 500",
+            "if ($AppExe -and (Test-Path $AppExe)) { Start-Process -FilePath $AppExe }",
+            "Remove-Item -Path $Installer -Force -ErrorAction SilentlyContinue",
+            "Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
+        ].join("\r\n");
+        writeFileSync(scriptPath, psScript, "utf-8");
+        const child = spawn(
+            "powershell.exe",
+            [
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                scriptPath,
+                "-ParentPid",
+                String(process.pid),
+                "-Installer",
+                installerPath,
+                "-AppExe",
+                process.execPath,
+            ],
+            { detached: true, stdio: "ignore", windowsHide: true }
+        );
+        child.unref();
+        logger.info(`Spawned silent updater for ${installerPath}; quitting iMBerio to install and relaunch.`);
+        trayController.markQuitting();
+        setTimeout(() => {
+            app.quit();
+        }, 120);
+        return { started: true };
+    }
+    return { started: false };
+});
 
 app.on("before-quit", (event) => {
     if (process.platform !== "darwin" && !trayController.isAppQuitting() && trayController.isCloseToTrayEnabled() && mainWindow && !mainWindow.isDestroyed()) {

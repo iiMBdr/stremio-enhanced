@@ -207,59 +207,7 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
             return true;
         }
 
-        const detailsHtml = `
-            <div style="margin-bottom:10px;color:#e4e4e7;">A new version of <strong>Stremio Enhanced</strong> is available!</div>
-            <div style="display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:0.88rem;padding:10px 12px;border-radius:8px;background:rgba(255,255,255,0.05);margin-bottom:12px;">
-                <div style="color:rgba(255,255,255,0.6);">Installed:</div>
-                <div>v${escapeHtml(currentVersion)}</div>
-                <div style="color:rgba(255,255,255,0.6);">Latest:</div>
-                <div style="color:#a78bfa;font-weight:700;">v${escapeHtml(remote.version)}</div>
-            </div>
-            ${remote.body ? `
-                <div style="font-size:0.82rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:rgba(255,255,255,0.58);margin-bottom:6px;">What's New</div>
-                <div style="padding:10px 12px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.08);">
-                    ${renderPatchNotesMarkdown(remote.body)}
-                </div>
-            ` : ""}
-        `;
-
-        const choice = await showRichAlert(
-            "info",
-            "Client Update Available",
-            detailsHtml,
-            [
-                {
-                    label: "Download",
-                    primary: true,
-                    keepOpen: true,
-                    onClick: async (btnEl) => {
-                        if (btnEl.style.pointerEvents === "none") return;
-                        btnEl.style.pointerEvents = "none";
-                        const labelEl = btnEl.querySelector<HTMLElement>(".label-wbfsE") || btnEl;
-                        await Updater.downloadAndExecuteUpdate(labelEl, remote.assets);
-                        if (labelEl.innerText === "Download Failed") {
-                            btnEl.style.pointerEvents = "auto";
-                        }
-                    },
-                },
-                { label: "Open Release Page" },
-                { label: "Skip This Version" },
-                { label: "Later" },
-            ]
-        );
-
-        if (choice === 1) {
-            openExternalUrl(remote.releaseUrl);
-        } else if (choice === 2) {
-            localStorage.setItem(STORAGE_KEYS.SKIPPED_CLIENT_VERSION, remote.version);
-            showToast(
-                "client-update-skipped",
-                "Version Skipped",
-                `Skipped client update v${remote.version}.`,
-                "info"
-            );
-        }
-
+        mountNavbarUpdateBadge(remote, currentVersion, isManual);
         return true;
     } catch (err) {
         logger.error(`Error checking for client updates: ${(err as Error).message}`);
@@ -278,6 +226,389 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
             checkBtn.style.pointerEvents = "";
             checkBtn.textContent = "Check for Client Updates";
         }
+    }
+}
+
+interface NavbarUpdateState {
+    release: LatestClientRelease;
+    currentVersion: string;
+    drawerOpen: boolean;
+    stage: "idle" | "finding" | "downloading" | "installing" | "error";
+    pct: number;
+    errorMsg: string;
+}
+
+let navUpdateState: NavbarUpdateState | null = null;
+let navUpdateObserverStarted = false;
+
+function ensureNavbarUpdateStyles(): void {
+    if (document.getElementById("imberio-update-drawer-css")) return;
+    const style = document.createElement("style");
+    style.id = "imberio-update-drawer-css";
+    style.textContent = `
+        .imberio-upd-wrap {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            margin-right: 10px;
+            flex: none;
+            z-index: 40;
+        }
+        .imberio-upd-pill {
+            position: relative;
+            overflow: hidden;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            height: 34px;
+            padding: 0 13px;
+            border-radius: 999px;
+            border: 1px solid rgba(167, 139, 250, 0.52);
+            background: linear-gradient(135deg, rgba(124, 58, 237, 0.28), rgba(139, 92, 246, 0.14));
+            color: #f5f3ff;
+            font-size: 12.5px;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            box-shadow: 0 4px 16px rgba(124, 58, 237, 0.25);
+            transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+            white-space: nowrap;
+        }
+        .imberio-upd-pill:hover {
+            transform: translateY(-1px);
+            border-color: rgba(196, 181, 253, 0.85);
+            background: linear-gradient(135deg, rgba(124, 58, 237, 0.42), rgba(139, 92, 246, 0.24));
+        }
+        .imberio-upd-pill-fill {
+            position: absolute;
+            left: 0;
+            top: 0;
+            bottom: 0;
+            background: rgba(139, 92, 246, 0.35);
+            pointer-events: none;
+            transition: width 0.2s linear;
+        }
+        .imberio-upd-pill > span,
+        .imberio-upd-pill > svg {
+            position: relative;
+            z-index: 1;
+        }
+        .imberio-upd-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #34d399;
+            box-shadow: 0 0 8px #34d399;
+            flex: none;
+        }
+        .imberio-upd-drawer {
+            position: fixed;
+            top: 64px;
+            right: 22px;
+            width: min(390px, calc(100vw - 28px));
+            max-height: min(72vh, 540px);
+            display: flex;
+            flex-direction: column;
+            border-radius: 16px;
+            background: rgba(17, 16, 29, 0.96);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid rgba(167, 139, 250, 0.32);
+            box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65);
+            color: #f3f4f6;
+            z-index: 2147483000;
+            overflow: hidden;
+            animation: imberioDrawerIn 160ms ease-out;
+        }
+        @keyframes imberioDrawerIn {
+            from { opacity: 0; transform: translateY(-8px) scale(0.98); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .imberio-upd-hd {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 15px 16px 12px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            background: linear-gradient(135deg, rgba(124, 58, 237, 0.16), transparent);
+        }
+        .imberio-upd-title {
+            font-size: 14.5px;
+            font-weight: 800;
+            color: #fff;
+            letter-spacing: -0.01em;
+        }
+        .imberio-upd-ver {
+            margin-top: 3px;
+            font-size: 12px;
+            color: rgba(255, 255, 255, 0.65);
+        }
+        .imberio-upd-ver strong {
+            color: #c4b5fd;
+        }
+        .imberio-upd-close {
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.05);
+            color: #d1d5db;
+            cursor: pointer;
+            font-size: 14px;
+            display: grid;
+            place-items: center;
+        }
+        .imberio-upd-close:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+        .imberio-upd-notes {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 14px 16px;
+            font-size: 12.5px;
+            line-height: 1.55;
+            color: rgba(243, 244, 246, 0.88);
+        }
+        .imberio-upd-notes h2, .imberio-upd-notes h3 {
+            margin: 10px 0 6px;
+            font-size: 13px;
+            color: #e9d5ff;
+        }
+        .imberio-upd-notes h2:first-child, .imberio-upd-notes h3:first-child { margin-top: 0; }
+        .imberio-upd-notes ul { margin: 4px 0 10px; padding-left: 18px; }
+        .imberio-upd-notes li { margin-bottom: 4px; }
+        .imberio-upd-prog {
+            padding: 10px 16px 0;
+        }
+        .imberio-upd-prog-track {
+            height: 6px;
+            border-radius: 99px;
+            background: rgba(255, 255, 255, 0.08);
+            overflow: hidden;
+        }
+        .imberio-upd-prog-bar {
+            height: 100%;
+            border-radius: 99px;
+            background: linear-gradient(90deg, #7c3aed, #34d399);
+            transition: width 0.2s linear;
+        }
+        .imberio-upd-prog-lbl {
+            margin-top: 6px;
+            font-size: 11.5px;
+            color: #c4b5fd;
+            display: flex;
+            justify-content: space-between;
+        }
+        .imberio-upd-err {
+            margin: 8px 16px 0;
+            padding: 8px 10px;
+            border-radius: 8px;
+            background: rgba(244, 63, 94, 0.15);
+            border: 1px solid rgba(244, 63, 94, 0.4);
+            color: #fecdd3;
+            font-size: 12px;
+        }
+        .imberio-upd-foot {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 12px 16px 14px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(0, 0, 0, 0.18);
+        }
+        .imberio-upd-btn {
+            flex: 1;
+            height: 36px;
+            border: 0;
+            border-radius: 999px;
+            background: linear-gradient(135deg, #7c3aed, #6d28d9);
+            color: #fff;
+            font-size: 13px;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            transition: opacity 0.14s;
+        }
+        .imberio-upd-btn:hover:not(:disabled) { opacity: 0.92; }
+        .imberio-upd-btn:disabled { opacity: 0.65; cursor: default; }
+        .imberio-upd-btn.ghost {
+            flex: none;
+            padding: 0 13px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #e5e7eb;
+            font-size: 12px;
+        }
+        .imberio-upd-btn.ghost:hover { background: rgba(255, 255, 255, 0.15); }
+    `;
+    document.head.appendChild(style);
+}
+
+function renderNavbarUpdateUI(): void {
+    if (!navUpdateState) return;
+    ensureNavbarUpdateStyles();
+
+    const st = navUpdateState;
+    const pillText =
+        st.stage === "finding"
+            ? "Preparing…"
+            : st.stage === "downloading"
+              ? `Updating ${st.pct}%`
+              : st.stage === "installing"
+                ? "Restarting…"
+                : `Update v${st.release.version}`;
+
+    // Find top-right navbar button anchor (account/profile menu button)
+    let pillWrap = document.getElementById("imberio-update-pill-wrap");
+    if (!pillWrap || !pillWrap.isConnected) {
+        const anchor =
+            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"] [class*="buttons-container"]') ||
+            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"] [class*="menu-button-container"]')?.parentElement ||
+            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"]');
+        if (anchor) {
+            pillWrap = document.createElement("div");
+            pillWrap.id = "imberio-update-pill-wrap";
+            pillWrap.className = "imberio-upd-wrap";
+            const firstRightBtn = anchor.firstElementChild;
+            if (firstRightBtn) anchor.insertBefore(pillWrap, firstRightBtn);
+            else anchor.appendChild(pillWrap);
+        }
+    }
+
+    if (pillWrap) {
+        const fillWidth = st.stage === "downloading" ? st.pct : st.stage === "installing" ? 100 : 0;
+        pillWrap.innerHTML = `
+            <button type="button" id="imberio-update-pill" class="imberio-upd-pill" title="iMBerio v${escapeHtml(st.release.version)} is available">
+                <div class="imberio-upd-pill-fill" style="width:${fillWidth}%"></div>
+                <span class="imberio-upd-dot"></span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>${escapeHtml(pillText)}</span>
+            </button>
+        `;
+        pillWrap.querySelector("#imberio-update-pill")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (!navUpdateState) return;
+            navUpdateState.drawerOpen = !navUpdateState.drawerOpen;
+            renderNavbarUpdateUI();
+        });
+    }
+
+    const oldDrawer = document.getElementById("imberio-update-drawer");
+    if (!st.drawerOpen) {
+        oldDrawer?.remove();
+        return;
+    }
+
+    const busy = st.stage === "finding" || st.stage === "downloading" || st.stage === "installing";
+    const btnLabel =
+        st.stage === "finding"
+            ? "Preparing update…"
+            : st.stage === "downloading"
+              ? `Downloading in background (${st.pct}%)`
+              : st.stage === "installing"
+                ? "Installing & restarting…"
+                : st.stage === "error"
+                  ? "Retry Update"
+                  : "Update Now";
+
+    const drawer = oldDrawer || document.createElement("div");
+    drawer.id = "imberio-update-drawer";
+    drawer.className = "imberio-upd-drawer";
+    drawer.innerHTML = `
+        <div class="imberio-upd-hd">
+            <div>
+                <div class="imberio-upd-title">iMBerio Update Available</div>
+                <div class="imberio-upd-ver">v${escapeHtml(st.currentVersion)} → <strong>v${escapeHtml(st.release.version)}</strong></div>
+            </div>
+            <button type="button" class="imberio-upd-close" data-upd-close="1" title="Close (keep browsing)">✕</button>
+        </div>
+        ${
+            busy
+                ? `<div class="imberio-upd-prog">
+                    <div class="imberio-upd-prog-track"><div class="imberio-upd-prog-bar" style="width:${st.stage === "installing" ? 100 : st.pct}%"></div></div>
+                    <div class="imberio-upd-prog-lbl">
+                        <span>${st.stage === "installing" ? "Closing & installing update…" : "Downloading… you can keep browsing"}</span>
+                        <span>${st.stage === "installing" ? "100%" : `${st.pct}%`}</span>
+                    </div>
+                </div>`
+                : ""
+        }
+        ${st.errorMsg ? `<div class="imberio-upd-err">${escapeHtml(st.errorMsg)}</div>` : ""}
+        <div class="imberio-upd-notes">
+            ${st.release.body ? renderPatchNotesMarkdown(st.release.body) : "<p>A new version of iMBerio is ready to install.</p>"}
+        </div>
+        <div class="imberio-upd-foot">
+            <button type="button" class="imberio-upd-btn" data-upd-start="1" ${busy ? "disabled" : ""}>${escapeHtml(btnLabel)}</button>
+            <button type="button" class="imberio-upd-btn ghost" data-upd-open="1">Release</button>
+        </div>
+    `;
+    if (!drawer.isConnected) document.body.appendChild(drawer);
+
+    drawer.querySelector("[data-upd-close]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!navUpdateState) return;
+        navUpdateState.drawerOpen = false;
+        renderNavbarUpdateUI();
+    });
+    drawer.querySelector("[data-upd-open]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openExternalUrl(st.release.releaseUrl);
+    });
+    drawer.querySelector("[data-upd-start]")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void startBackgroundClientUpdate();
+    });
+}
+
+async function startBackgroundClientUpdate(): Promise<void> {
+    if (!navUpdateState) return;
+    if (navUpdateState.stage === "finding" || navUpdateState.stage === "downloading" || navUpdateState.stage === "installing") return;
+    navUpdateState.stage = "finding";
+    navUpdateState.pct = 0;
+    navUpdateState.errorMsg = "";
+    renderNavbarUpdateUI();
+
+    try {
+        await Updater.downloadAndAutoInstall(navUpdateState.release.assets, (pct, stage) => {
+            if (!navUpdateState) return;
+            navUpdateState.pct = pct;
+            navUpdateState.stage = stage;
+            renderNavbarUpdateUI();
+        });
+    } catch (err) {
+        if (!navUpdateState) return;
+        navUpdateState.stage = "error";
+        navUpdateState.errorMsg = (err as Error).message || "Update failed";
+        renderNavbarUpdateUI();
+    }
+}
+
+function mountNavbarUpdateBadge(release: LatestClientRelease, currentVersion: string, openDrawerNow: boolean): void {
+    navUpdateState = {
+        release,
+        currentVersion,
+        drawerOpen: openDrawerNow || Boolean(navUpdateState?.drawerOpen),
+        stage: navUpdateState?.stage || "idle",
+        pct: navUpdateState?.pct || 0,
+        errorMsg: "",
+    };
+    renderNavbarUpdateUI();
+
+    if (!navUpdateObserverStarted) {
+        navUpdateObserverStarted = true;
+        document.addEventListener("click", (e) => {
+            if (!navUpdateState?.drawerOpen) return;
+            const t = e.target as HTMLElement | null;
+            if (!t) return;
+            if (t.closest("#imberio-update-drawer") || t.closest("#imberio-update-pill-wrap")) return;
+            navUpdateState.drawerOpen = false;
+            renderNavbarUpdateUI();
+        });
+        const obs = new MutationObserver(() => {
+            if (navUpdateState && !document.getElementById("imberio-update-pill-wrap")?.isConnected) {
+                renderNavbarUpdateUI();
+            }
+        });
+        if (document.body) obs.observe(document.body, { childList: true, subtree: true });
     }
 }
 

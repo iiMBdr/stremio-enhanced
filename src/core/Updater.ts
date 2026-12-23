@@ -1,6 +1,6 @@
 import { homedir, tmpdir } from "os";
 import https from "https";
-import { shell } from "electron";
+import { ipcRenderer, shell } from "electron";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "fs";
 import { getLogger } from "../utils/logger";
 import { join } from "path";
@@ -397,6 +397,51 @@ class Updater {
         if (!btnElement) return;
         const label = btnElement.querySelector<HTMLElement>(".label-wbfsE") || btnElement;
         label.innerText = text;
+    }
+
+    public static async downloadAndAutoInstall(
+        cachedAssets?: GitHubReleaseAsset[],
+        onProgress?: (pct: number, stage: "finding" | "downloading" | "installing") => void
+    ): Promise<void> {
+        let filePath = "";
+        try {
+            onProgress?.(0, "finding");
+            const asset = await this.getDownloadUrl(cachedAssets);
+            if (!asset) {
+                throw new Error("Could not find a valid download for your Operating System.");
+            }
+
+            this.logger.info(`Background downloading update: ${asset.name} from ${asset.url}`);
+            onProgress?.(0, "downloading");
+
+            const targetDir = tmpdir();
+            if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true });
+            filePath = join(targetDir, `imberio-update-${Date.now()}-${asset.name}`);
+
+            await this.streamDownloadToFile(asset.url, filePath, (pct) => {
+                onProgress?.(pct, "downloading");
+            });
+
+            if (!existsSync(filePath) || statSync(filePath).size < 100_000) {
+                throw new Error("Downloaded installer file is incomplete.");
+            }
+
+            this.logger.info(`Background download complete: ${filePath}`);
+            onProgress?.(100, "installing");
+
+            if (process.platform === "win32" && asset.name.endsWith(".exe") && ipcRenderer) {
+                const res = await ipcRenderer.invoke("install-client-update", filePath);
+                if (res?.started) return;
+            }
+
+            const openErr = await shell.openPath(filePath);
+            if (openErr) shell.showItemInFolder(filePath);
+        } catch (error) {
+            if (filePath && existsSync(filePath)) {
+                try { unlinkSync(filePath); } catch { /* ignore */ }
+            }
+            throw error;
+        }
     }
 
     public static async downloadAndExecuteUpdate(btnElement?: HTMLElement, cachedAssets?: GitHubReleaseAsset[]): Promise<void> {

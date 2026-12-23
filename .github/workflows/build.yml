@@ -114,10 +114,10 @@ jobs:
             ## iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr)
 
             ### App & Plugin Manager
-            - **Native `Plugins` Menu Shortcut**: Added an official-styled **Plugins** button right above **Addons** in the top-right account menu.
-            - **Manual In-App Plugin Updates**: Disabled silent auto-updates — click **Refresh** in **Plugins** to check for updates, preview **What's New** before updating, and click **Update & Reload** without closing iMBerio.
-            - **Embedded Streaming Server**: Runs `server.js` directly inside iMBerio (single tray icon, no separate `StremioService` window).
-            - **Upstream Sync**: Includes PiP support, General / Streaming Server / Client Updates tabs, and stability improvements.
+            - **Top-Bar Update Pill & Drawer**: When a new iMBerio update arrives, a sleek **Update** pill appears next to your Profile button — click it to open a dropdown drawer with **What's New** and an **Update Now** button.
+            - **Background Download & Silent Auto-Restart**: Keep browsing while the update downloads in the background; once finished, iMBerio closes itself, silently installs the update, and reopens automatically (no more "app is still running" warnings).
+            - **Native `Plugins` Menu Shortcut**: Official-styled **Plugins** button right above **Addons** in the top-right account menu.
+            - **Manual In-App Plugin Updates**: Click **Refresh** in **Plugins** to check for updates, preview **What's New**, and click **Update & Reload** without closing iMBerio.
 
             ### TVTime Calendar (`v2.9.8`)
             - **Upcoming View Switcher**: Switch between **`By Episode`** and **`By Show`** (collapsible show cards with dynamic episode/show counters).
