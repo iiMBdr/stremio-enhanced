@@ -116,8 +116,8 @@ jobs:
             ### App & Plugin Manager
             - **Top-Bar Update Pill & Drawer**: When a new iMBerio update arrives, a sleek **Update** pill appears next to your Profile button — click it to open a dropdown drawer with **What's New** and an **Update Now** button.
             - **Background Download & Silent Auto-Restart**: Keep browsing while the update downloads in the background; once finished, iMBerio closes itself, silently installs the update, and reopens automatically (no more "app is still running" warnings).
-            - **Standalone `Plugins`, `Addons` & `Settings` Popup Modals**: All three now open as sleek floating overlays right over any page (click outside or press `Esc` to close), with **Addons** & **Settings** removed from the left sidebar for a cleaner UI.
-            - **Buttery-Smooth Plugins Modal**: Native Stremio dark-purple Shadow DOM UI with smooth tab switching (`All / Installed / Available`) and instant toggle updates.
+            - **Polished Update Pill & Shadow DOM Drawer**: Fixed hover clipping on the top-bar `Update` pill and rebuilt the update changelog drawer inside an isolated Shadow DOM with clean spacing and padding.
+            - **Unified Spacious Popups (`Plugins`, `Addons`, `Settings`)**: Fixed the split double-card bug in `Settings` & `Addons` popups and unified all three standalone popups to a spacious `84%` layout with a 3-column Plugins grid.
             - **Manual In-App Plugin Updates**: Click **Refresh** in **Plugins** to check for updates, preview **What's New**, and click **Update & Reload** without closing iMBerio.
 
             ### TVTime Calendar (`v2.9.9`)

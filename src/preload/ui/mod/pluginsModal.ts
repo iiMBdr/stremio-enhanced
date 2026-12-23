@@ -137,8 +137,8 @@ function getShadowStyles(): string {
             to { transform: rotate(360deg); }
         }
         .sheet {
-            width: min(980px, 92vw);
-            height: min(82vh, 760px);
+            width: min(1520px, 84vw);
+            height: min(900px, 84vh);
             display: flex;
             flex-direction: column;
             border-radius: 20px;
@@ -462,10 +462,15 @@ function getShadowStyles(): string {
         }
         .grid {
             display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 14px;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 16px;
         }
-        @media (max-width: 740px) {
+        @media (max-width: 1120px) {
+            .grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
+        @media (max-width: 720px) {
             .grid {
                 grid-template-columns: 1fr;
             }
