@@ -87,20 +87,38 @@ export function loadEnabledPlugins(): void {
 let accountMenuObserverStarted = false;
 
 function injectAccountMenuPluginsItem(): void {
-    const addonsLinks = document.querySelectorAll<HTMLAnchorElement>('a[href="#/addons"]');
-    for (const addonsLink of addonsLinks) {
-        if (addonsLink.closest('[class*="vertical-nav-bar"], [class*="horizontal-nav-bar"]')) continue;
-        const menuParent = addonsLink.parentElement;
-        if (!menuParent || menuParent.querySelector("#imberio-menu-plugins")) continue;
-        // Confirm this is the account dropdown menu (contains Settings link alongside Addons)
-        if (!menuParent.querySelector('a[href="#/settings"]')) continue;
+    const candidates = document.querySelectorAll<HTMLElement>(
+        'a[href="#/addons"], [class*="nav-menu-option"], [class*="menu-container"] a, [class*="menu-container"] [role="button"], [class*="menu-container"] [tabindex="0"]'
+    );
+    for (const el of candidates) {
+        if (el.id === "imberio-menu-plugins") continue;
+        if (el.closest('[class*="vertical-nav-bar"]')) continue;
+        const text = (el.textContent || "").trim();
+        if (text !== "Addons") continue;
 
-        const pluginsLink = addonsLink.cloneNode(true) as HTMLAnchorElement;
-        pluginsLink.id = "imberio-menu-plugins";
-        pluginsLink.setAttribute("href", "#/settings/enhanced/plugins");
-        pluginsLink.setAttribute("title", "Plugins");
+        const parent = el.parentElement;
+        if (!parent || parent.querySelector("#imberio-menu-plugins")) continue;
 
-        const origSvg = pluginsLink.querySelector("svg");
+        // Confirm this is the top-right account dropdown menu (contains Settings & Play URL/Magnet link)
+        let menuRoot: HTMLElement | null = parent;
+        let isAccountDropdown = false;
+        for (let depth = 0; depth < 4 && menuRoot; depth++, menuRoot = menuRoot.parentElement) {
+            const fullText = menuRoot.textContent || "";
+            if (fullText.includes("Settings") && (fullText.includes("Play URL") || fullText.includes("Switch Profile") || fullText.includes("Log out"))) {
+                isAccountDropdown = true;
+                break;
+            }
+        }
+        if (!isAccountDropdown) continue;
+
+        const pluginsEl = el.cloneNode(true) as HTMLElement;
+        pluginsEl.id = "imberio-menu-plugins";
+        if (pluginsEl.tagName === "A") {
+            pluginsEl.setAttribute("href", "#/settings/enhanced/plugins");
+        }
+        pluginsEl.setAttribute("title", "Plugins");
+
+        const origSvg = pluginsEl.querySelector("svg");
         if (origSvg) {
             const origClass = origSvg.getAttribute("class") || "";
             const wrap = document.createElement("div");
@@ -112,9 +130,8 @@ function injectAccountMenuPluginsItem(): void {
             }
         }
 
-        // Replace label text ("Addons" -> "Plugins") while preserving native DOM structure
         let replacedLabel = false;
-        const walker = document.createTreeWalker(pluginsLink, NodeFilter.SHOW_TEXT);
+        const walker = document.createTreeWalker(pluginsEl, NodeFilter.SHOW_TEXT);
         let node: Node | null;
         while ((node = walker.nextNode())) {
             if ((node.textContent || "").trim()) {
@@ -123,16 +140,18 @@ function injectAccountMenuPluginsItem(): void {
                 break;
             }
         }
-        if (!replacedLabel) pluginsLink.appendChild(document.createTextNode("Plugins"));
+        if (!replacedLabel) pluginsEl.appendChild(document.createTextNode("Plugins"));
 
-        pluginsLink.addEventListener("click", (e) => {
+        pluginsEl.addEventListener("click", (e) => {
             e.preventDefault();
+            e.stopPropagation();
             location.hash = "#/settings/enhanced/plugins";
             // Close the account dropdown smoothly
+            document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
             document.body.click();
         });
 
-        menuParent.insertBefore(pluginsLink, addonsLink);
+        parent.insertBefore(pluginsEl, el);
     }
 }
 
