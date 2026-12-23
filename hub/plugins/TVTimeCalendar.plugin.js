@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.0.5
+ * @version 3.0.6
  * @author iiMBdr
  * @default true
- * @changelog Removed All filter in My Shows (kept Series & Movies only), matched My Shows count to total visible Series + Movies, and fixed wrapped action labels on show cards.
+ * @changelog Dropped shows now show their exact red progress bar & episode count where you stopped (e.g. Dropped · 12/52 · 23%) across My Shows, Lists, Picker, and Stats KPIs.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -400,7 +400,7 @@
             for (const key of [
                 "totalMinutes", "totalHours", "years", "months", "days", "hours",
                 "epMinutes", "movieMinutes", "epPct", "moviePct", "episodesWatched",
-                "episodePlays", "rewatches", "showsWatched", "completedShows",
+                "episodePlays", "rewatches", "showsWatched", "completedShows", "droppedShowsCount",
                 "showsWatchlist", "moviesWatched", "moviePlays", "moviesWatchlist",
                 "listsCount", "followersCount", "followingCount", "friendsCount",
                 "commentsTotal", "ratingsTotal", "avgRating", "last30Count",
@@ -1245,6 +1245,7 @@
             recentHistory: Array.isArray(recentHistoryRaw) ? recentHistoryRaw : [],
             ratingsList: Array.isArray(ratingsRaw) ? ratingsRaw : [],
             userLists: Array.isArray(userListsRaw) ? userListsRaw : [],
+            traktDroppedSet,
         });
 
         const watchlistSet = new Set();
@@ -1280,6 +1281,7 @@
         recentHistory = [],
         ratingsList = [],
         userLists = [],
+        traktDroppedSet = new Set(),
     }) {
         if (!userStats && !watchedShows.length && !watchedMovies.length) return null;
 
@@ -1288,8 +1290,10 @@
         let calcEpPlays = 0;
         let calcEpMinutes = 0;
         let completedShows = 0;
+        const allDroppedIds = new Set([...(traktDroppedSet instanceof Set ? traktDroppedSet : []), ...droppedShows]);
 
         for (const entry of watchedShows) {
+            const imdb = entry?.show?.ids?.imdb;
             const rt = Number(entry?.show?.runtime || 42);
             const aired = Number(entry?.show?.aired_episodes || 0);
             let showEps = 0;
@@ -1307,11 +1311,12 @@
             }
             const plays = showPlays;
             const uniqueEps = showEps;
-            if (aired > 0 && uniqueEps >= aired) completedShows++;
+            if (aired > 0 && uniqueEps >= aired && (!imdb || !allDroppedIds.has(imdb))) completedShows++;
             calcEpWatched += uniqueEps;
             calcEpPlays += plays;
             calcEpMinutes += plays * rt;
         }
+        const droppedShowsCount = allDroppedIds.size;
 
         let calcMoviePlays = 0;
         let calcMovieMinutes = 0;
@@ -1576,6 +1581,7 @@
             rewatches: Math.max(0, episodePlays - episodesWatched) + Math.max(0, moviePlays - moviesWatched),
             showsWatched,
             completedShows,
+            droppedShowsCount,
             showsWatchlist,
             moviesWatched,
             moviePlays,
@@ -6119,23 +6125,32 @@
             const aired = Number(s.airedEpisodes || 0);
             const isDropped = Boolean(readOnly ? s.dropped : (s.dropped || droppedShows.has(s.imdb)));
             const isDone = !isDropped && aired > 0 && watched >= aired;
-            const pct = isDropped
+            const exactPct = aired > 0 && watched > 0 ? Math.min(100, Math.round((watched / aired) * 100)) : 0;
+            const pct = isDone
                 ? 100
-                : isDone
-                  ? 100
+                : isDropped
+                  ? aired > 0 && watched > 0
+                    ? Math.max(8, Math.min(100, exactPct))
+                    : watched > 0
+                      ? 25
+                      : 8
                   : aired > 0 && watched > 0
-                    ? Math.max(6, Math.min(99, Math.round((watched / aired) * 100)))
+                    ? Math.max(6, Math.min(99, exactPct))
                     : watched > 0
                       ? 25
                       : 0;
             const statusCls = isDropped ? "is-dropped" : isDone ? "is-done" : "is-watching";
             const cardStatusCls = isDropped ? "status-dropped" : isDone ? "status-done" : "status-watching";
             const statLabel = isDropped
-                ? "Dropped"
+                ? aired > 0 && watched > 0
+                    ? `Dropped · ${watched}/${aired} (${exactPct}%)`
+                    : watched > 0
+                      ? `Dropped · ${watched} eps`
+                      : "Dropped"
                 : isDone
                   ? `${watched}/${aired} · 100%`
                   : aired > 0
-                    ? `${watched}/${aired} · ${Math.min(99, Math.round((watched / aired) * 100))}%`
+                    ? `${watched}/${aired} · ${Math.min(99, exactPct)}%`
                     : watched > 0
                       ? `${watched} eps`
                       : "";
@@ -6359,18 +6374,33 @@
                                                                     const watched = Number(s?.watchedEpisodes || 0);
                                                                     const aired = Number(s?.airedEpisodes || 0);
                                                                     const isDone = !isDropped && aired > 0 && watched >= aired;
-                                                                    const pct = isDropped
+                                                                    const exactPct = aired > 0 && watched > 0 ? Math.min(100, Math.round((watched / aired) * 100)) : 0;
+                                                                    const pct = isDone
                                                                         ? 100
-                                                                        : isDone
-                                                                          ? 100
+                                                                        : isDropped
+                                                                          ? aired > 0 && watched > 0
+                                                                            ? Math.max(8, Math.min(100, exactPct))
+                                                                            : watched > 0
+                                                                              ? 25
+                                                                              : 8
                                                                           : aired > 0 && watched > 0
-                                                                            ? Math.max(8, Math.min(99, Math.round((watched / aired) * 100)))
+                                                                            ? Math.max(8, Math.min(99, exactPct))
                                                                             : watched > 0
                                                                               ? 25
                                                                               : 0;
                                                                     if (isDropped || pct > 0) {
                                                                         const cls = isDropped ? "is-dropped" : isDone ? "is-done" : "is-watching";
-                                                                        const tip = isDropped ? "Dropped" : isDone ? `Completed · 100%` : aired > 0 ? `${watched}/${aired} · ${pct}%` : `${watched} eps`;
+                                                                        const tip = isDropped
+                                                                            ? aired > 0 && watched > 0
+                                                                                ? `Dropped · ${watched}/${aired} (${exactPct}%)`
+                                                                                : watched > 0
+                                                                                  ? `Dropped · ${watched} eps`
+                                                                                  : "Dropped"
+                                                                            : isDone
+                                                                              ? `Completed · 100%`
+                                                                              : aired > 0
+                                                                                ? `${watched}/${aired} · ${pct}%`
+                                                                                : `${watched} eps`;
                                                                         progHtml = `<div class="clist-prog-track" title="${escapeHtml(tip)}"><div class="clist-prog-fill ${cls}" style="width:${pct}%"></div></div>`;
                                                                     }
                                                                 }
@@ -6486,7 +6516,11 @@
             const watched = Number(s?.watchedEpisodes || 0);
             const aired = Number(s?.airedEpisodes || 0);
             const isDone = !isDropped && aired > 0 && watched >= aired;
-            if (isDropped) return { status: "dropped", pct: 100, cls: "is-dropped", tip: "Dropped" };
+            if (isDropped) {
+                const dPct = aired > 0 && watched > 0 ? Math.max(8, Math.min(100, Math.round((watched / aired) * 100))) : watched > 0 ? 25 : 8;
+                const dTip = aired > 0 && watched > 0 ? `Dropped · ${watched}/${aired} (${Math.min(100, Math.round((watched / aired) * 100))}%)` : watched > 0 ? `Dropped · ${watched} eps` : "Dropped";
+                return { status: "dropped", pct: dPct, cls: "is-dropped", tip: dTip };
+            }
             if (isDone) return { status: "done", pct: 100, cls: "is-done", tip: `Completed · ${watched}/${aired}` };
             if (watched > 0) {
                 const pct = aired > 0 ? Math.max(8, Math.min(99, Math.round((watched / aired) * 100))) : 25;
@@ -6692,7 +6726,7 @@
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Series Tracked</span>${ICONS.award}</div>
                     <div class="kpi-val">${formatNum(st.showsWatched)}</div>
-                    <div class="kpi-sub">${formatNum(st.completedShows)} completed · ${formatNum(st.showsWatchlist)} in watchlist</div>
+                    <div class="kpi-sub">${formatNum(st.completedShows)} completed${Number(st.droppedShowsCount || 0) > 0 ? ` · ${formatNum(st.droppedShowsCount)} dropped` : ""} · ${formatNum(st.showsWatchlist)} in watchlist</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Movies Watched</span>${ICONS.film}</div>
