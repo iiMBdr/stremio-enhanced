@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.4
+ * @version 2.9.5
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -224,6 +224,7 @@
         episodes: [],
         shows: [],
         traktWatchedSet: new Set(),
+        watchedMoviesSet: new Set(),
         stats: null, // Computed rich stats payload
         openCurtains: new Map(), // epKey -> { scope: "episode"|"show", sort: "likes"|"newest"|"highest" }
         lightboxUrl: "",
@@ -1836,6 +1837,19 @@
         return entry;
     }
 
+    function isReallyWatchedStremioItem(it) {
+        if (!it || it.removed || it.temp) return false;
+        const st = it.state || {};
+        if (Number(st.timesWatched || 0) > 0) return true;
+        if (Number(st.flaggedWatched || 0) > 0) return true;
+        if (typeof st.watched === "string" && st.watched.trim().length > 0) return true;
+        const dur = Number(st.duration || 0);
+        const off = Number(st.timeOffset || 0);
+        if (dur > 0 && off / dur >= 0.75) return true;
+        if (Number(st.overallTimeWatched || 0) >= 20 * 60 * 1000) return true;
+        return false;
+    }
+
     // -------------------- Stremio Library + Cinemeta Fetcher --------------------
     async function fetchStremioLibrarySeries() {
         const profile = getStremioProfile();
@@ -1867,7 +1881,7 @@
 
         const seriesMap = new Map();
         for (const it of items) {
-            if (!it || it.removed || it.temp) continue;
+            if (!isReallyWatchedStremioItem(it)) continue;
             if (it.type !== "series") continue;
             const id = String(it._id || it.id || "");
             if (!id.startsWith("tt")) continue;
@@ -2081,10 +2095,12 @@
             state.episodes = allEpisodes;
             state.shows = allShows;
 
-            // Build deduplicated catalog of watched shows + movies for the custom list picker
+            // Build deduplicated catalog of genuinely watched shows + movies for the custom list picker
             const catMap = new Map();
+            const watchedMoviesSet = new Set();
             for (const s of allShows) {
                 if (!s?.imdb) continue;
+                if (isTraktConnected() && !s.watchedEpisodes && !s.inWatchlist) continue;
                 catMap.set(`series:${s.imdb}`, {
                     imdb: s.imdb,
                     type: "series",
@@ -2098,6 +2114,8 @@
                     const mv = entry?.movie;
                     const imdb = mv?.ids?.imdb;
                     if (!imdb) continue;
+                    if (Number(entry.plays || 0) > 0) watchedMoviesSet.add(imdb);
+                    if (isTraktConnected() && Number(entry.plays || 0) <= 0) continue;
                     catMap.set(`movie:${imdb}`, {
                         imdb,
                         type: "movie",
@@ -2114,10 +2132,12 @@
                   ? Object.values(libRecent.items)
                   : [];
             for (const it of libItems) {
+                if (!isReallyWatchedStremioItem(it)) continue;
                 const imdb = it?._id;
                 if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
                 const type = it.type === "movie" ? "movie" : it.type === "series" ? "series" : "";
                 if (!type) continue;
+                if (type === "movie") watchedMoviesSet.add(imdb);
                 const k = `${type}:${imdb}`;
                 if (catMap.has(k)) continue;
                 catMap.set(k, {
@@ -2128,6 +2148,7 @@
                     poster: it.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
                 });
             }
+            state.watchedMoviesSet = watchedMoviesSet;
             state.watchedCatalog = Array.from(catMap.values()).sort((a, b) => a.title.localeCompare(b.title));
 
             state.watchHistoryAt = 0;
@@ -4643,7 +4664,7 @@
         .clist-type-tag {
             position: absolute;
             left: 5px;
-            bottom: 5px;
+            bottom: 8px;
             font-size: 9px;
             font-weight: 800;
             letter-spacing: 0.04em;
@@ -4653,6 +4674,31 @@
             background: rgba(9, 11, 18, 0.85);
             color: #e5e7eb;
             border: 1px solid rgba(255, 255, 255, 0.14);
+        }
+        .clist-prog-track {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            height: 3.5px;
+            background: rgba(0, 0, 0, 0.55);
+            overflow: hidden;
+        }
+        .clist-prog-fill {
+            height: 100%;
+            border-radius: 0 99px 99px 0;
+        }
+        .clist-prog-fill.is-done {
+            background: linear-gradient(90deg, #10b981, #34d399);
+            box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
+        }
+        .clist-prog-fill.is-watching {
+            background: linear-gradient(90deg, #7c3aed, #a78bfa);
+            box-shadow: 0 0 8px rgba(139, 92, 246, 0.6);
+        }
+        .clist-prog-fill.is-dropped {
+            background: linear-gradient(90deg, #dc2626, #fb7185);
+            box-shadow: 0 0 8px rgba(244, 63, 94, 0.65);
         }
         .clist-rm {
             position: absolute;
@@ -5480,10 +5526,11 @@
         }
     }
 
-    function renderListsSection(lists = customLists, readOnly = false, username = "") {
+    function renderListsSection(lists = customLists, readOnly = false, username = "", showsRef = state.shows) {
         const safeLists = Array.isArray(lists) ? lists : [];
         const totalItems = safeLists.reduce((sum, l) => sum + (Array.isArray(l.items) ? l.items.length : 0), 0);
         const titleText = readOnly ? `${username ? `${username}'s ` : ""}Lists & Tiers` : "My Lists & Tiers";
+        const showsByImdb = new Map((Array.isArray(showsRef) ? showsRef : []).map((s) => [s.imdb, s]));
 
         return `
             <div class="panel">
@@ -5540,18 +5587,45 @@
                                                 items.length
                                                     ? `<div class="clist-strip">
                                                         ${items
-                                                            .map(
-                                                                (it) => `
+                                                            .map((it) => {
+                                                                let progHtml = "";
+                                                                if (it.type === "movie") {
+                                                                    if (!readOnly && state.watchedMoviesSet.has(it.imdb)) {
+                                                                        progHtml = `<div class="clist-prog-track" title="Watched · 100%"><div class="clist-prog-fill is-done" style="width:100%"></div></div>`;
+                                                                    }
+                                                                } else {
+                                                                    const s = showsByImdb.get(it.imdb);
+                                                                    const isDropped = Boolean(readOnly ? s?.dropped : (s?.dropped || droppedShows.has(it.imdb)));
+                                                                    const watched = Number(s?.watchedEpisodes || 0);
+                                                                    const aired = Number(s?.airedEpisodes || 0);
+                                                                    const isDone = !isDropped && aired > 0 && watched >= aired;
+                                                                    const pct = isDropped
+                                                                        ? 100
+                                                                        : isDone
+                                                                          ? 100
+                                                                          : aired > 0 && watched > 0
+                                                                            ? Math.max(8, Math.min(99, Math.round((watched / aired) * 100)))
+                                                                            : watched > 0
+                                                                              ? 25
+                                                                              : 0;
+                                                                    if (isDropped || pct > 0) {
+                                                                        const cls = isDropped ? "is-dropped" : isDone ? "is-done" : "is-watching";
+                                                                        const tip = isDropped ? "Dropped" : isDone ? `Completed · 100%` : aired > 0 ? `${watched}/${aired} · ${pct}%` : `${watched} eps`;
+                                                                        progHtml = `<div class="clist-prog-track" title="${escapeHtml(tip)}"><div class="clist-prog-fill ${cls}" style="width:${pct}%"></div></div>`;
+                                                                    }
+                                                                }
+                                                                return `
                                                                 <div class="clist-item" data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
                                                                     <div class="clist-poster-wrap">
                                                                         <img class="clist-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
                                                                         <span class="clist-type-tag">${it.type === "movie" ? "Movie" : "TV"}</span>
+                                                                        ${progHtml}
                                                                         ${readOnly ? "" : `<button type="button" class="clist-rm" data-remove-list-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}" title="Remove">×</button>`}
                                                                     </div>
                                                                     <div class="clist-item-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
                                                                 </div>
-                                                            `
-                                                            )
+                                                            `;
+                                                            })
                                                             .join("")}
                                                     </div>`
                                                     : `<div class="clist-empty-row">
@@ -5708,14 +5782,15 @@
         readOnly = false,
         username = traktConfig.username,
         lists = customLists,
-        statsOrder = prefs.statsOrder
+        statsOrder = prefs.statsOrder,
+        showsRef = state.shows
     ) {
         const connected = readOnly ? !!st : isTraktConnected();
         const order = normalizeStatsOrder(statsOrder);
         const sections = {};
 
         // My Lists & Tiers is always available even before connecting Trakt
-        sections.lists = renderListsSection(lists, readOnly, username);
+        sections.lists = renderListsSection(lists, readOnly, username, showsRef);
 
         if (!connected) {
             const connectHtml = `
@@ -6233,7 +6308,7 @@
         } else if (data) {
             upcoming = getFilteredEpisodes("upcoming", data.episodes, view.searchQuery, true);
             recent = getFilteredEpisodes("recent", data.episodes, view.searchQuery, true);
-            if (view.tab === "stats") body = renderStatsTab(data.stats, true, data.traktUsername, data.customLists, data.statsOrder);
+            if (view.tab === "stats") body = renderStatsTab(data.stats, true, data.traktUsername, data.customLists, data.statsOrder, data.shows);
             else if (view.tab === "shows") body = renderShowsTab(data.shows, true, view.searchQuery);
             else {
                 const list = view.tab === "recent" ? recent : upcoming;
