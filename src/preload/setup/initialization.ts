@@ -1,13 +1,13 @@
 import { readdirSync, existsSync } from "fs";
-import { basename, join } from "path";
+import { basename } from "path";
 import { pathToFileURL } from "url";
 import properties from "../../core/Properties";
 import ModManager from "../../core/ModManager";
-import ExtractMetaData from "../../utils/ExtractMetaData";
 import Helpers from "../../utils/Helpers";
 import logger from "../../utils/logger";
 import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
 import { modController } from "../ui/mod/modController";
+import { getPluginIcon } from "../../utils/icons";
 
 export function initializeUserSettings(): void {
     const defaults: Record<string, string> = {
@@ -79,8 +79,79 @@ export function loadEnabledPlugins(): void {
         }
     });
 
-    // Silently sync @default true plugins & update installed Hub plugins in background
+    // Install missing @default true plugins on first launch (never silently auto-update installed plugins)
     void syncHubPlugins();
+    setupAccountMenuPluginsShortcut();
+}
+
+let accountMenuObserverStarted = false;
+
+function injectAccountMenuPluginsItem(): void {
+    const addonsLinks = document.querySelectorAll<HTMLAnchorElement>('a[href="#/addons"]');
+    for (const addonsLink of addonsLinks) {
+        if (addonsLink.closest('[class*="vertical-nav-bar"], [class*="horizontal-nav-bar"]')) continue;
+        const menuParent = addonsLink.parentElement;
+        if (!menuParent || menuParent.querySelector("#imberio-menu-plugins")) continue;
+        // Confirm this is the account dropdown menu (contains Settings link alongside Addons)
+        if (!menuParent.querySelector('a[href="#/settings"]')) continue;
+
+        const pluginsLink = addonsLink.cloneNode(true) as HTMLAnchorElement;
+        pluginsLink.id = "imberio-menu-plugins";
+        pluginsLink.setAttribute("href", "#/settings/enhanced/plugins");
+        pluginsLink.setAttribute("title", "Plugins");
+
+        const origSvg = pluginsLink.querySelector("svg");
+        if (origSvg) {
+            const origClass = origSvg.getAttribute("class") || "";
+            const wrap = document.createElement("div");
+            wrap.innerHTML = getPluginIcon().trim();
+            const nextSvg = wrap.querySelector("svg");
+            if (nextSvg) {
+                if (origClass) nextSvg.setAttribute("class", origClass);
+                origSvg.replaceWith(nextSvg);
+            }
+        }
+
+        // Replace label text ("Addons" -> "Plugins") while preserving native DOM structure
+        let replacedLabel = false;
+        const walker = document.createTreeWalker(pluginsLink, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+            if ((node.textContent || "").trim()) {
+                node.textContent = "Plugins";
+                replacedLabel = true;
+                break;
+            }
+        }
+        if (!replacedLabel) pluginsLink.appendChild(document.createTextNode("Plugins"));
+
+        pluginsLink.addEventListener("click", (e) => {
+            e.preventDefault();
+            location.hash = "#/settings/enhanced/plugins";
+            // Close the account dropdown smoothly
+            document.body.click();
+        });
+
+        menuParent.insertBefore(pluginsLink, addonsLink);
+    }
+}
+
+function setupAccountMenuPluginsShortcut(): void {
+    if (accountMenuObserverStarted) return;
+    accountMenuObserverStarted = true;
+    const run = () => {
+        try { injectAccountMenuPluginsItem(); } catch { /* ignore */ }
+    };
+    run();
+    const obs = new MutationObserver(run);
+    if (document.body) {
+        obs.observe(document.body, { childList: true, subtree: true });
+    } else {
+        window.addEventListener("DOMContentLoaded", () => {
+            run();
+            if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+        }, { once: true });
+    }
 }
 
 async function syncHubPlugins(): Promise<void> {
@@ -99,15 +170,12 @@ async function syncHubPlugins(): Promise<void> {
             dismissed = [];
         }
 
-        const enabledPlugins: string[] = JSON.parse(
-            localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]"
-        );
-
         for (const mod of plugins) {
             if (!mod?.download) continue;
             const fileName = Helpers.getFileNameFromUrl(mod.download);
             const installed = ModManager.isPluginInstalled(fileName);
 
+            // Only auto-install missing default plugins on first launch; updates are always manual via Plugins -> Refresh
             if (!installed && mod.default && !dismissed.includes(fileName)) {
                 try {
                     const savedPath = await ModManager.downloadMod(mod.download, "plugin");
@@ -117,22 +185,6 @@ async function syncHubPlugins(): Promise<void> {
                     logger.info(`Auto-installed default Hub plugin: ${savedName}`);
                 } catch (err) {
                     logger.warn(`Failed to auto-install default Hub plugin ${fileName}: ${(err as Error).message}`);
-                }
-            } else if (installed && mod.version) {
-                try {
-                    const localPath = join(properties.pluginsPath, fileName);
-                    const localMeta = ExtractMetaData.extractMetadataFromFile(localPath);
-                    if (localMeta?.version && Helpers.isNewerVersion(mod.version, localMeta.version)) {
-                        const savedPath = await ModManager.downloadMod(mod.download, "plugin");
-                        const savedName = basename(savedPath);
-                        if (enabledPlugins.includes(savedName)) {
-                            modController.unloadPlugin(savedName);
-                            modController.loadPlugin(savedName);
-                        }
-                        logger.info(`Auto-updated Hub plugin ${savedName}: v${localMeta.version} -> v${mod.version}`);
-                    }
-                } catch (err) {
-                    logger.warn(`Failed to auto-update Hub plugin ${fileName}: ${(err as Error).message}`);
                 }
             }
         }
