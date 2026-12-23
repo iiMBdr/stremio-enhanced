@@ -6,6 +6,7 @@ import ExtractMetaData from "../../../utils/ExtractMetaData";
 import Helpers from "../../../utils/Helpers";
 import { FILE_EXTENSIONS, STORAGE_KEYS } from "../../../constants";
 import { modController } from "./modController";
+import { setPendingPluginUpdates } from "./pluginUpdateBadge";
 import { getPluginIcon } from "../../../utils/icons";
 import { getLogger } from "../../../utils/logger";
 import type { ModMetaData } from "../../../components/marketplace-item/marketplaceItem";
@@ -686,6 +687,20 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
         modalState.installed = installedEntries;
         modalState.available = availableEntries;
         modalState.hasUpdates = updateCount > 0;
+        setPendingPluginUpdates(
+            installedEntries
+                .filter((p) => Boolean(p.update))
+                .map((p) => ({
+                    fileName: p.fileName,
+                    name: p.name,
+                    currentVersion: p.version,
+                    newVersion: p.update!.newVersion,
+                    newContent: p.update!.newContent,
+                    changelog: p.update!.changelog,
+                    updateUrl: p.update!.updateUrl,
+                    registryVersion: p.update!.registryVersion,
+                }))
+        );
         modalState.statusText = updateCount > 0
             ? `${updateCount} ${updateCount === 1 ? "update" : "updates"} available`
             : checkUpdates

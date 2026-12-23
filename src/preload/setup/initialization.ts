@@ -9,6 +9,7 @@ import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
 import { modController } from "../ui/mod/modController";
 import { openPluginsModal } from "../ui/mod/pluginsModal";
 import { setupRouteModals } from "../ui/mod/routeModal";
+import { setupPluginUpdateBadge } from "../ui/mod/pluginUpdateBadge";
 import { getPluginIcon } from "../../utils/icons";
 
 export function initializeUserSettings(): void {
@@ -85,6 +86,7 @@ export function loadEnabledPlugins(): void {
     void syncHubPlugins();
     setupAccountMenuPluginsShortcut();
     setupRouteModals();
+    setupPluginUpdateBadge();
 }
 
 let accountMenuObserverStarted = false;
