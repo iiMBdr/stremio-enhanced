@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.0.0
+ * @version 3.0.1
  * @author iiMBdr
  * @default true
- * @changelog Full Trakt show status controls (Continue Watching / Mark Completed 100% / Drop / Remove History) right on My Shows & every Detail page; fixed Trakt comment posting, likes, replies, and viewing replies.
+ * @changelog Fixed accidental crash in Stremio loader & prevented Trakt 429 rate-limit from wiping Calendar/My Shows; debounced status sync refreshes so bulk organizing never hits rate limits.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -729,6 +729,14 @@
             const ok = await refreshTraktTokenIfNeeded(true);
             if (ok) return traktFetchRaw(path, options, true);
         }
+        if (resp.status === 429) {
+            const retryAfterSec = Math.max(1, Number(resp.headers.get("Retry-After") || 5));
+            if (!retried && retryAfterSec <= 4) {
+                await new Promise((r) => setTimeout(r, retryAfterSec * 1000 + 250));
+                return traktFetchRaw(path, options, true);
+            }
+            throw new Error(`Trakt rate limit (HTTP 429) — wait ${retryAfterSec}s and click Refresh`);
+        }
         if (!resp.ok) {
             let detail = "";
             try {
@@ -993,6 +1001,7 @@
         }
         const userSlug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
 
+        let primaryTraktErr = null;
         const [
             showCalChunks,
             watchedShowsRaw,
@@ -1009,7 +1018,10 @@
             likedCommentsRaw,
         ] = await Promise.all([
             Promise.all(showCalPromises),
-            traktFetchAllPages("/sync/watched/shows?extended=full", 250, 20).catch(() => []),
+            traktFetchAllPages("/sync/watched/shows?extended=full", 250, 20).catch((err) => {
+                primaryTraktErr = err;
+                return null;
+            }),
             traktFetchAllPages("/sync/watched/shows?extended=progress", 250, 20).catch(() => []),
             traktFetchAllPages("/sync/watched/movies?extended=full", 250, 20).catch(() => []),
             traktFetchAllPages("/sync/watchlist/shows?extended=full", 250, 10).catch(() => []),
@@ -1027,6 +1039,9 @@
             traktFetchAllPages("/users/hidden/progress_watched?type=show", 100, 5).catch(() => []),
             traktFetch("/users/likes/comments?limit=250").catch(() => []),
         ]);
+        if (primaryTraktErr && !Array.isArray(watchedShowsRaw)) {
+            throw primaryTraktErr;
+        }
         if (Array.isArray(likedCommentsRaw) && likedCommentsRaw.length) {
             for (const row of likedCommentsRaw) {
                 const cid = Number(row?.comment?.id || row?.id);
@@ -1598,6 +1613,15 @@
 
     // -------------------- Full Trakt Show & Movie Status Controls --------------------
     const detailLiveStatusCache = new Map(); // imdb -> { ts, dropped, watched, aired, completed, movieWatched }
+    let softRefreshTimer = null;
+
+    function scheduleSoftRefresh(delayMs = 8000) {
+        if (softRefreshTimer) clearTimeout(softRefreshTimer);
+        softRefreshTimer = setTimeout(() => {
+            softRefreshTimer = null;
+            void loadCalendarData(true);
+        }, delayMs);
+    }
 
     function buildTraktIdsPayload(id) {
         const s = String(id || "").trim();
@@ -1631,7 +1655,7 @@
         if (cached) cached.dropped = false;
         render();
         syncDetailStatusButton();
-        setTimeout(() => { void loadCalendarData(true); }, 600);
+        scheduleSoftRefresh(8000);
         return true;
     }
 
@@ -1725,7 +1749,7 @@
         });
         render();
         syncDetailStatusButton();
-        setTimeout(() => { void loadCalendarData(true); }, 700);
+        scheduleSoftRefresh(8000);
         return totalAired;
     }
 
@@ -1757,7 +1781,7 @@
         });
         render();
         syncDetailStatusButton();
-        setTimeout(() => { void loadCalendarData(true); }, 700);
+        scheduleSoftRefresh(8000);
         return true;
     }
 
@@ -2244,26 +2268,6 @@
         const metas = await fetchCinemetaCalendar(ids, force);
         const metaById = new Map(metas.map((m) => [m.id, m]));
 
-        // Ensure every show dropped/hidden on Trakt is always visible in My Shows so it can be resumed anytime
-        for (const dShow of droppedShowObjects) {
-            const imdb = dShow?.ids?.imdb;
-            if (!imdb || showsMap.has(imdb)) continue;
-            showsMap.set(imdb, {
-                imdb,
-                name: dShow.title || imdb,
-                poster: `https://images.metahub.space/poster/small/${imdb}/img`,
-                background: `https://images.metahub.space/background/medium/${imdb}/img`,
-                status: dShow.status || "",
-                network: dShow.network || "",
-                runtime: Number(dShow.runtime || 42),
-                airedEpisodes: Number(dShow.aired_episodes || 0),
-                watchedEpisodes: 0,
-                plays: 0,
-                genres: Array.isArray(dShow.genres) ? dShow.genres : [],
-                dropped: true,
-            });
-        }
-
         const episodes = [];
         const shows = seriesList.map((s) => {
             const meta = metaById.get(s.imdb);
@@ -2327,26 +2331,38 @@
         render();
 
         try {
+            let traktErr = null;
             const [stremioRes, traktRes] = await Promise.all([
                 fetchStremioAllData(force).catch((err) => {
                     console.warn("[TVTimeCalendar] Stremio load failed:", err);
                     return { episodes: [], shows: [] };
                 }),
                 fetchTraktAllData().catch((err) => {
+                    traktErr = err;
                     console.warn("[TVTimeCalendar] Trakt load failed:", err);
-                    return { episodes: [], shows: [], watchedSet: new Set(), statsData: null };
+                    return null;
                 }),
             ]);
 
-            state.traktWatchedSet = traktRes.watchedSet || new Set();
-            state.stats = traktRes.statsData || null;
+            // Never wipe already-loaded Trakt shows/stats if Trakt temporarily failed (e.g. HTTP 429 rate limit)
+            if (traktErr && !traktRes) {
+                state.error = traktErr?.message || "Trakt temporarily unavailable — try refreshing shortly.";
+                if (state.shows.length > 0) {
+                    showToast(state.error, "error");
+                    return;
+                }
+            }
+
+            const safeTraktRes = traktRes || { episodes: [], shows: [], watchedSet: new Set(), statsData: null, traktDroppedSet: new Set(), watchedMovies: [] };
+            state.traktWatchedSet = safeTraktRes.watchedSet || new Set();
+            state.stats = safeTraktRes.statsData || state.stats || null;
 
             const epMap = new Map();
             for (const ep of stremioRes.episodes) {
                 ep.watched = state.traktWatchedSet.has(ep.key) || localWatched.has(ep.key);
                 epMap.set(ep.key, ep);
             }
-            for (const ep of traktRes.episodes) {
+            for (const ep of safeTraktRes.episodes) {
                 const existing = epMap.get(ep.key);
                 if (existing) {
                     existing.airDate = ep.airDate;
@@ -2366,7 +2382,7 @@
             for (const s of stremioRes.shows) {
                 showsMap.set(s.imdb, s);
             }
-            for (const s of traktRes.shows) {
+            for (const s of safeTraktRes.shows) {
                 const existing = showsMap.get(s.imdb);
                 if (existing) {
                     if (s.network) existing.network = s.network;
@@ -2400,7 +2416,7 @@
                 }
             }
 
-            const traktDroppedSet = traktRes.traktDroppedSet instanceof Set ? traktRes.traktDroppedSet : new Set();
+            const traktDroppedSet = safeTraktRes.traktDroppedSet instanceof Set ? safeTraktRes.traktDroppedSet : new Set();
             const allShows = Array.from(showsMap.values()).map((s) => ({
                 ...s,
                 dropped: droppedShows.has(s.imdb) || traktDroppedSet.has(s.imdb),
@@ -2432,8 +2448,8 @@
                     poster: s.poster || `https://images.metahub.space/poster/small/${s.imdb}/img`,
                 });
             }
-            if (Array.isArray(traktRes.watchedMovies)) {
-                for (const entry of traktRes.watchedMovies) {
+            if (Array.isArray(safeTraktRes.watchedMovies)) {
+                for (const entry of safeTraktRes.watchedMovies) {
                     const mv = entry?.movie;
                     const imdb = mv?.ids?.imdb;
                     if (!imdb) continue;
