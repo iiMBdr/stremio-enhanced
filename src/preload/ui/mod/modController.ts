@@ -308,37 +308,56 @@ export const modController = {
         }).catch(() => {});
     },
         
-    checkForItemUpdatesUI: async (itemFile: string): Promise<void> => {
+    checkForItemUpdatesUI: async (itemFile: string): Promise<boolean> => {
         const updateData = await ModManager.checkUpdateData(itemFile);
-        if (!updateData) return;
+        if (!updateData) return false;
 
         const type = itemFile.endsWith(FILE_EXTENSIONS.THEME) ? "theme" : "plugin";
+        const rawButton = document.getElementById(`${itemFile}-update`);
 
         if (updateData.hasUpdate && updateData.newMetaData && updateData.newContent && updateData.installedMetaData) {
-            const updateButton = document.getElementById(`${itemFile}-update`);
-            if (!updateButton) return;
+            if (!rawButton) return true;
+            // Clone to replace any previous click listener cleanly on repeated Refresh
+            const updateButton = rawButton.cloneNode(true) as HTMLElement;
+            rawButton.replaceWith(updateButton);
 
+            const lbl = updateButton.querySelector(".label-OnWh2");
+            if (lbl) lbl.textContent = `Update v${updateData.newMetaData.version}`;
             updateButton.style.display = "flex";
             updateButton.addEventListener("click", async () => {
-                
-                // Warn about non-registry updates for plugins
-                if (type === "plugin" && updateData.registryVersion !== updateData.newMetaData!.version) {
-                    const result = await ipcRenderer.invoke(
-                        'show-alert', "warning", "Confirm Update", 
-                        `This update for ${updateData.installedMetaData!.name} version (v${updateData.newMetaData!.version}) isn't submitted to the registry (Community Marketplace) yet, and thus has not been confirmed safe.\n\nAre you sure you want to update? It's recommended to read the source code of the update before updating.`, 
-                        ["Yes", "No", "View Source Code"]
-                    );
+                const name = updateData.installedMetaData!.name;
+                const oldVer = updateData.installedMetaData!.version;
+                const newVer = updateData.newMetaData!.version;
+                const rawNotes = (updateData.changelog || updateData.newMetaData!.changelog || "").trim();
+                const notesBlock = rawNotes
+                    ? `\n\nWhat's New:\n${rawNotes.split(/\s*;\s*/).map((line) => `• ${line}`).join("\n")}`
+                    : "\n\nNo changelog summary provided.";
+                const isNonRegistry = type === "plugin" && updateData.registryVersion !== newVer;
+                const warnLine = isNonRegistry
+                    ? "\n\nNote: This version isn't listed in the official Community Marketplace yet."
+                    : "";
 
-                    if (result === 0) {
-                        modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);
-                    } else if (result === 2) {
-                        shell.openExternal(updateData.updateUrl!);
-                    }
-                } else {
+                const buttons = isNonRegistry
+                    ? ["Update & Reload", "Cancel", "View Source Code"]
+                    : ["Update & Reload", "Cancel"];
+                const result = await ipcRenderer.invoke(
+                    "show-alert",
+                    isNonRegistry ? "warning" : "info",
+                    `Update ${name}`,
+                    `${name}: v${oldVer} → v${newVer}${notesBlock}${warnLine}\n\niMBerio will refresh automatically to apply the update.`,
+                    buttons
+                );
+
+                if (result === 0) {
                     modController._applyUpdate(type, itemFile, updateData.newContent!, updateData.newMetaData!);
+                } else if (isNonRegistry && result === 2 && updateData.updateUrl) {
+                    shell.openExternal(updateData.updateUrl);
                 }
             });
+            return true;
         }
+        if (rawButton) rawButton.style.display = "none";
+        return false;
     },
 
     _showReloadWarning: (): void => {
@@ -369,6 +388,7 @@ export const modController = {
         ModManager.saveModFile(itemFile, type, newContent);
         settingsBuilder.removeItem(itemFile);
         settingsBuilder.addItem(type, itemFile, newMetaData);
-        logger.info("Update successful!");
+        logger.info(`Update successful for ${itemFile}; reloading UI to apply.`);
+        setTimeout(() => { location.reload(); }, 250);
     }
 };

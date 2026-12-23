@@ -19,6 +19,8 @@ export interface MetaData {
     license?: string;
     /** Homepage/documentation URL (optional) */
     homepage?: string;
+    /** Optional short summary of what changed in this version */
+    changelog?: string;
     /** For themes to require plugins to be installed to function */
     requirements?: string[];
 }
@@ -41,5 +43,6 @@ export const ALL_METADATA_KEYS = [
     "source",
     "license",
     "homepage",
+    "changelog",
     "requirements"
 ] as const satisfies readonly MetadataKey[];

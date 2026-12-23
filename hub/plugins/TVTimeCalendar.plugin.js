@@ -1,9 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.7
+ * @version 2.9.8
  * @author iiMBdr
  * @default true
+ * @changelog Excluded Season 0 Specials everywhere; added green/purple/red show progress bars & filters; fixed Trakt comment likes/replies and new comments with images.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -1048,7 +1049,7 @@
                 if (!imdb || !Array.isArray(entry.seasons)) continue;
                 seasonsByImdb.set(imdb, entry.seasons);
                 for (const s of entry.seasons) {
-                    if (!Array.isArray(s.episodes)) continue;
+                    if (Number(s.number) === 0 || !Array.isArray(s.episodes)) continue;
                     for (const ep of s.episodes) {
                         if (!isTraktEpWatched(ep)) continue;
                         watchedSet.add(`${imdb}:${s.number}:${ep.number}`);
@@ -1069,17 +1070,16 @@
                 let watchedEpCount = 0;
                 let firstWatchedMs = showDateMs(entry.first_watched_at);
                 for (const s of seasons) {
-                    if (!Array.isArray(s.episodes)) continue;
+                    if (Number(s.number) === 0 || !Array.isArray(s.episodes)) continue;
                     for (const ep of s.episodes) {
                         if (!isTraktEpWatched(ep)) continue;
                         watchedSet.add(`${imdb}:${s.number}:${ep.number}`);
-                        if (s.number > 0) watchedEpCount++;
+                        watchedEpCount++;
                         const epFirst = showDateMs(ep.first_watched_at || ep.last_watched_at);
                         if (epFirst && (!firstWatchedMs || epFirst < firstWatchedMs)) firstWatchedMs = epFirst;
                     }
                 }
-                const plays = Number(entry.plays || watchedEpCount || 0);
-                if (!watchedEpCount && plays > 0) watchedEpCount = plays;
+                const plays = watchedEpCount;
 
                 showsMap.set(imdb, {
                     imdb,
@@ -1234,7 +1234,7 @@
             let showPlays = 0;
             if (Array.isArray(entry.seasons)) {
                 for (const sea of entry.seasons) {
-                    if (!Array.isArray(sea.episodes)) continue;
+                    if (Number(sea.number) === 0 || !Array.isArray(sea.episodes)) continue;
                     for (const ep of sea.episodes) {
                         const isWatched = typeof ep?.completed === "boolean" ? ep.completed : Number(ep?.plays || 0) > 0;
                         if (!isWatched) continue;
@@ -1243,8 +1243,8 @@
                     }
                 }
             }
-            const plays = Math.max(showPlays, Number(entry.plays || 0));
-            const uniqueEps = showEps || plays;
+            const plays = showPlays;
+            const uniqueEps = showEps;
             if (aired > 0 && uniqueEps >= aired) completedShows++;
             calcEpWatched += uniqueEps;
             calcEpPlays += plays;
@@ -1422,6 +1422,7 @@
 
         for (const h of recentHistory) {
             if (!h?.watched_at) continue;
+            if (h.type === "episode" && Number(h.episode?.season) === 0) continue;
             const dt = new Date(h.watched_at);
             if (Number.isNaN(dt.getTime())) continue;
             weekdayCounts[dt.getDay()]++;

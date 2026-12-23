@@ -150,6 +150,7 @@ class ModManager {
         newMetaData?: MetaData;
         installedMetaData?: MetaData;
         registryVersion?: string | null;
+        changelog?: string;
         updateUrl?: string;
     } | null> {
         const type = itemFile.endsWith(FILE_EXTENSIONS.THEME) ? "theme" : "plugin";
@@ -163,7 +164,8 @@ class ModManager {
         }
 
         try {
-            const request = await fetch(installedMetaData.updateUrl);
+            const sep = installedMetaData.updateUrl.includes("?") ? "&" : "?";
+            const request = await fetch(`${installedMetaData.updateUrl}${sep}_t=${Date.now()}`, { cache: "no-store" });
             if (request.status !== 200) return null;
 
             const responseText = await request.text();
@@ -188,6 +190,7 @@ class ModManager {
                     newMetaData: extractedMetaData,
                     installedMetaData,
                     registryVersion,
+                    changelog: extractedMetaData.changelog || "",
                     updateUrl: installedMetaData.updateUrl
                 };
             }

@@ -219,6 +219,17 @@ export async function renderModCatalog(type: ModType, forceReload = false): Prom
             list.appendChild(card);
         }
         sortModList(type);
+        const installedFiles = (type === "plugin" ? ModManager.getInstalledPlugins() : ModManager.getInstalledThemes())
+            .filter((file) => file.endsWith(type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME));
+        const updateFlags = await Promise.all(
+            installedFiles.map((file) => modController.checkForItemUpdatesUI(file).catch(() => false))
+        );
+        const updateCount = updateFlags.filter(Boolean).length;
+        if (status && forceReload) {
+            status.textContent = updateCount > 0
+                ? `${updateCount} ${updateCount === 1 ? "update" : "updates"} available`
+                : "All up to date";
+        }
     } catch (err) {
         logger.error(`Failed to load ${type} catalog: ${(err as Error).message}`);
         if (status) status.textContent = "Catalog unavailable";
