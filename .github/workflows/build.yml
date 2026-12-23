@@ -97,8 +97,8 @@ jobs:
         run: |
           $appVer = (Get-Content version -Raw).Trim()
           $tagName = "v$appVer"
-          git rev-parse $tagName 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
+          $existing = (git tag -l $tagName | Out-String).Trim()
+          if ($existing) {
               $tagName = "v$appVer-r$env:GITHUB_RUN_NUMBER"
           }
           "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

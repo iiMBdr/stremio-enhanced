@@ -100,22 +100,21 @@ class Updater {
             this.logger.warn(`Failed to fetch latest release from API: ${(error as Error).message}`);
         }
 
-        try {
-            const text = await this.httpsGetText(`${URLS.VERSION_CHECK}?_t=${Date.now()}`);
-            const version = this.extractClientVersionFromRemote(text);
-            if (version && (!bestCandidate || Helpers.isNewerVersion(version, bestCandidate.version))) {
-                bestCandidate = {
-                    version,
-                    releaseUrl: releaseCandidate?.releaseUrl || URLS.RELEASES_PAGE,
-                    tagName: releaseCandidate?.tagName,
-                    releaseName: releaseCandidate?.releaseName,
-                    publishedAt: releaseCandidate?.publishedAt,
-                    body: releaseCandidate?.body,
-                    assets: releaseCandidate?.assets,
-                };
+        // Only fall back to raw version file when GitHub Releases API is unavailable;
+        // never mix a newer repo version with older published release assets.
+        if (!bestCandidate) {
+            try {
+                const text = await this.httpsGetText(`${URLS.VERSION_CHECK}?_t=${Date.now()}`);
+                const version = this.extractClientVersionFromRemote(text);
+                if (version) {
+                    bestCandidate = {
+                        version,
+                        releaseUrl: URLS.RELEASES_PAGE,
+                    };
+                }
+            } catch (error) {
+                this.logger.warn(`Failed to fetch version file: ${(error as Error).message}`);
             }
-        } catch (error) {
-            this.logger.warn(`Failed to fetch version file: ${(error as Error).message}`);
         }
 
         if (bestCandidate) {
