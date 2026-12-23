@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.1
+ * @version 2.9.2
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -21,6 +21,7 @@
         CUSTOM_LISTS: "tvtc_custom_lists_v1",
         FRIEND_CACHE: "tvtc_friend_cache_v1",
         FRIEND_TRAKT_MAP: "tvtc_friend_trakt_v1",
+        LIKED_COMMENTS: "tvtc_liked_comments_v1",
     };
 
     const DEFAULT_STATS_ORDER = [
@@ -200,6 +201,11 @@
 
     let hiddenShows = new Set(readJSON(STORAGE_KEYS.HIDDEN_SHOWS, []));
     let localWatched = new Set(readJSON(STORAGE_KEYS.LOCAL_WATCHED, []));
+    let likedComments = new Set(readJSON(STORAGE_KEYS.LIKED_COMMENTS, []).map(Number).filter(Boolean));
+
+    function saveLikedComments() {
+        writeJSON(STORAGE_KEYS.LIKED_COMMENTS, Array.from(likedComments).slice(-500));
+    }
 
     const state = {
         loading: false,
@@ -4887,9 +4893,51 @@
                                     </div>
 
                                     <div class="c-foot">
-                                        <span class="c-foot-item">${ICONS.heart}<span>${formatNum(c.likes || 0)}</span></span>
-                                        ${c.replies ? `<span class="c-foot-item">${ICONS.comment}<span>${formatNum(c.replies)}</span></span>` : ""}
+                                        <button type="button" class="c-act-btn ${likedComments.has(Number(c.id)) ? "liked" : ""}" data-dm-like="${Number(c.id) || 0}" title="${likedComments.has(Number(c.id)) ? "Unlike" : "Like comment"}">
+                                            ${ICONS.heart}<span>${formatNum(c.likes || 0)}</span>
+                                        </button>
+                                        <button type="button" class="c-act-btn ${detailState.replyOpenId === Number(c.id) ? "active" : ""}" data-dm-reply-open="${Number(c.id) || 0}" title="Reply on Trakt">
+                                            ${ICONS.comment}<span>Reply</span>
+                                        </button>
+                                        ${
+                                            c.replies
+                                                ? `<button type="button" class="c-act-btn ${detailState.expandedReplies.has(Number(c.id)) ? "active" : ""}" data-dm-view-replies="${Number(c.id) || 0}">
+                                                    <span>${detailState.expandedReplies.has(Number(c.id)) ? "Hide" : "View"} ${formatNum(c.replies)} ${Number(c.replies) === 1 ? "reply" : "replies"}</span>
+                                                </button>`
+                                                : ""
+                                        }
                                     </div>
+                                    ${
+                                        detailState.replyOpenId === Number(c.id)
+                                            ? `<div class="c-reply-box">
+                                                <textarea id="tvtc-dm-reply-input" class="c-reply-input" placeholder="Write a reply on Trakt (at least 5 words)...">${escapeHtml(detailState.replyDraft || "")}</textarea>
+                                                ${detailState.replyError ? `<div class="c-reply-err">${escapeHtml(detailState.replyError)}</div>` : ""}
+                                                <div class="c-reply-bar">
+                                                    <label class="c-reply-spoiler"><input id="tvtc-dm-reply-spoiler" type="checkbox" ${detailState.replySpoiler ? "checked" : ""} /> Spoiler</label>
+                                                    <div style="display:flex;gap:6px;">
+                                                        <button type="button" class="c-act-btn" data-dm-reply-cancel="1">Cancel</button>
+                                                        <button type="button" class="c-act-btn active" data-dm-reply-submit="${Number(c.id) || 0}" ${detailState.replySending ? "disabled" : ""}>${detailState.replySending ? "Posting…" : "Post Reply"}</button>
+                                                    </div>
+                                                </div>
+                                            </div>`
+                                            : ""
+                                    }
+                                    ${
+                                        detailState.expandedReplies.has(Number(c.id))
+                                            ? (() => {
+                                                  const repState = detailRepliesCache.get(Number(c.id));
+                                                  if (!repState || repState.loading) return `<div class="c-replies-list"><div class="c-reply-item">Loading replies…</div></div>`;
+                                                  if (repState.error) return `<div class="c-replies-list"><div class="c-reply-item">${escapeHtml(repState.error)}</div></div>`;
+                                                  if (!repState.replies.length) return `<div class="c-replies-list"><div class="c-reply-item">No replies yet.</div></div>`;
+                                                  return `<div class="c-replies-list">${repState.replies
+                                                      .map((rp) => {
+                                                          const ru = rp.user?.name || rp.user?.username || "Trakt User";
+                                                          return `<div class="c-reply-item"><div class="c-reply-item-hd"><strong>${escapeHtml(ru)}</strong><span>${escapeHtml(formatRelativeAgo(rp.created_at))}</span></div><div>${escapeHtml(rp.comment || "")}</div></div>`;
+                                                      })
+                                                      .join("")}</div>`;
+                                              })()
+                                            : ""
+                                    }
                                 </div>
                             `;
                         })
@@ -5519,7 +5567,7 @@
                             : `<div class="empty" style="margin-top:14px;padding:28px 16px;"><h3>No matching titles</h3><p>Type at least 2 characters to search all shows and movies.</p></div>`
                     }
                     <div style="display:flex;justify-content:flex-end;margin-top:14px;">
-                        <button type="button" class="btn btn-solid" data-close-picker="1">Done (${list.items.length})</button>
+                        <button type="button" class="btn btn-solid" data-close-picker="1" data-picker-done-btn="1">Done (${list.items.length})</button>
                     </div>
                 </div>
             </div>
@@ -6171,6 +6219,9 @@
         const wasSearching = activeId === "tvtc-search" || activeId === "tvtc-picker-search" || activeId === "tvtc-list-name";
         const selStart = wasSearching ? activeEl.selectionStart : null;
         const selEnd = wasSearching ? activeEl.selectionEnd : null;
+        const prevPickerScroll = shadowRoot.querySelector(".picker-grid")?.scrollTop ?? null;
+        const prevWrapScroll = shadowRoot.querySelector(".wrap")?.scrollTop ?? null;
+        const prevHostScroll = hostEl ? hostEl.scrollTop : null;
 
         shadowRoot.innerHTML = `
             <style>${SHADOW_CSS}</style>
@@ -6260,6 +6311,18 @@
         });
 
         hydratePendingCurtainMedia(shadowRoot);
+
+        if (prevPickerScroll !== null) {
+            const pg = shadowRoot.querySelector(".picker-grid");
+            if (pg) pg.scrollTop = prevPickerScroll;
+        }
+        if (prevWrapScroll !== null) {
+            const wr = shadowRoot.querySelector(".wrap");
+            if (wr) wr.scrollTop = prevWrapScroll;
+        }
+        if (prevHostScroll !== null && hostEl) {
+            hostEl.scrollTop = prevHostScroll;
+        }
 
         if (wasSearching && activeId) {
             const inp = shadowRoot.getElementById(activeId);
@@ -6414,6 +6477,11 @@
             savePrefs();
             render();
             if (value.startsWith("first-")) void loadFullShowWatchHistory();
+        });
+
+        let shadowDownTarget = null;
+        shadowRoot.addEventListener("mousedown", (e) => {
+            shadowDownTarget = e.target;
         });
 
         shadowRoot.addEventListener("click", async (e) => {
@@ -6577,16 +6645,13 @@
             }
 
             if (target.closest("[data-close-list-modal]")) {
-                if (target.classList.contains("modal-backdrop") || !target.closest(".modal")) {
+                const isBackdropClick = target.classList.contains("modal-backdrop") && shadowDownTarget === target;
+                const isCloseBtn = Boolean(target.closest("button[data-close-list-modal]"));
+                if (isBackdropClick || isCloseBtn) {
                     state.listModal = null;
                     render();
                     return;
                 }
-            }
-            if (target.closest(".modal-head [data-close-list-modal]") || target.closest("[data-close-list-modal].btn")) {
-                state.listModal = null;
-                render();
-                return;
             }
 
             const modalKindBtn = target.closest("[data-list-modal-kind]");
@@ -6689,7 +6754,9 @@
             }
 
             if (target.closest("[data-close-picker]")) {
-                if (target.classList.contains("modal-backdrop") || !target.closest(".modal") || target.closest(".modal-head [data-close-picker]") || target.closest("[data-close-picker].btn")) {
+                const isBackdropClick = target.classList.contains("modal-backdrop") && shadowDownTarget === target;
+                const isCloseBtn = Boolean(target.closest("button[data-close-picker]"));
+                if (isBackdropClick || isCloseBtn) {
                     state.pickerModal = null;
                     render();
                     return;
@@ -6712,8 +6779,11 @@
                     const list = customLists.find((l) => l.id === state.pickerModal.listId);
                     if (item && list && item.imdb) {
                         const existingIdx = list.items.findIndex((x) => x.imdb === item.imdb && x.type === item.type);
-                        if (existingIdx !== -1) list.items.splice(existingIdx, 1);
-                        else {
+                        let isSelectedNow = false;
+                        if (existingIdx !== -1) {
+                            list.items.splice(existingIdx, 1);
+                            isSelectedNow = false;
+                        } else {
                             list.items.push({
                                 imdb: item.imdb,
                                 type: item.type === "movie" ? "movie" : "series",
@@ -6721,9 +6791,22 @@
                                 year: String(item.year || "").slice(0, 12),
                                 poster: item.poster || `https://images.metahub.space/poster/small/${item.imdb}/img`,
                             });
+                            isSelectedNow = true;
                         }
                         saveCustomLists();
-                        render();
+                        // Update card & Done button in place so scroll never resets!
+                        togglePickerItem.classList.toggle("selected", isSelectedNow);
+                        const existingCheck = togglePickerItem.querySelector(".picker-check");
+                        if (isSelectedNow && !existingCheck) {
+                            const badge = document.createElement("span");
+                            badge.className = "picker-check";
+                            badge.innerHTML = ICONS.check;
+                            togglePickerItem.appendChild(badge);
+                        } else if (!isSelectedNow && existingCheck) {
+                            existingCheck.remove();
+                        }
+                        const doneBtn = shadowRoot.querySelector("[data-picker-done-btn]");
+                        if (doneBtn) doneBtn.textContent = `Done (${list.items.length})`;
                     }
                 } catch {}
                 return;
@@ -6868,7 +6951,9 @@
             }
 
             if (target.closest("[data-close-modal]")) {
-                if (target.hasAttribute("data-close-modal") || target.closest("button[data-close-modal]")) {
+                const isBackdropClick = target.classList.contains("modal-backdrop") && shadowDownTarget === target;
+                const isCloseBtn = Boolean(target.closest("button[data-close-modal]"));
+                if (isBackdropClick || isCloseBtn) {
                     clearPkceFlow();
                     state.showTraktModal = false;
                     render();
@@ -7020,11 +7105,18 @@
     let detailModalHost = null;
     let detailModalShadow = null;
     const detailCommentsCache = new Map(); // cacheKey -> { ts, comments, info, loading, error }
+    const detailRepliesCache = new Map(); // commentId -> { loading, error, replies }
     const detailState = {
         open: false,
         route: null, // { type, rawId, traktId, season, episode, title, backdrop, poster }
         scope: "show", // "show" | "episode"
         sort: "likes", // "likes" | "newest"
+        replyOpenId: null, // commentId currently replying to
+        replyDraft: "",
+        replySpoiler: false,
+        replySending: false,
+        replyError: "",
+        expandedReplies: new Set(), // commentIds whose replies are expanded
     };
 
     const DETAIL_MODAL_CSS = `
@@ -7472,6 +7564,107 @@
             flex-shrink: 0;
         }
         .c-foot-item { display: inline-flex; align-items: center; gap: 5px; }
+        .c-act-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 9px;
+            border-radius: 99px;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            background: rgba(255, 255, 255, 0.04);
+            color: var(--text-2, #b9c1d3);
+            font-size: 11px;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            transition: background 0.14s, color 0.14s, border-color 0.14s;
+        }
+        .c-act-btn:hover {
+            background: rgba(139, 92, 246, 0.16);
+            border-color: rgba(139, 92, 246, 0.45);
+            color: #fff;
+        }
+        .c-act-btn.liked {
+            background: rgba(244, 63, 94, 0.16);
+            border-color: rgba(244, 63, 94, 0.5);
+            color: #fda4af;
+        }
+        .c-act-btn.liked svg { fill: #fb7185; stroke: #fb7185; }
+        .c-act-btn.active {
+            background: rgba(139, 92, 246, 0.22);
+            border-color: rgba(139, 92, 246, 0.55);
+            color: #ede9fe;
+        }
+        .c-reply-box {
+            margin-top: 10px;
+            padding: 10px;
+            border-radius: 10px;
+            background: rgba(8, 10, 18, 0.72);
+            border: 1px solid rgba(139, 92, 246, 0.35);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .c-reply-input {
+            width: 100%;
+            min-height: 62px;
+            resize: vertical;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.04);
+            color: #f3f4f6;
+            padding: 8px 10px;
+            font-size: 12.5px;
+            font-family: inherit;
+            outline: none;
+        }
+        .c-reply-input:focus { border-color: rgba(139, 92, 246, 0.7); }
+        .c-reply-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .c-reply-spoiler {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11.5px;
+            color: #b9c1d3;
+            cursor: pointer;
+            user-select: none;
+        }
+        .c-reply-err { font-size: 11.5px; color: #fda4af; }
+        .c-replies-list {
+            margin-top: 9px;
+            padding-top: 8px;
+            border-top: 1px solid rgba(255, 255, 255, 0.07);
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            max-height: 150px;
+            overflow-y: auto;
+        }
+        .c-reply-item {
+            padding: 7px 9px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            font-size: 12px;
+            line-height: 1.4;
+            color: #d1d5db;
+        }
+        .c-reply-item-hd {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            margin-bottom: 3px;
+            font-size: 11px;
+            color: #9ca3af;
+        }
+        .c-reply-item-hd strong { color: #f3f4f6; font-weight: 700; }
         .dm-empty {
             text-align: center;
             padding: 56px 20px;
@@ -7730,9 +7923,171 @@
             true
         );
 
-        detailModalShadow.addEventListener("click", (e) => {
+        let dmDownTarget = null;
+        detailModalShadow.addEventListener("mousedown", (e) => {
+            dmDownTarget = e.target;
+        });
+
+        const stopDmKeyBubble = (e) => {
+            const el = e.target;
+            if (el instanceof Element && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")) {
+                if (e.key === "Escape") {
+                    detailState.replyOpenId = null;
+                    detailState.replyError = "";
+                    renderDetailModal();
+                    e.stopPropagation();
+                    return;
+                }
+                e.stopPropagation();
+            }
+        };
+        detailModalShadow.addEventListener("keydown", stopDmKeyBubble);
+        detailModalShadow.addEventListener("keyup", stopDmKeyBubble);
+        detailModalShadow.addEventListener("keypress", stopDmKeyBubble);
+
+        detailModalShadow.addEventListener("input", (e) => {
+            if (e.target && e.target.id === "tvtc-dm-reply-input") {
+                detailState.replyDraft = e.target.value;
+            }
+        });
+
+        detailModalShadow.addEventListener("change", (e) => {
+            if (e.target && e.target.id === "tvtc-dm-reply-spoiler") {
+                detailState.replySpoiler = Boolean(e.target.checked);
+            }
+        });
+
+        detailModalShadow.addEventListener("click", async (e) => {
             const target = e.target;
             if (!(target instanceof Element)) return;
+
+            const likeBtn = target.closest("[data-dm-like]");
+            if (likeBtn) {
+                e.stopPropagation();
+                if (!isTraktConnected()) return;
+                const cid = Number(likeBtn.getAttribute("data-dm-like"));
+                if (!cid) return;
+                const key = detailCacheKey(detailState.route, detailState.scope, detailState.sort);
+                const entry = detailCommentsCache.get(key);
+                const commentObj = entry?.comments?.find((x) => Number(x.id) === cid);
+                const wasLiked = likedComments.has(cid);
+                if (wasLiked) {
+                    likedComments.delete(cid);
+                    if (commentObj) commentObj.likes = Math.max(0, Number(commentObj.likes || 0) - 1);
+                } else {
+                    likedComments.add(cid);
+                    if (commentObj) commentObj.likes = Number(commentObj.likes || 0) + 1;
+                }
+                saveLikedComments();
+                renderDetailModal();
+                try {
+                    await traktFetch(`/comments/${cid}/like`, { method: wasLiked ? "DELETE" : "POST" });
+                } catch (err) {
+                    if (wasLiked) {
+                        likedComments.add(cid);
+                        if (commentObj) commentObj.likes = Number(commentObj.likes || 0) + 1;
+                    } else {
+                        likedComments.delete(cid);
+                        if (commentObj) commentObj.likes = Math.max(0, Number(commentObj.likes || 0) - 1);
+                    }
+                    saveLikedComments();
+                    renderDetailModal();
+                }
+                return;
+            }
+
+            const replyOpenBtn = target.closest("[data-dm-reply-open]");
+            if (replyOpenBtn) {
+                e.stopPropagation();
+                const cid = Number(replyOpenBtn.getAttribute("data-dm-reply-open"));
+                if (!cid) return;
+                if (detailState.replyOpenId === cid) {
+                    detailState.replyOpenId = null;
+                    detailState.replyError = "";
+                } else {
+                    detailState.replyOpenId = cid;
+                    detailState.replyDraft = "";
+                    detailState.replySpoiler = false;
+                    detailState.replyError = "";
+                }
+                renderDetailModal();
+                detailModalShadow.getElementById("tvtc-dm-reply-input")?.focus();
+                return;
+            }
+
+            if (target.closest("[data-dm-reply-cancel]")) {
+                e.stopPropagation();
+                detailState.replyOpenId = null;
+                detailState.replyDraft = "";
+                detailState.replyError = "";
+                renderDetailModal();
+                return;
+            }
+
+            const replySubmitBtn = target.closest("[data-dm-reply-submit]");
+            if (replySubmitBtn) {
+                e.stopPropagation();
+                const cid = Number(replySubmitBtn.getAttribute("data-dm-reply-submit"));
+                const text = String(detailState.replyDraft || "").trim();
+                const words = text.split(/\s+/).filter(Boolean);
+                if (words.length < 5) {
+                    detailState.replyError = "Trakt requires at least 5 words for a reply.";
+                    renderDetailModal();
+                    return;
+                }
+                detailState.replySending = true;
+                detailState.replyError = "";
+                renderDetailModal();
+                try {
+                    const created = await traktFetch(`/comments/${cid}/replies`, {
+                        method: "POST",
+                        body: JSON.stringify({ comment: text, spoiler: Boolean(detailState.replySpoiler) }),
+                    });
+                    const key = detailCacheKey(detailState.route, detailState.scope, detailState.sort);
+                    const entry = detailCommentsCache.get(key);
+                    const commentObj = entry?.comments?.find((x) => Number(x.id) === cid);
+                    if (commentObj) commentObj.replies = Number(commentObj.replies || 0) + 1;
+                    const cachedRep = detailRepliesCache.get(cid) || { loading: false, error: "", replies: [] };
+                    if (created && typeof created === "object") cachedRep.replies.push(created);
+                    detailRepliesCache.set(cid, cachedRep);
+                    detailState.expandedReplies.add(cid);
+                    detailState.replyOpenId = null;
+                    detailState.replyDraft = "";
+                    detailState.replySpoiler = false;
+                } catch (err) {
+                    detailState.replyError = err?.message || "Could not post reply on Trakt.";
+                } finally {
+                    detailState.replySending = false;
+                    renderDetailModal();
+                }
+                return;
+            }
+
+            const viewRepliesBtn = target.closest("[data-dm-view-replies]");
+            if (viewRepliesBtn) {
+                e.stopPropagation();
+                const cid = Number(viewRepliesBtn.getAttribute("data-dm-view-replies"));
+                if (!cid) return;
+                if (detailState.expandedReplies.has(cid)) {
+                    detailState.expandedReplies.delete(cid);
+                    renderDetailModal();
+                    return;
+                }
+                detailState.expandedReplies.add(cid);
+                const cached = detailRepliesCache.get(cid);
+                if (!cached || (!cached.loading && !cached.replies.length)) {
+                    detailRepliesCache.set(cid, { loading: true, error: "", replies: [] });
+                    renderDetailModal();
+                    try {
+                        const reps = await traktFetch(`/comments/${cid}/replies?extended=full&limit=25`);
+                        detailRepliesCache.set(cid, { loading: false, error: "", replies: Array.isArray(reps) ? reps : [] });
+                    } catch (err) {
+                        detailRepliesCache.set(cid, { loading: false, error: err?.message || "Failed to load replies", replies: [] });
+                    }
+                }
+                renderDetailModal();
+                return;
+            }
 
             if (target.closest("[data-dm-close-lb]")) {
                 e.stopPropagation();
@@ -7829,7 +8184,9 @@
                 return;
             }
 
-            if (target.hasAttribute("data-dm-close") || target.closest("button[data-dm-close]")) {
+            const isDmBackdrop = target.classList.contains("dm-backdrop") && dmDownTarget === target;
+            const isDmCloseBtn = Boolean(target.closest("button[data-dm-close]"));
+            if (isDmBackdrop || isDmCloseBtn) {
                 e.stopPropagation();
                 closeDetailCommentsModal();
             }
@@ -7976,9 +8333,51 @@
                                     </div>
 
                                     <div class="c-foot">
-                                        <span class="c-foot-item">${ICONS.heart}<span>${formatNum(c.likes || 0)}</span></span>
-                                        ${c.replies ? `<span class="c-foot-item">${ICONS.comment}<span>${formatNum(c.replies)}</span></span>` : ""}
+                                        <button type="button" class="c-act-btn ${likedComments.has(Number(c.id)) ? "liked" : ""}" data-dm-like="${Number(c.id) || 0}" title="${likedComments.has(Number(c.id)) ? "Unlike" : "Like comment"}">
+                                            ${ICONS.heart}<span>${formatNum(c.likes || 0)}</span>
+                                        </button>
+                                        <button type="button" class="c-act-btn ${detailState.replyOpenId === Number(c.id) ? "active" : ""}" data-dm-reply-open="${Number(c.id) || 0}" title="Reply on Trakt">
+                                            ${ICONS.comment}<span>Reply</span>
+                                        </button>
+                                        ${
+                                            c.replies
+                                                ? `<button type="button" class="c-act-btn ${detailState.expandedReplies.has(Number(c.id)) ? "active" : ""}" data-dm-view-replies="${Number(c.id) || 0}">
+                                                    <span>${detailState.expandedReplies.has(Number(c.id)) ? "Hide" : "View"} ${formatNum(c.replies)} ${Number(c.replies) === 1 ? "reply" : "replies"}</span>
+                                                </button>`
+                                                : ""
+                                        }
                                     </div>
+                                    ${
+                                        detailState.replyOpenId === Number(c.id)
+                                            ? `<div class="c-reply-box">
+                                                <textarea id="tvtc-dm-reply-input" class="c-reply-input" placeholder="Write a reply on Trakt (at least 5 words)...">${escapeHtml(detailState.replyDraft || "")}</textarea>
+                                                ${detailState.replyError ? `<div class="c-reply-err">${escapeHtml(detailState.replyError)}</div>` : ""}
+                                                <div class="c-reply-bar">
+                                                    <label class="c-reply-spoiler"><input id="tvtc-dm-reply-spoiler" type="checkbox" ${detailState.replySpoiler ? "checked" : ""} /> Spoiler</label>
+                                                    <div style="display:flex;gap:6px;">
+                                                        <button type="button" class="c-act-btn" data-dm-reply-cancel="1">Cancel</button>
+                                                        <button type="button" class="c-act-btn active" data-dm-reply-submit="${Number(c.id) || 0}" ${detailState.replySending ? "disabled" : ""}>${detailState.replySending ? "Posting…" : "Post Reply"}</button>
+                                                    </div>
+                                                </div>
+                                            </div>`
+                                            : ""
+                                    }
+                                    ${
+                                        detailState.expandedReplies.has(Number(c.id))
+                                            ? (() => {
+                                                  const repState = detailRepliesCache.get(Number(c.id));
+                                                  if (!repState || repState.loading) return `<div class="c-replies-list"><div class="c-reply-item">Loading replies…</div></div>`;
+                                                  if (repState.error) return `<div class="c-replies-list"><div class="c-reply-item">${escapeHtml(repState.error)}</div></div>`;
+                                                  if (!repState.replies.length) return `<div class="c-replies-list"><div class="c-reply-item">No replies yet.</div></div>`;
+                                                  return `<div class="c-replies-list">${repState.replies
+                                                      .map((rp) => {
+                                                          const ru = rp.user?.name || rp.user?.username || "Trakt User";
+                                                          return `<div class="c-reply-item"><div class="c-reply-item-hd"><strong>${escapeHtml(ru)}</strong><span>${escapeHtml(formatRelativeAgo(rp.created_at))}</span></div><div>${escapeHtml(rp.comment || "")}</div></div>`;
+                                                      })
+                                                      .join("")}</div>`;
+                                              })()
+                                            : ""
+                                    }
                                 </div>
                             `;
                         })
@@ -7988,6 +8387,7 @@
         }
 
         const wasVisible = Boolean(detailModalShadow.querySelector(".dm-backdrop.visible"));
+        const prevDmScroll = detailModalShadow.querySelector(".dm-body")?.scrollTop ?? null;
         detailModalShadow.innerHTML = `
             <style>${DETAIL_MODAL_CSS}</style>
             <div class="dm-backdrop ${wasVisible ? "visible" : ""}" data-dm-close="1">
@@ -8040,6 +8440,10 @@
         `;
 
         hydratePendingCurtainMedia(detailModalShadow);
+        if (prevDmScroll !== null) {
+            const db = detailModalShadow.querySelector(".dm-body");
+            if (db) db.scrollTop = prevDmScroll;
+        }
         if (!wasVisible) {
             requestAnimationFrame(() => {
                 const bd = detailModalShadow?.querySelector(".dm-backdrop");
