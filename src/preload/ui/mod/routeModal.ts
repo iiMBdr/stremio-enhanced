@@ -1,9 +1,15 @@
 const STYLE_ID = "imberio-route-modal-css";
 const HEADER_HOST_ID = "imberio-rm-header-host";
+const POPUP_PLUGIN_ID = "PopupPanels.plugin.js";
 
 let initialized = false;
 let lastNonModalHash = "#/";
 let downOnBackdrop = false;
+
+export function isPopupPanelsEnabled(): boolean {
+    if (Boolean(document.getElementById(POPUP_PLUGIN_ID))) return true;
+    return Boolean((window as unknown as { __imberioPopupPanelsEnabled?: boolean }).__imberioPopupPanelsEnabled);
+}
 
 const ICON_ADDONS = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>`;
 const ICON_SETTINGS = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -244,16 +250,31 @@ function ensureModalHeader(routeType: "addons" | "settings"): void {
 }
 
 function syncRouteModalState(): void {
+    const enabled = isPopupPanelsEnabled();
+    if (!enabled) {
+        document.getElementById(STYLE_ID)?.remove();
+        document.documentElement.classList.remove("imberio-route-modal-active");
+        delete document.documentElement.dataset.imberioRouteModal;
+        document.querySelectorAll(`#${HEADER_HOST_ID}`).forEach((el) => el.remove());
+        if (location.hash && !getModalRouteType(location.hash)) {
+            lastNonModalHash = location.hash;
+        }
+        return;
+    }
+
+    injectRouteModalStyles();
     const routeType = getModalRouteType(location.hash);
     if (routeType) {
         document.documentElement.classList.add("imberio-route-modal-active");
         document.documentElement.dataset.imberioRouteModal = routeType;
         ensureModalHeader(routeType);
         setTimeout(() => {
+            if (!isPopupPanelsEnabled()) return;
             const cur = getModalRouteType(location.hash);
             if (cur) ensureModalHeader(cur);
         }, 120);
         setTimeout(() => {
+            if (!isPopupPanelsEnabled()) return;
             const cur = getModalRouteType(location.hash);
             if (cur) ensureModalHeader(cur);
         }, 420);
@@ -269,13 +290,20 @@ export function setupRouteModals(): void {
     if (initialized) return;
     initialized = true;
 
-    injectRouteModalStyles();
     if (!getModalRouteType(location.hash) && location.hash) {
         lastNonModalHash = location.hash;
     }
     syncRouteModalState();
 
     window.addEventListener("hashchange", syncRouteModalState);
+    window.addEventListener("imberio:popup-panels-changed", syncRouteModalState);
+    window.addEventListener("imberio:plugins-changed", (e: Event) => {
+        const detail = (e as CustomEvent<{ pluginName?: string; loaded?: boolean }>).detail;
+        if (detail?.pluginName === POPUP_PLUGIN_ID && detail.loaded === false) {
+            (window as unknown as { __imberioPopupPanelsEnabled?: boolean }).__imberioPopupPanelsEnabled = false;
+        }
+        syncRouteModalState();
+    });
 
     window.addEventListener("mousedown", (e) => {
         if (!document.documentElement.classList.contains("imberio-route-modal-active")) {

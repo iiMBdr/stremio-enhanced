@@ -8,7 +8,7 @@ import logger from "../../utils/logger";
 import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
 import { modController } from "../ui/mod/modController";
 import { openPluginsModal } from "../ui/mod/pluginsModal";
-import { setupRouteModals } from "../ui/mod/routeModal";
+import { setupRouteModals, isPopupPanelsEnabled } from "../ui/mod/routeModal";
 import { setupPluginUpdateBadge } from "../ui/mod/pluginUpdateBadge";
 import { getPluginIcon } from "../../utils/icons";
 
@@ -150,8 +150,12 @@ function injectAccountMenuPluginsItem(): void {
             // Close the account dropdown smoothly
             document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
             document.body.click();
-            // Open standalone Plugins popup overlay right over the current page
-            openPluginsModal();
+            // Open standalone Plugins popup when Popup Panels plugin is enabled, otherwise default Settings -> Plugins
+            if (isPopupPanelsEnabled()) {
+                openPluginsModal();
+            } else {
+                location.hash = "#/settings/enhanced/plugins";
+            }
         });
 
         parent.insertBefore(pluginsEl, el);

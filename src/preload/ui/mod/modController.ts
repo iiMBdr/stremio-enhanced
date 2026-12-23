@@ -119,6 +119,7 @@ export const modController = {
             enabledPlugins.push(pluginName);
             localStorage.setItem(STORAGE_KEYS.ENABLED_PLUGINS, JSON.stringify(enabledPlugins));
         }
+        window.dispatchEvent(new CustomEvent("imberio:plugins-changed", { detail: { pluginName, loaded: true } }));
         logger.info(`Plugin ${pluginName} loaded!`);
     },
     
@@ -129,6 +130,7 @@ export const modController = {
         enabledPlugins = enabledPlugins.filter((x: string) => x !== pluginName);
         localStorage.setItem(STORAGE_KEYS.ENABLED_PLUGINS, JSON.stringify(enabledPlugins));
         
+        window.dispatchEvent(new CustomEvent("imberio:plugins-changed", { detail: { pluginName, loaded: false } }));
         logger.info(`Plugin ${pluginName} unloaded!`);
     },
 

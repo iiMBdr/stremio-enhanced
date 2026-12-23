@@ -7,6 +7,7 @@ import { FILE_EXTENSIONS } from "../../../constants";
 import { getPluginIcon } from "../../../utils/icons";
 import { getLogger } from "../../../utils/logger";
 import { openPluginsModal } from "./pluginsModal";
+import { isPopupPanelsEnabled } from "./routeModal";
 
 const logger = getLogger("PluginUpdateBadge");
 
@@ -546,7 +547,11 @@ export function renderPluginUpdateBadgeUI(): void {
         e.stopPropagation();
         badgeState.drawerOpen = false;
         renderPluginUpdateBadgeUI();
-        openPluginsModal();
+        if (isPopupPanelsEnabled()) {
+            openPluginsModal();
+        } else {
+            location.hash = "#/settings/enhanced/plugins";
+        }
     });
     shadow.querySelector("[data-pupd-all]")?.addEventListener("click", (e) => {
         e.stopPropagation();
