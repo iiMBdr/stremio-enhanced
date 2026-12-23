@@ -111,11 +111,26 @@ jobs:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: "iMBerio v${{ steps.tag.outputs.version }}"
           body: |
-            ### iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr)
-            - Added native **Plugins** shortcut directly above **Addons** in the account menu.
-            - In-app **Plugins → Refresh** update checker with **What's New** changelog preview & 1-click **Update & Reload** (no silent auto-updates, no need to close iMBerio).
-            - Integrated **TVTime Calendar** & **StremioSync** in the Plugin Hub.
-            - Runs `server.js` directly inside iMBerio (single tray icon, no separate `StremioService` window).
+            ## iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr)
+
+            ### App & Plugin Manager
+            - **Native `Plugins` Menu Shortcut**: Added an official-styled **Plugins** button right above **Addons** in the top-right account menu.
+            - **Manual In-App Plugin Updates**: Disabled silent auto-updates — click **Refresh** in **Plugins** to check for updates, preview **What's New** before updating, and click **Update & Reload** without closing iMBerio.
+            - **Embedded Streaming Server**: Runs `server.js` directly inside iMBerio (single tray icon, no separate `StremioService` window).
+            - **Upstream Sync**: Includes PiP support, General / Streaming Server / Client Updates tabs, and stability improvements.
+
+            ### TVTime Calendar (`v2.9.8`)
+            - **Upcoming View Switcher**: Switch between **`By Episode`** and **`By Show`** (collapsible show cards with dynamic episode/show counters).
+            - **Custom & Tier Lists**: Build `S / A / B / C` Tier Lists or custom named lists with green/purple/red status progress bars and color status filters.
+            - **Reorderable Stats Layout**: Drag & drop or use `Top` / `▲` / `▼` in **Arrange Layout** to customize your Stats page order.
+            - **Show Progress Bars**: 100% completed (green), watching progress (purple), and Dropped (red, synced with Trakt) — with **Season 0 Specials excluded everywhere** and strict real-watch thresholds.
+            - **Trakt Comments**: Default to episode comments when opened from an episode, **Like**, **Reply**, **View Replies**, and **Write Comment** with optional Image/GIF URLs.
+
+            ### StremioSync (`v1.9.0`)
+            - **Custom Profile Photo**: Upload your own profile photo from **Manage Profiles** or **Friends** — replaces your avatar across iMBerio and syncs to friends.
+            - **Real-Time Online / Offline**: Instant presence updates on launch and exit.
+            - **Offline Friend Stats**: Background encrypted snapshot sync so you can view your friends' last-synced Stats & Lists even when they're offline.
+            - **Polished Friends List**: Cleaner cards, removed `Now Watching` clutter, and moved `Remove Friend` safely inside the `⋯` menu.
           files: |
             release-artifacts/*.exe
             release-artifacts/*.zip
