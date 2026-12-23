@@ -1,3 +1,4 @@
+import { shell } from "electron";
 import Helpers from "../../../utils/Helpers";
 import { MetaData } from "../../../interfaces/MetaData";
 import { getPluginItemTemplate } from "../../../components/plugin-item/pluginItem";
@@ -5,6 +6,7 @@ import { getThemeItemTemplate } from "../../../components/theme-item/themeItem";
 import { getLogger } from "../../../utils/logger";
 import { SELECTORS, CLASSES, STORAGE_KEYS, FILE_EXTENSIONS, ENHANCED_ROUTE } from "../../../constants";
 import { settingsAPI } from "../../api/settings";
+import { applyThemeAPI } from "../../api/applyTheme";
 import { modController } from "../mod/modController";
 import { sortModList } from "../mod/modBrowser";
 import { SETTINGS_STYLES, SETTINGS_STYLE_ID } from "./settingsStyles";
@@ -16,6 +18,8 @@ import { isChapterMarkersEnabled, setChapterMarkersEnabledState } from "../playe
 import { setShaderControlsState, syncShaderSettingsUI } from "../player/shaderControls";
 import { SUBTITLE_SIZE_STEP_PRESETS, setSubtitleSizeStepState } from "../player/subtitleSizeControl";
 import { buildControllerCategoryContent } from "./controllerSettings";
+import { buildGeneralCategoryContent } from "./generalSettings";
+import { buildServerCategoryContent } from "./serverSettings";
 import { buildUpdatesCategoryContent } from "./updatesSettings";
 import { settingsSearch } from "./settingsSearch";
 
@@ -309,6 +313,54 @@ function buildPlayerCategoryContent(category: HTMLElement): void {
     `;
     category.appendChild(statsOption);
 
+    // Custom MPV config path
+    const mpvConfigOption = document.createElement("div");
+    mpvConfigOption.id = "mpvConfigLocationRow";
+    mpvConfigOption.className = "enhanced-option";
+    mpvConfigOption.innerHTML = `
+        <div class="enhanced-option-heading">
+            <div class="enhanced-option-label">Custom MPV config</div>
+            <div class="enhanced-option-description">Path to custom mpv.conf file (takes effect after restarting the application).</div>
+        </div>
+        <div class="enhanced-option-input-group">
+            <input id="mpvConfigLocationInput" type="text" class="enhanced-text-input"
+                placeholder="Path to custom mpv.conf" spellcheck="false" autocomplete="off" />
+            <div id="mpvConfigLocationBrowseBtn" tabindex="0" role="button" title="Browse"
+                class="${CLASSES.BUTTON} ${CLASSES.BUTTON_CONTAINER} button">Browse</div>
+        </div>
+    `;
+    const mpvConfigInput = mpvConfigOption.querySelector<HTMLInputElement>("#mpvConfigLocationInput");
+    const mpvConfigBrowseBtn = mpvConfigOption.querySelector<HTMLElement>("#mpvConfigLocationBrowseBtn");
+    const commitMpvConfigPath = () => {
+        if (!mpvConfigInput) return;
+        const value = mpvConfigInput.value.trim();
+        mpvConfigInput.value = value;
+        mpvPlayerAPI.setMpvConfigLocation(value).catch(() => {});
+    };
+    mpvConfigInput?.addEventListener("change", commitMpvConfigPath);
+    mpvConfigInput?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            commitMpvConfigPath();
+            mpvConfigInput.blur();
+        }
+    });
+    const onBrowseMpvConfig = () => {
+        mpvPlayerAPI.browseMpvConfigFile().then((selected) => {
+            if (selected && mpvConfigInput) {
+                mpvConfigInput.value = selected;
+            }
+        }).catch(() => {});
+    };
+    mpvConfigBrowseBtn?.addEventListener("click", onBrowseMpvConfig);
+    mpvConfigBrowseBtn?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onBrowseMpvConfig();
+        }
+    });
+    category.appendChild(mpvConfigOption);
+
     // Upscaling & GLSL Shaders subsection
     category.appendChild(createSub("Upscaling & GLSL Shaders"));
     const shadersGrid = document.createElement("div");
@@ -323,6 +375,9 @@ function buildPlayerCategoryContent(category: HTMLElement): void {
         syncInterpUI(Boolean(prefs.frameInterpolation));
         if (aspectSelect && prefs.aspectRatio) {
             aspectSelect.value = prefs.aspectRatio;
+        }
+        if (mpvConfigInput && typeof prefs.mpvConfigLocation === "string") {
+            mpvConfigInput.value = prefs.mpvConfigLocation;
         }
         if (subStepSelect && typeof prefs.subSizeStep === "number") {
             setSubtitleSizeStepState(prefs.subSizeStep);
@@ -362,6 +417,33 @@ let navGroupConfig: { title: string; items: NavItem[] } | null = null;
 let navObserver: MutationObserver | null = null;
 let observedSettingsContent: Element | null = null;
 
+function createDeveloperFooter(attrName: string, groupClass?: string, labelClass?: string): HTMLElement {
+    const group = document.createElement("div");
+    if (groupClass) {
+        group.className = groupClass;
+    }
+    group.setAttribute(attrName, "footer");
+
+    const label = document.createElement("div");
+    label.className = labelClass || "label-Wehn8";
+    label.appendChild(document.createTextNode("Developed by:"));
+
+    const link = document.createElement("a");
+    link.href = "https://github.com/REVENGE977";
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.className = "enhanced-nav-footer-link";
+    link.textContent = "REVENGE977";
+    link.addEventListener("click", (e) => {
+        e.preventDefault();
+        shell.openExternal("https://github.com/REVENGE977").catch(() => {});
+    });
+
+    label.appendChild(link);
+    group.appendChild(label);
+    return group;
+}
+
 function injectDesktopNav(title: string, items: NavItem[]): boolean {
     const nav = document.querySelector(SELECTORS.NAV_MENU);
     if (!nav || nav.querySelector("[data-enhanced-nav]")) return false;
@@ -398,6 +480,7 @@ function injectDesktopNav(title: string, items: NavItem[]): boolean {
     }
 
     nav.insertBefore(group, groups[groups.length - 1]);
+    nav.appendChild(createDeveloperFooter("data-enhanced-nav", classOf(sampleGroup), classOf(sampleGroup.firstElementChild)));
     return true;
 }
 
@@ -470,6 +553,7 @@ function injectHubNav(title: string, items: NavItem[]): boolean {
         hub.appendChild(label);
         hub.appendChild(card);
     }
+    hub.appendChild(createDeveloperFooter("data-enhanced-hub-nav", undefined, classOf(sampleLabel)));
     return true;
 }
 
@@ -629,7 +713,7 @@ export const settingsBuilder = {
     },
 
     /**
-     * Add a category to a page, styled like Stremio's own sections.
+     * Add a category (Themes, Plugins, Player, Controller, General, Streaming Server, Client Updates) to a page, styled like Stremio's own sections.
      * The category's icon is shown on its sidebar item instead.
      */
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -657,6 +741,14 @@ export const settingsBuilder = {
             if (key === "themes") {
                 const themesList = document.createElement("div");
                 themesList.id = "enhanced-themes-list";
+                themesList.addEventListener("click", (e) => {
+                    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-theme-file]");
+                    const fileName = target?.getAttribute("data-theme-file");
+                    if (fileName) {
+                        const targetTheme = localStorage.getItem(STORAGE_KEYS.CURRENT_THEME) === fileName ? "Default" : fileName;
+                        void applyThemeAPI.applyTheme(targetTheme);
+                    }
+                });
                 category.appendChild(themesList);
             } else if (key === "plugins") {
                 const pluginsList = document.createElement("div");
@@ -666,6 +758,10 @@ export const settingsBuilder = {
                 buildPlayerCategoryContent(category);
             } else if (key === "controller") {
                 buildControllerCategoryContent(category);
+            } else if (key === "general") {
+                buildGeneralCategoryContent(category);
+            } else if (key === "server") {
+                buildServerCategoryContent(category);
             } else if (key === "updates") {
                 buildUpdatesCategoryContent(category);
             }

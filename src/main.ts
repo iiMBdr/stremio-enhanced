@@ -13,16 +13,18 @@ import { BrowserWindow, ipcMain, Menu, MenuItemConstructorOptions } from "electr
 import StreamingServer from "./utils/StreamingServer";
 import StremioService from "./utils/StremioService";
 import { WindowStateManager } from "./utils/WindowState";
-import { isWindowFullscreen, onWindowFullscreenChange, setWindowFullscreen } from "./utils/WindowFullscreen";
+import { isWindowFullscreen, setWindowFullscreen } from "./utils/WindowFullscreen";
 import { setupPluginSettingsAPI } from "./controllers/api/SettingsApiController";
 import { setupPluginAlertAPI } from "./controllers/api/AlertApiController";
-import { setupWindowControls } from "./controllers/windowController";
+import { attachWindowControls, initWindowControlsIPC } from "./controllers/windowController";
 import { setupWindowTransparency } from "./controllers/transparencyController";
 import { gpuController } from "./controllers/gpuController";
 import { externalPlayerController, openExternalUrlOrPlaylist } from "./controllers/externalPlayerController";
 import { mpvPlayerController } from "./controllers/mpvPlayerController";
-import { setupServiceController, terminateStremioServiceIfEnabled } from "./controllers/serviceController";
+import { pipController } from "./controllers/pipController";
+import { setupServiceController, isAutokillServiceEnabled, terminateStremioServiceIfEnabled } from "./controllers/serviceController";
 import { downloadController } from "./controllers/downloadController";
+import DownloadLibrary from "./utils/DownloadLibrary";
 import { trayController, resolveAppIconPath } from "./controllers/trayController";
 import { gamepadController } from "./controllers/gamepadController";
 import { subtitleProxyController } from "./controllers/subtitleProxyController";
@@ -149,7 +151,7 @@ function setupMacApplicationMenu(): void {
 }
 
 async function createWindow() {
-    const windowState = new WindowStateManager();
+    const windowState = new WindowStateManager(() => pipController.isPipActive());
     const bounds = windowState.getBounds();
 
     mainWindow = new BrowserWindow({
@@ -183,11 +185,11 @@ async function createWindow() {
         transparent: transparencyEnabled,
         hasShadow: !transparencyEnabled,
         accentColor: false,
-        ...(transparencyEnabled ? { visualEffectState: "active" as const } : {}),
         backgroundColor: transparencyEnabled ? "#00000000" : "#0c0b11",
     });
 
     windowState.manage(mainWindow);
+    pipController.attachWindow(mainWindow);
     mpvPlayerController.attachWindow(mainWindow);
     subtitleProxyController.installWebRequestHook(mainWindow.webContents.session);
     mainWindow.setMenu(null);
@@ -199,9 +201,7 @@ async function createWindow() {
     mainWindow.loadURL(URLS.STREMIO_WEB);
 
     if (transparencyEnabled) {
-        onWindowFullscreenChange(mainWindow, (isFullscreen) => {
-            mainWindow?.webContents.send(IPC_CHANNELS.FULLSCREEN_CHANGED, isFullscreen);
-        });
+        attachWindowControls(mainWindow);
 
         mainWindow.webContents.on('did-finish-load', () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
@@ -227,18 +227,46 @@ async function createWindow() {
     mainWindow.on('close', (event) => {
         if (!trayController.isAppQuitting() && trayController.isCloseToTrayEnabled()) {
             event.preventDefault();
-            mainWindow?.hide();
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                if (process.platform === 'darwin' && isWindowFullscreen(mainWindow)) {
+                    const winToHide = mainWindow;
+                    if (winToHide.isFullScreen()) {
+                        let hidden = false;
+                        const hideWindow = () => {
+                            if (hidden) return;
+                            hidden = true;
+                            if (!winToHide.isDestroyed() && !trayController.isAppQuitting()) {
+                                winToHide.hide();
+                            }
+                        };
+                        const timer = setTimeout(hideWindow, 1000);
+                        winToHide.once('leave-full-screen', () => {
+                            clearTimeout(timer);
+                            hideWindow();
+                        });
+                        setWindowFullscreen(winToHide, false);
+                    } else {
+                        setWindowFullscreen(winToHide, false);
+                        winToHide.hide();
+                    }
+                } else {
+                    mainWindow.hide();
+                }
+            }
         }
     });
 
     mainWindow.on('closed', () => {
         mainWindow = null;
         StreamingServer.stop();
-        terminateStremioServiceIfEnabled();
+        if (process.platform !== 'darwin') {
+            terminateStremioServiceIfEnabled();
+        }
     });
 }
 
 app.on("ready", async () => {
+    if (!gotLock) return;
     logger.info("Enhanced version: v" + Updater.getCurrentVersion());
     logger.info("Running on NodeJS version: " + process.version);
     logger.info("Running on Electron version: v" + process.versions.electron);
@@ -266,7 +294,7 @@ app.on("ready", async () => {
 
     if (!process.argv.includes("--no-stremio-server")) {
         if (!await StremioService.isProcessRunning()) {
-            // Single-app embedded mode: always run server.js directly inside Stremio Enhanced
+            // Single-app embedded mode: always run server.js directly inside iMBerio
             // (never launches a separate StremioService app or second tray icon!)
             await useServerJS();
         } else {
@@ -289,8 +317,9 @@ app.on("ready", async () => {
         escExitFullscreenEnabled = Boolean(enabled);
     });
     setupMacApplicationMenu();
+    pipController.initIPC();
     createWindow();
-    if (transparencyEnabled) setupWindowControls();
+    if (transparencyEnabled) initWindowControlsIPC();
     setupWindowTransparency(transparencyFlagPath);
     gpuController.initIPC(userDataPath);
     externalPlayerController.initIPC();
@@ -336,6 +365,8 @@ async function useServerJS() {
     }
 }
 
+let quitCleanupDone = false;
+
 app.on("before-quit", (event) => {
     if (process.platform !== "darwin" && !trayController.isAppQuitting() && trayController.isCloseToTrayEnabled() && mainWindow && !mainWindow.isDestroyed()) {
         event.preventDefault();
@@ -348,7 +379,15 @@ app.on("before-quit", (event) => {
     gamepadController.destroy();
     subtitleProxyController.stop();
     StreamingServer.stop();
-    terminateStremioServiceIfEnabled();
+    DownloadLibrary.stop();
+
+    if (!quitCleanupDone && isAutokillServiceEnabled()) {
+        event.preventDefault();
+        quitCleanupDone = true;
+        Promise.resolve(terminateStremioServiceIfEnabled()).finally(() => {
+            app.exit(0);
+        });
+    }
 });
 
 app.on("window-all-closed", () => {

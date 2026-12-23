@@ -10,11 +10,9 @@
     </div>
     <div class="buttons-container-g0xXr" style="width: auto;">
         <div class="action-buttons-container-xMVmz">
-            <div tabindex="0" role="button" class="{{ buttonClass }} button-container-zVLH6" onclick="StremioEnhancedAPI.applyTheme(localStorage.getItem('currentTheme') === '{{ fileName }}' ? 'Default' : '{{ fileName }}')" id="{{ fileName }}">
+            <div tabindex="0" role="button" class="{{ buttonClass }} {{ disabled }} button-container-zVLH6" data-theme-file="{{ fileName }}" id="{{ fileName }}">
                 <div class="label-OnWh2" style="color: white; font-weight: bold;">{{ label }}</div>
             </div>
-
-            <button type="button" class="enhanced-remove-mod" data-remove-mod="{{ fileName }}" title="Delete theme">Delete</button>
 
             <div tabindex="0" role="button" class="install-button-container-yfcq5 button-container-zVLH6" style="background-color: #f5bf42; display: none;" id="{{ fileName }}-update">
                 <div class="label-OnWh2">Update</div>

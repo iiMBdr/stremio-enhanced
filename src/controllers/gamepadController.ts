@@ -1,3 +1,4 @@
+import * as path from "path";
 import { BrowserWindow, ipcMain } from "electron";
 import { IPC_CHANNELS } from "../constants";
 import {
@@ -33,6 +34,13 @@ interface OpenedDevice {
     // Ignore any axis/button that is already active on open until it first returns to rest.
     saturatedInitialAxes: Set<number>;
     stuckInitialButtons: Set<number>;
+    // @kmamal/sdl maps GameController triggers through joystick::mapAxisValue using the raw
+    // joystick axis initial state. On Linux evdev (SteamOS / Steam Virtual Gamepad / Xbox / etc.),
+    // raw trigger axes have initial = -32768 while SDL_GameControllerGetAxis returns 0 at rest,
+    // yielding (0 - (-32768)) / 65535 = +0.5000076 at rest (which trips BUTTON_PRESS_THRESHOLD=0.5).
+    // Track each trigger's resting baseline and rescale [baseline..1] -> [0..1].
+    ltBaseline: number;
+    rtBaseline: number;
 }
 
 let getWindowFn: (() => BrowserWindow | null) | null = null;
@@ -118,17 +126,34 @@ function clampAxis(val: unknown): number {
     return Math.max(-1, Math.min(1, val));
 }
 
-function readSdlControllerState(inst: any): { buttons: ControllerButtonsState; axes: ControllerAxesState } {
+function clampTriggerRaw(val: unknown): number {
+    if (typeof val !== "number" || !Number.isFinite(val)) return 0;
+    return Math.max(0, Math.min(1, val));
+}
+
+function normalizeTrigger(raw: unknown, baseline: number): { value: number; nextBaseline: number } {
+    const clamped = clampTriggerRaw(raw);
+    const nextBaseline = clamped < baseline ? (clamped < 0.02 ? 0 : clamped) : baseline;
+    const span = 1 - nextBaseline;
+    if (span <= 0.05) {
+        return { value: 0, nextBaseline };
+    }
+    const value = Math.max(0, Math.min(1, (clamped - nextBaseline) / span));
+    return { value, nextBaseline };
+}
+
+function readSdlControllerState(
+    entry: OpenedDevice
+): { buttons: ControllerButtonsState; axes: ControllerAxesState } {
     // Read internal _buttons/_axes directly to avoid re-entrant Globals.events.poll()
     // inside SDL event callbacks (which causes stack overflow / dropped release events).
+    const inst = entry.instance;
     const b = inst?._buttons || {};
     const a = inst?._axes || {};
-    const ltVal = typeof a.leftTrigger === "number" && Number.isFinite(a.leftTrigger)
-        ? Math.max(0, Math.min(1, a.leftTrigger))
-        : 0;
-    const rtVal = typeof a.rightTrigger === "number" && Number.isFinite(a.rightTrigger)
-        ? Math.max(0, Math.min(1, a.rightTrigger))
-        : 0;
+    const ltNorm = normalizeTrigger(a.leftTrigger, entry.ltBaseline);
+    entry.ltBaseline = ltNorm.nextBaseline;
+    const rtNorm = normalizeTrigger(a.rightTrigger, entry.rtBaseline);
+    entry.rtBaseline = rtNorm.nextBaseline;
 
     const buttons: ControllerButtonsState = {
         a: b.a ? 1 : 0,
@@ -137,8 +162,8 @@ function readSdlControllerState(inst: any): { buttons: ControllerButtonsState; a
         y: b.y ? 1 : 0,
         lb: b.leftShoulder ? 1 : 0,
         rb: b.rightShoulder ? 1 : 0,
-        lt: ltVal,
-        rt: rtVal,
+        lt: ltNorm.value,
+        rt: rtNorm.value,
         select: b.back ? 1 : 0,
         start: b.start ? 1 : 0,
         l3: b.leftStick ? 1 : 0,
@@ -259,7 +284,7 @@ function emitDeviceState(entry: OpenedDevice, immediate = false): void {
 
     const now = Date.now();
     const { buttons, axes } = entry.kind === "controller"
-        ? readSdlControllerState(entry.instance)
+        ? readSdlControllerState(entry)
         : readSdlJoystickState(
             entry.instance,
             entry.info.glyphStyle,
@@ -340,10 +365,17 @@ function openSdlDevice(device: any, kind: "controller" | "joystick"): void {
 
         const saturatedInitialAxes = new Set<number>();
         const stuckInitialButtons = new Set<number>();
-        if (kind === "joystick") {
+        let ltBaseline = 0;
+        let rtBaseline = 0;
+        if (kind === "controller") {
+            const rawLt = clampTriggerRaw(instance?._axes?.leftTrigger);
+            const rawRt = clampTriggerRaw(instance?._axes?.rightTrigger);
+            ltBaseline = rawLt >= 0.02 ? rawLt : 0;
+            rtBaseline = rawRt >= 0.02 ? rawRt : 0;
+        } else if (kind === "joystick") {
             if (Array.isArray(instance?._axes)) {
                 for (let i = 0; i < Math.min(4, instance._axes.length); i++) {
-                    if (Math.abs(clampAxis(instance._axes[i])) > 0.85) {
+                    if (Math.abs(clampAxis(instance._axes[i])) > 0.45) {
                         saturatedInitialAxes.add(i);
                     }
                 }
@@ -367,6 +399,8 @@ function openSdlDevice(device: any, kind: "controller" | "joystick"): void {
             lastButtonsJson: "",
             saturatedInitialAxes,
             stuckInitialButtons,
+            ltBaseline,
+            rtBaseline,
         };
 
         openedDevices.set(key, entry);
@@ -472,9 +506,58 @@ function onJoystickRemoved(event: any): void {
     closeOpenedDevice(deviceKey(device, "joystick"), true);
 }
 
+const STALE_SDL_INSTANCE_ERROR = /SDL_(?:GameController|Joystick)FromInstanceID\(\d+\)/i;
+
+function isStaleSdlInstanceError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err ?? "");
+    return STALE_SDL_INSTANCE_ERROR.test(msg);
+}
+
+/**
+ * Work around @kmamal/sdl 0.11.x throwing uncaught exceptions from its internal
+ * `setInterval` poll loop when a controller disconnects while stale events remain
+ * in the same SDL_PollEvent batch (or when closing an already-invalidated handle).
+ * Because @kmamal/sdl's `poll()` has no try/finally, a single throw also leaves its
+ * `polling` flag stuck `true` forever, breaking subsequent disconnect/reconnect events.
+ */
+function patchSdlBindings(): void {
+    try {
+        const sdlEntry = require.resolve("@kmamal/sdl");
+        const bindingsPath = path.join(path.dirname(sdlEntry), "bindings.js");
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const bindings = require(bindingsPath);
+        if (!bindings || typeof bindings !== "object") return;
+
+        for (const method of ["events_poll", "controller_close", "joystick_close"] as const) {
+            const orig = bindings[method];
+            if (typeof orig !== "function" || orig.__stremioEnhancedPatched) continue;
+
+            const wrapped = function (this: unknown, ...args: unknown[]) {
+                try {
+                    return orig.apply(this, args);
+                } catch (err) {
+                    if (isStaleSdlInstanceError(err)) {
+                        logger.warn(`Ignored stale SDL instance error in ${method}: ${err}`);
+                        return undefined;
+                    }
+                    throw err;
+                }
+            };
+            (wrapped as any).__stremioEnhancedPatched = true;
+            bindings[method] = wrapped;
+        }
+    } catch (err) {
+        logger.warn(`Could not patch @kmamal/sdl bindings: ${err}`);
+    }
+}
+
 function ensureSdlLoaded(): boolean {
     if (sdlModule) return true;
     try {
+        // Patch @kmamal/sdl's native bindings BEFORE loading the module so its
+        // internal poll timer uses the guarded wrappers from the very first tick.
+        patchSdlBindings();
+
         // Lazy-load @kmamal/sdl only when Enhanced Controller Support is turned ON.
         // SDL2 automatically respects Steam's SDL_GAMECONTROLLERCONFIG and
         // SDL_GAMECONTROLLER_IGNORE_DEVICES env vars (critical for Gamescope / Steam Input).
@@ -518,6 +601,13 @@ function scanAndOpenExistingDevices(): void {
 
 function setEnabled(nextEnabled: boolean): { ok: boolean; error?: string } {
     if (nextEnabled === enabled) {
+        if (nextEnabled) {
+            scanAndOpenExistingDevices();
+            for (const entry of openedDevices.values()) {
+                sendEventToRenderer({ type: "connected", controller: entry.info });
+                emitDeviceState(entry, true);
+            }
+        }
         return { ok: true };
     }
 

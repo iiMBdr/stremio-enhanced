@@ -57,6 +57,7 @@ export interface ThumbnailPayload {
     dataUrl: string;
     width: number;
     height: number;
+    maxWidth?: number;
 }
 
 export interface PlayerEnhancementPrefs {
@@ -68,4 +69,5 @@ export interface PlayerEnhancementPrefs {
     aspectRatio: string;
     subScale: number | null;
     subSizeStep: number;
+    mpvConfigLocation: string;
 }

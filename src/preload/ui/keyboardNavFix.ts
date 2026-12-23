@@ -58,7 +58,7 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
 
     const MODAL_SELECTOR = [
         '#enhanced-controller-select-modal',
-        '#enhanced-shader-overlay',
+        '#stremio-enhanced-shader-popover',
         '[class*="subtitles-menu-container-"]',
         '[class*="audio-menu-container-"]',
         '[class*="videos-menu-container-"]',
@@ -70,7 +70,7 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
         '[class*="modal-dialog-container-"]',
         '[id^="alert-modal-"]',
         '[id$="-settings-modal"]',
-        '[id^="enhanced-prompt-modal"]',
+        '[id^="prompt-modal-"]',
         '[class*="modals-container-"] > *'
     ].join(', ');
 
@@ -485,13 +485,14 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
 
     function getTopOverlayBottom(scale) {
         const s = scale || 1;
+        const vpHeight = window.innerHeight / s;
         let maxBottom = 0;
-        const bars = document.querySelectorAll('[class*="horizontal-nav-bar"], #title-bar');
+        const bars = document.querySelectorAll('[class*="horizontal-nav-bar"], #title-bar, .title-bar');
         for (let i = 0; i < bars.length; i++) {
             const bar = bars[i];
             if (!isCandidateVisibleForSpatialNav(bar)) continue;
             const r = toInterfaceRect(bar.getBoundingClientRect(), s);
-            if (r.height > 0 && r.top <= 40 && r.bottom < (window.innerHeight / s) * 0.35) {
+            if (r.height > 0 && r.top <= 80 && r.bottom < vpHeight * 0.45) {
                 if (r.bottom > maxBottom) {
                     maxBottom = r.bottom;
                 }
@@ -546,7 +547,7 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
 
         if (card && isCandidateVisibleForSpatialNav(card)) {
             const cRect = toInterfaceRect(card.getBoundingClientRect(), scale);
-            if (cRect.height <= vpHeight * 0.78 && cRect.width <= vpWidth * 0.85) {
+            if (cRect.width <= vpWidth * 0.85) {
                 frameRect = cRect;
             }
         }
@@ -558,14 +559,14 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
                 const header = metaRow.querySelector('[class*="header-container-"], h2, h3');
                 if (header && isCandidateVisibleForSpatialNav(header)) {
                     const hRect = toInterfaceRect(header.getBoundingClientRect(), scale);
-                    if (hRect.bottom <= frameRect.top + 16 && frameRect.top - hRect.top <= 90) {
-                        headerExtraTop = Math.min(84, Math.max(0, Math.ceil(frameRect.top - hRect.top) + 12));
+                    if (hRect.bottom <= frameRect.top + 16 && frameRect.top - hRect.top <= 140) {
+                        headerExtraTop = Math.min(120, Math.max(0, Math.ceil(frameRect.top - hRect.top) + 12));
                     }
                 }
             }
         }
 
-        const isInsideTopBar = Boolean(el.closest('[class*="horizontal-nav-bar"], #title-bar'));
+        const isInsideTopBar = Boolean(el.closest('[class*="horizontal-nav-bar"], #title-bar, .title-bar'));
         const overlayBottom = (isInsideTopBar || stayHorizontalOnly) ? 0 : getTopOverlayBottom(scale);
         const prefersReduced =
             typeof window.matchMedia === 'function' &&
@@ -595,10 +596,16 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
             if (allowY) {
                 const topBoundary = visTop + padTop;
                 const bottomBoundary = visBottom - padBottom;
-                if (frameRect.top < topBoundary) {
-                    deltaY = frameRect.top - topBoundary;
+                const topAlign = frameRect.height <= (bottomBoundary - topBoundary)
+                    ? topBoundary
+                    : (visTop + 8);
+                if (frameRect.top < topAlign) {
+                    deltaY = frameRect.top - topAlign;
                 } else if (frameRect.bottom > bottomBoundary) {
-                    deltaY = frameRect.bottom - bottomBoundary;
+                    deltaY = Math.min(
+                        frameRect.bottom - bottomBoundary,
+                        Math.max(0, frameRect.top - topAlign)
+                    );
                 }
             }
 
@@ -673,6 +680,23 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
         };
         wrappedFocus.__isEnhancedFocusPatched = true;
         proto.focus = wrappedFocus;
+
+        // Also suppress spatial-navigation-polyfill's raw element.scrollIntoView() (block: "start")
+        // on pendingSpatialTarget so it cannot slam a Board card behind the fixed top bar before
+        // smoothScrollElementIntoView runs on focusin.
+        const elProto = Element.prototype;
+        const origScrollIntoView = elProto.scrollIntoView;
+        if (typeof origScrollIntoView === 'function' && !origScrollIntoView.__isEnhancedScrollPatched) {
+            const wrappedScrollIntoView = function (...args) {
+                if (this === pendingSpatialTarget && !isPlayerRoute()) {
+                    return;
+                }
+                return origScrollIntoView.apply(this, args);
+            };
+            wrappedScrollIntoView.__isEnhancedScrollPatched = true;
+            elProto.scrollIntoView = wrappedScrollIntoView;
+        }
+
         patchedFocus = true;
         return true;
     }
@@ -689,7 +713,7 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
 
         const wrapped = function (dir, opts) {
             injectSpatialNavStyle();
-            markNavInput();
+            markNavInput(dir, this);
             let nextOpts = opts;
             if (opts && Array.isArray(opts.candidates)) {
                 let filtered = opts.candidates.filter(isCandidateVisibleForSpatialNav);
@@ -1133,7 +1157,7 @@ const MAIN_WORLD_NAV_FIX_SCRIPT = `
             !modal &&
             !originInNav &&
             next instanceof Element &&
-            Boolean(next.closest('[class*="horizontal-nav-bar"], #title-bar'))
+            Boolean(next.closest('[class*="horizontal-nav-bar"], #title-bar, .title-bar'))
         ) {
             const contentAbove = findOffscreenDirectionalCandidate(active, 'up', null, true);
             if (contentAbove) {

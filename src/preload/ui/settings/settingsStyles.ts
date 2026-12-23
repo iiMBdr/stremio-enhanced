@@ -74,6 +74,29 @@ export const SETTINGS_STYLES = `
     height: 1.25rem;
     flex-shrink: 0;
 }
+.enhanced-nav-footer-link {
+    display: inline !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 0 0 0.35em !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    color: inherit !important;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: none;
+    text-decoration: none;
+    cursor: pointer;
+    transition: color 0.15s ease;
+}
+.enhanced-nav-footer-link:hover {
+    color: var(--foreground-color-primary, #fff) !important;
+    text-decoration: underline;
+}
 [class*="settings-content-"]:not(:has(> nav)) .enhanced-back-link {
     display: inline-flex;
 }
@@ -82,7 +105,9 @@ export const SETTINGS_STYLES = `
 #enhanced[data-show="plugins"] > .enhanced-category:not([data-category="plugins"]),
 #enhanced[data-show="player"] > .enhanced-category:not([data-category="player"]),
 #enhanced[data-show="controller"] > .enhanced-category:not([data-category="controller"]),
-#enhanced[data-show="about"] > .enhanced-category:not([data-category="about"]) { display: none; }
+#enhanced[data-show="general"] > .enhanced-category:not([data-category="general"]),
+#enhanced[data-show="server"] > .enhanced-category:not([data-category="server"]),
+#enhanced[data-show="updates"] > .enhanced-category:not([data-category="updates"]) { display: none; }
 
 .enhanced-subsection-title {
     color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.6));
@@ -116,6 +141,29 @@ export const SETTINGS_STYLES = `
     line-height: 1.4;
 }
 .enhanced-option-content { flex: none; display: flex; align-items: center; gap: 0.5rem; }
+.enhanced-option-input-group {
+    flex: 0 1 24rem;
+    min-width: 14rem;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+.enhanced-text-input {
+    flex: 1;
+    min-width: 0;
+    height: 2.4rem;
+    padding: 0 0.85rem;
+    border-radius: 0.45rem;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--foreground-color-primary, var(--primary-foreground-color, #fff));
+    font-size: 0.9rem;
+    outline: none;
+    box-sizing: border-box;
+}
+.enhanced-text-input:focus {
+    border-color: var(--accent-color, var(--primary-accent-color, #7b5bf5));
+}
 
 .enhanced-option-content .button,
 .enhanced-button {

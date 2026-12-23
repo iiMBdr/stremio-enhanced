@@ -1,6 +1,6 @@
+import { webFrame } from 'electron';
 import Helpers from '../../../utils/Helpers';
 import { mpvPlayerAPI } from '../../api/mpvPlayer';
-import { sendShellMessageToMain } from '../mpvShellBridge';
 import { ChapterInfo } from '../../../interfaces/PlayerEnhancements';
 
 let chapters: ChapterInfo[] = [];
@@ -125,12 +125,14 @@ function renderChapterTicks(): void {
         return;
     }
 
-    if (window.getComputedStyle(slider).position === 'static') {
-        slider.style.position = 'relative';
-    }
-
+    const signature = `${duration.toFixed(1)}|${chapters.map((c) => `${c.time.toFixed(2)}:${c.title}`).join(',')}`;
     let overlay = slider.querySelector<HTMLDivElement>('#stremio-enhanced-chapter-overlay');
+    if (overlay && overlay.dataset.signature === signature) return;
+
     if (!overlay) {
+        if (window.getComputedStyle(slider).position === 'static') {
+            slider.style.position = 'relative';
+        }
         overlay = document.createElement('div');
         overlay.id = 'stremio-enhanced-chapter-overlay';
         Object.assign(overlay.style, {
@@ -143,8 +145,6 @@ function renderChapterTicks(): void {
         slider.appendChild(overlay);
     }
 
-    const signature = `${duration.toFixed(1)}|${chapters.map((c) => `${c.time.toFixed(2)}:${c.title}`).join(',')}`;
-    if (overlay.dataset.signature === signature) return;
     overlay.dataset.signature = signature;
     overlay.innerHTML = '';
 
@@ -191,12 +191,11 @@ function jumpChapter(direction: -1 | 1): void {
     if (!target) return;
 
     try {
-        sendShellMessageToMain(
-            JSON.stringify({
-                type: 6,
-                args: ['mpv-command', ['seek', String(target.time), 'absolute']],
-            })
-        );
+        const msg = JSON.stringify({
+            type: 6,
+            args: ['mpv-command', ['seek', String(target.time), 'absolute']],
+        });
+        webFrame.executeJavaScript(`window.ipc?.postMessage(${JSON.stringify(msg)})`).catch(() => {});
         Helpers.createToast('chapter-jump', 'Chapter', target.title, 'info');
     } catch {
         // Ignore seek errors

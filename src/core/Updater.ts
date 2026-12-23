@@ -4,13 +4,126 @@ import { shell } from "electron";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "fs";
 import { getLogger } from "../utils/logger";
 import { join } from "path";
-import { getUpdateModalTemplate } from "../components/update-modal/updateModal";
 import { URLS } from "../constants";
 import Helpers from "../utils/Helpers";
+
+export interface GitHubReleaseAsset {
+    name: string;
+    browser_download_url: string;
+}
+
+export interface LatestClientRelease {
+    version: string;
+    releaseUrl: string;
+    tagName?: string;
+    releaseName?: string;
+    publishedAt?: string;
+    body?: string;
+    assets?: GitHubReleaseAsset[];
+}
 
 class Updater {
     private static logger = getLogger("Updater");
     private static versionCache: string | null = null;
+    private static latestReleaseCache: LatestClientRelease | null = null;
+
+    public static getLatestClientRelease(): LatestClientRelease | null {
+        return this.latestReleaseCache;
+    }
+
+    public static extractVersionToken(raw?: string | null): string | null {
+        if (!raw) return null;
+        const match = raw.trim().match(/\bv?(\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9._-]+)?)\b/i);
+        return match && match[1] ? match[1] : null;
+    }
+
+    public static extractClientVersionFromRemote(content: string): string | null {
+        const trimmed = content.trim();
+        if (!trimmed) return null;
+
+        if (trimmed.startsWith("{")) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                const fromVersion = this.extractVersionToken(typeof parsed.version === "string" ? parsed.version : null);
+                if (fromVersion) return fromVersion;
+
+                const fromReleaseName = this.extractVersionToken(typeof parsed.name === "string" ? parsed.name : null);
+                if (fromReleaseName) return fromReleaseName;
+
+                const fromTagName = this.extractVersionToken(typeof parsed.tag_name === "string" ? parsed.tag_name : null);
+                if (fromTagName) return fromTagName;
+            } catch {
+                // Fall through to plain text parsing
+            }
+        }
+
+        for (const line of trimmed.split(/\r?\n/)) {
+            const l = line.trim();
+            if (!l || l.startsWith("#")) continue;
+            if (/^v?\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9._-]+)?$/.test(l)) {
+                return l.replace(/^v/i, "");
+            }
+        }
+
+        return null;
+    }
+
+    public static async fetchLatestClientRelease(): Promise<LatestClientRelease | null> {
+        let bestCandidate: LatestClientRelease | null = null;
+        let releaseCandidate: LatestClientRelease | null = null;
+
+        try {
+            const raw = await this.httpsGetText(`${URLS.RELEASES_API}?_t=${Date.now()}`);
+            const data = JSON.parse(raw);
+            if (data && !data.draft) {
+                const version =
+                    this.extractVersionToken(typeof data.name === "string" ? data.name : null) ||
+                    this.extractVersionToken(typeof data.tag_name === "string" ? data.tag_name : null);
+                if (version) {
+                    const releaseUrl =
+                        typeof data.html_url === "string" && data.html_url.trim()
+                            ? data.html_url.trim()
+                            : URLS.RELEASES_PAGE;
+                    releaseCandidate = {
+                        version,
+                        releaseUrl,
+                        tagName: typeof data.tag_name === "string" ? data.tag_name : undefined,
+                        releaseName: typeof data.name === "string" ? data.name : undefined,
+                        publishedAt: typeof data.published_at === "string" ? data.published_at : undefined,
+                        body: typeof data.body === "string" ? data.body : undefined,
+                        assets: Array.isArray(data.assets) ? data.assets : undefined,
+                    };
+                    bestCandidate = releaseCandidate;
+                }
+            }
+        } catch (error) {
+            this.logger.warn(`Failed to fetch latest release from API: ${(error as Error).message}`);
+        }
+
+        try {
+            const text = await this.httpsGetText(`${URLS.VERSION_CHECK}?_t=${Date.now()}`);
+            const version = this.extractClientVersionFromRemote(text);
+            if (version && (!bestCandidate || Helpers.isNewerVersion(version, bestCandidate.version))) {
+                bestCandidate = {
+                    version,
+                    releaseUrl: releaseCandidate?.releaseUrl || URLS.RELEASES_PAGE,
+                    tagName: releaseCandidate?.tagName,
+                    releaseName: releaseCandidate?.releaseName,
+                    publishedAt: releaseCandidate?.publishedAt,
+                    body: releaseCandidate?.body,
+                    assets: releaseCandidate?.assets,
+                };
+            }
+        } catch (error) {
+            this.logger.warn(`Failed to fetch version file: ${(error as Error).message}`);
+        }
+
+        if (bestCandidate) {
+            this.latestReleaseCache = bestCandidate;
+            this.logger.info(`Latest version available: v${bestCandidate.version}`);
+        }
+        return bestCandidate;
+    }
 
     private static async notify(
         type: "info" | "error",
@@ -171,7 +284,19 @@ class Updater {
 
                 if (typeof document !== "undefined" && document.body) {
                     document.getElementById("updateModalContainer")?.remove();
-                    const modalHtml = await getUpdateModalTemplate(currentVersion, latestVersion);
+                    const templatePath = join(__dirname, "../components/update-modal/update-modal.html");
+                    const releaseNotes = await this.getReleaseNotes();
+                    const safeNotes = releaseNotes
+                        .replace(/&/g, "&amp;")
+                        .replace(/</g, "&lt;")
+                        .replace(/>/g, "&gt;")
+                        .replace(/\r?\n/g, "<br>");
+                    const modalHtml = existsSync(templatePath)
+                        ? readFileSync(templatePath, "utf-8")
+                            .replace(/\{\{\s*currentVersion\s*\}\}/g, currentVersion)
+                            .replace(/\{\{\s*latestVersion\s*\}\}/g, latestVersion)
+                            .replace(/\{\{\s*releaseNotes\s*\}\}/g, safeNotes)
+                        : "";
                     const host = document.createElement("div");
                     host.innerHTML = modalHtml.trim();
                     const modalEl = host.firstElementChild as HTMLElement | null;
@@ -275,13 +400,13 @@ class Updater {
         label.innerText = text;
     }
 
-    public static async downloadAndExecuteUpdate(btnElement?: HTMLElement): Promise<void> {
+    public static async downloadAndExecuteUpdate(btnElement?: HTMLElement, cachedAssets?: GitHubReleaseAsset[]): Promise<void> {
         let filePath = "";
         try {
             this.setBtnLabel(btnElement, "Finding Download...");
             if (btnElement) btnElement.style.pointerEvents = "none";
 
-            const asset = await this.getDownloadUrl();
+            const asset = await this.getDownloadUrl(cachedAssets);
             if (!asset) {
                 throw new Error("Could not find a valid download for your Operating System.");
             }
@@ -341,12 +466,14 @@ class Updater {
         }
     }
 
-    private static async getDownloadUrl(): Promise<{ url: string; name: string } | null> {
+    private static async getDownloadUrl(cachedAssets?: GitHubReleaseAsset[]): Promise<{ url: string; name: string } | null> {
         try {
-            const raw = await this.httpsGetText(`${URLS.RELEASES_API}?_t=${Date.now()}`);
-            const data = JSON.parse(raw);
-            const assets = data.assets;
-            if (!Array.isArray(assets)) return null;
+            let assets: GitHubReleaseAsset[] = cachedAssets ?? [];
+            if (assets.length === 0) {
+                const raw = await this.httpsGetText(`${URLS.RELEASES_API}?_t=${Date.now()}`);
+                const data = JSON.parse(raw);
+                assets = Array.isArray(data.assets) ? data.assets : [];
+            }
 
             const currentPlatform = process.platform;
             const currentArch = process.arch;

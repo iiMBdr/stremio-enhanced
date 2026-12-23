@@ -37,24 +37,41 @@ jobs:
             exit 0
           fi
 
-          # Merge upstream updates while preserving fork-specific files on conflict
-          if ! git merge upstream/main --no-edit; then
+          # Merge upstream updates while preserving fork-specific files on conflict.
+          # Always use --no-commit so we can unconditionally lock .github/workflows/ to HEAD
+          # (GITHUB_TOKEN is forbidden from modifying workflow files on push).
+          git merge --no-commit --no-ff upstream/main || true
+
+          CONFLICTS=$(git diff --name-only --diff-filter=U)
+          if [ -n "$CONFLICTS" ]; then
             echo "Resolving conflicts in favor of fork customizations on fork-owned files..."
-            for f in src/main.ts src/utils/StreamingServer.ts src/utils/DownloadLibrary.ts src/constants/index.ts src/core/ModManager.ts src/core/Updater.ts src/core/DiscordPresence.ts src/controllers/trayController.ts src/components/about-category/about-category.html src/components/update-modal/update-modal.html src/components/plugin-item/plugin-item.html src/components/theme-item/theme-item.html src/components/theme-item/themeItem.ts src/preload/api/applyTheme.ts src/preload/index.ts src/preload/ui/customShortcuts.ts src/preload/ui/settings/settingsBuilder.ts src/preload/ui/settings/settingsInjector.ts src/preload/ui/settings/settingsStyles.ts src/preload/ui/settings/settingsToggles.ts src/components/marketplace-item/marketplaceItem.ts src/components/marketplace-item/marketplace-item.html src/components/marketplace-tab/marketplace-tab.html src/preload/ui/mod/modBrowser.ts src/preload/setup/initialization.ts package.json version .github/workflows/build.yml .github/workflows/sync-upstream.yml .github/workflows/update-hub.yml; do
+            FORK_FILES="src/main.ts src/utils/StreamingServer.ts src/utils/DownloadLibrary.ts src/constants/index.ts src/core/ModManager.ts src/core/Updater.ts src/core/DiscordPresence.ts src/controllers/trayController.ts src/components/update-modal/update-modal.html src/components/plugin-item/plugin-item.html src/components/theme-item/theme-item.html src/components/theme-item/themeItem.ts src/preload/api/applyTheme.ts src/preload/index.ts src/preload/ui/customShortcuts.ts src/preload/ui/settings/generalSettings.ts src/preload/ui/settings/settingsBuilder.ts src/preload/ui/settings/settingsInjector.ts src/preload/ui/settings/settingsStyles.ts src/components/marketplace-item/marketplaceItem.ts src/components/marketplace-item/marketplace-item.html src/components/marketplace-tab/marketplace-tab.html src/preload/ui/mod/modBrowser.ts src/preload/setup/initialization.ts package.json version .github/workflows/build.yml .github/workflows/sync-upstream.yml .github/workflows/update-hub.yml"
+            for f in $FORK_FILES; do
               if git diff --name-only --diff-filter=U | grep -qx "$f"; then
-                git checkout --ours "$f"
-                git add "$f"
+                if git cat-file -e "HEAD:$f" 2>/dev/null; then
+                  git checkout --ours "$f"
+                  git add "$f"
+                else
+                  git rm -f "$f"
+                fi
               fi
             done
-            # Any other conflicted file takes upstream's latest version
+            # Any other conflicted file takes upstream's latest version (or deletion)
             for f in $(git diff --name-only --diff-filter=U); do
-              git checkout --theirs "$f"
-              git add "$f"
+              if git cat-file -e "upstream/main:$f" 2>/dev/null; then
+                git checkout --theirs "$f"
+                git add "$f"
+              else
+                git rm -f "$f"
+              fi
             done
-            git commit --no-edit
           fi
 
-          # Ensure fork updater URLs stay pointed to this repo even if upstream modified constants
+          # Unconditionally keep workflow files matching HEAD so GITHUB_TOKEN push never fails
+          git checkout HEAD -- .github/workflows/
+          git status --porcelain .github/workflows/ | awk '$1 == "A" || $1 == "??" { print $2 }' | xargs -r git rm -f --ignore-unmatch
+
+          git commit --no-edit
           git push origin main
           echo "updated=true" >> "$GITHUB_OUTPUT"
 
