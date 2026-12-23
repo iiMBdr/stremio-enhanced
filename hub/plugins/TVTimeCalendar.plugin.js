@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.2
+ * @version 2.9.3
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -719,14 +719,34 @@
             const ok = await refreshTraktTokenIfNeeded(true);
             if (ok) return traktFetchRaw(path, options, true);
         }
-        if (!resp.ok) throw new Error(`Trakt HTTP ${resp.status}`);
+        if (!resp.ok) {
+            let detail = "";
+            try {
+                const rawErr = (await resp.text()).trim();
+                if (rawErr) {
+                    try {
+                        const j = JSON.parse(rawErr);
+                        detail = j?.errors?.comment?.[0] || j?.error_description || j?.error || rawErr.slice(0, 120);
+                    } catch {
+                        detail = rawErr.slice(0, 120);
+                    }
+                }
+            } catch {}
+            throw new Error(detail ? `Trakt HTTP ${resp.status}: ${detail}` : `Trakt HTTP ${resp.status}`);
+        }
         return resp;
     }
 
     async function traktFetch(path, options = {}) {
         const resp = await traktFetchRaw(path, options);
         if (resp.status === 204) return null;
-        return resp.json();
+        const txt = await resp.text();
+        if (!txt || !txt.trim()) return null;
+        try {
+            return JSON.parse(txt);
+        } catch {
+            return null;
+        }
     }
 
     // Fetches ALL pages of any paginated Trakt endpoint using X-Pagination-Page-Count (limit up to 250)
@@ -4841,9 +4861,12 @@
                             const isSpoiler = Boolean(c.spoiler);
                             const rawRating = c.user_stats?.rating ?? c.user_rating ?? 0;
                             const userRating = rawRating ? Number(rawRating) : 0;
+                            const isExpandedCard =
+                                detailState.replyOpenId === Number(c.id) ||
+                                detailState.expandedReplies.has(Number(c.id));
 
                             return `
-                                <div class="c-card">
+                                <div class="c-card ${isExpandedCard ? "is-expanded" : ""}">
                                     <div class="c-head">
                                         <div class="c-user">
                                             ${
@@ -7117,6 +7140,13 @@
         replySending: false,
         replyError: "",
         expandedReplies: new Set(), // commentIds whose replies are expanded
+        composerOpen: false,
+        composerText: "",
+        composerImage: "",
+        composerSpoiler: false,
+        composerSending: false,
+        composerError: "",
+        actionError: "",
     };
 
     const DETAIL_MODAL_CSS = `
@@ -7555,20 +7585,26 @@
         .c-foot {
             display: flex;
             align-items: center;
-            gap: 14px;
+            gap: 6px;
             margin-top: auto;
             padding-top: 8px;
             font-size: 11px;
             color: var(--text-3);
             font-variant-numeric: tabular-nums;
             flex-shrink: 0;
+            flex-wrap: wrap;
+        }
+        .c-card.is-expanded {
+            aspect-ratio: auto !important;
+            overflow: visible !important;
+            min-height: 290px;
         }
         .c-foot-item { display: inline-flex; align-items: center; gap: 5px; }
         .c-act-btn {
             display: inline-flex;
             align-items: center;
             gap: 5px;
-            padding: 4px 9px;
+            padding: 4px 8px;
             border-radius: 99px;
             border: 1px solid rgba(255, 255, 255, 0.09);
             background: rgba(255, 255, 255, 0.04);
@@ -7576,8 +7612,58 @@
             font-size: 11px;
             font-weight: 600;
             font-family: inherit;
+            white-space: nowrap;
+            flex-shrink: 0;
             cursor: pointer;
             transition: background 0.14s, color 0.14s, border-color 0.14s;
+        }
+        .dm-composer {
+            margin-bottom: 16px;
+            padding: 14px;
+            border-radius: 13px;
+            background: rgba(14, 16, 28, 0.82);
+            border: 1px solid rgba(139, 92, 246, 0.42);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .dm-composer-img-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .dm-composer-url {
+            flex: 1;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.04);
+            color: #f3f4f6;
+            padding: 7px 10px;
+            font-size: 12px;
+            font-family: inherit;
+            outline: none;
+        }
+        .dm-composer-url:focus { border-color: rgba(139, 92, 246, 0.7); }
+        .dm-composer-preview {
+            max-height: 120px;
+            max-width: 240px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            object-fit: contain;
+            background: rgba(0, 0, 0, 0.3);
+        }
+        .dm-action-err {
+            margin-bottom: 12px;
+            padding: 9px 12px;
+            border-radius: 9px;
+            background: rgba(244, 63, 94, 0.14);
+            border: 1px solid rgba(244, 63, 94, 0.42);
+            color: #fecdd3;
+            font-size: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
         }
         .c-act-btn:hover {
             background: rgba(139, 92, 246, 0.16);
@@ -7946,20 +8032,113 @@
         detailModalShadow.addEventListener("keypress", stopDmKeyBubble);
 
         detailModalShadow.addEventListener("input", (e) => {
-            if (e.target && e.target.id === "tvtc-dm-reply-input") {
+            if (!e.target) return;
+            if (e.target.id === "tvtc-dm-reply-input") {
                 detailState.replyDraft = e.target.value;
+            } else if (e.target.id === "tvtc-dm-new-input") {
+                detailState.composerText = e.target.value;
+                const wc = detailModalShadow.querySelector("[data-dm-wc]");
+                if (wc) {
+                    const n = e.target.value.trim().split(/\s+/).filter(Boolean).length;
+                    wc.textContent = `${n} / 5 words min`;
+                    wc.style.color = n >= 5 ? "#34d399" : "#9ca3af";
+                }
+            } else if (e.target.id === "tvtc-dm-new-img") {
+                detailState.composerImage = e.target.value;
             }
         });
 
         detailModalShadow.addEventListener("change", (e) => {
-            if (e.target && e.target.id === "tvtc-dm-reply-spoiler") {
+            if (!e.target) return;
+            if (e.target.id === "tvtc-dm-reply-spoiler") {
                 detailState.replySpoiler = Boolean(e.target.checked);
+            } else if (e.target.id === "tvtc-dm-new-spoiler") {
+                detailState.composerSpoiler = Boolean(e.target.checked);
+            } else if (e.target.id === "tvtc-dm-new-img") {
+                detailState.composerImage = e.target.value;
+                renderDetailModal();
             }
         });
 
         detailModalShadow.addEventListener("click", async (e) => {
             const target = e.target;
             if (!(target instanceof Element)) return;
+
+            if (target.closest("[data-dm-dismiss-err]")) {
+                e.stopPropagation();
+                detailState.actionError = "";
+                renderDetailModal();
+                return;
+            }
+
+            if (target.closest("[data-dm-toggle-composer]")) {
+                e.stopPropagation();
+                detailState.composerOpen = !detailState.composerOpen;
+                detailState.composerError = "";
+                renderDetailModal();
+                if (detailState.composerOpen) detailModalShadow.getElementById("tvtc-dm-new-input")?.focus();
+                return;
+            }
+
+            if (target.closest("[data-dm-new-submit]")) {
+                e.stopPropagation();
+                if (!isTraktConnected() || !detailState.route) return;
+                const rawText = String(detailState.composerText || "").trim();
+                const imgUrl = String(detailState.composerImage || "").trim();
+                const words = rawText.split(/\s+/).filter(Boolean);
+                if (words.length < 5) {
+                    detailState.composerError = "Trakt requires at least 5 words for a comment.";
+                    renderDetailModal();
+                    return;
+                }
+                if (imgUrl && !/^https?:\/\//i.test(imgUrl)) {
+                    detailState.composerError = "Image / GIF URL must start with http:// or https://";
+                    renderDetailModal();
+                    return;
+                }
+                const fullComment = imgUrl ? `${rawText}\n\n![](${imgUrl})` : rawText;
+                detailState.composerSending = true;
+                detailState.composerError = "";
+                detailState.actionError = "";
+                renderDetailModal();
+                try {
+                    const r = detailState.route;
+                    const isEp = detailState.scope === "episode" && r.type === "series" && r.episode > 0;
+                    const key = detailCacheKey(r, detailState.scope, detailState.sort);
+                    const entry = detailCommentsCache.get(key);
+                    const payload = { comment: fullComment, spoiler: Boolean(detailState.composerSpoiler) };
+                    if (isEp) {
+                        let epTraktId = entry?.info?.ids?.trakt;
+                        if (!epTraktId && r.traktId) {
+                            const epMeta = await traktFetch(`/shows/${encodeURIComponent(r.traktId)}/seasons/${r.season}/episodes/${r.episode}?extended=full`).catch(() => null);
+                            epTraktId = epMeta?.ids?.trakt;
+                        }
+                        if (!epTraktId) throw new Error("Could not resolve Trakt episode ID.");
+                        payload.episode = { ids: { trakt: epTraktId } };
+                    } else if (r.type === "movie") {
+                        payload.movie = { ids: { imdb: r.imdb || r.traktId } };
+                    } else {
+                        payload.show = { ids: { imdb: r.imdb || r.traktId } };
+                    }
+                    const created = await traktFetch("/comments", {
+                        method: "POST",
+                        body: JSON.stringify(payload),
+                    });
+                    if (entry && created && typeof created === "object") {
+                        entry.comments.unshift(created);
+                    }
+                    detailState.composerOpen = false;
+                    detailState.composerText = "";
+                    detailState.composerImage = "";
+                    detailState.composerSpoiler = false;
+                } catch (err) {
+                    detailState.composerError = err?.message || "Could not post comment on Trakt.";
+                } finally {
+                    detailState.composerSending = false;
+                    renderDetailModal();
+                }
+                return;
+            }
 
             const likeBtn = target.closest("[data-dm-like]");
             if (likeBtn) {
@@ -7971,6 +8150,7 @@
                 const entry = detailCommentsCache.get(key);
                 const commentObj = entry?.comments?.find((x) => Number(x.id) === cid);
                 const wasLiked = likedComments.has(cid);
+                detailState.actionError = "";
                 if (wasLiked) {
                     likedComments.delete(cid);
                     if (commentObj) commentObj.likes = Math.max(0, Number(commentObj.likes || 0) - 1);
@@ -7981,7 +8161,10 @@
                 saveLikedComments();
                 renderDetailModal();
                 try {
-                    await traktFetch(`/comments/${cid}/like`, { method: wasLiked ? "DELETE" : "POST" });
+                    await traktFetch(
+                        `/comments/${cid}/like`,
+                        wasLiked ? { method: "DELETE" } : { method: "POST", body: "{}" }
+                    );
                 } catch (err) {
                     if (wasLiked) {
                         likedComments.add(cid);
@@ -7991,6 +8174,7 @@
                         if (commentObj) commentObj.likes = Math.max(0, Number(commentObj.likes || 0) - 1);
                     }
                     saveLikedComments();
+                    detailState.actionError = `Like failed: ${err?.message || "Unknown error"}`;
                     renderDetailModal();
                 }
                 return;
@@ -8193,12 +8377,18 @@
         });
     }
 
-    function openDetailCommentsModal(route, initialScope = "show") {
+    function openDetailCommentsModal(route, initialScope = null) {
         ensureDetailModalHost();
         const meta = scrapeDetailVisualMeta(route);
         detailState.route = { ...meta, ...route };
-        detailState.scope = initialScope === "episode" && route.type === "series" && route.episode > 0 ? "episode" : "show";
+        const hasEpisode = route.type === "series" && route.episode > 0;
+        if (initialScope === "show") detailState.scope = "show";
+        else if (initialScope === "episode" && hasEpisode) detailState.scope = "episode";
+        else detailState.scope = hasEpisode ? "episode" : "show";
         detailState.sort = "likes";
+        detailState.replyOpenId = null;
+        detailState.composerOpen = false;
+        detailState.actionError = "";
         detailState.open = true;
         detailModalHost.classList.add("is-open");
         renderDetailModal();
@@ -8281,9 +8471,12 @@
                             const isSpoiler = Boolean(c.spoiler);
                             const rawRating = c.user_stats?.rating ?? c.user_rating ?? 0;
                             const userRating = rawRating ? Number(rawRating) : 0;
+                            const isExpandedCard =
+                                detailState.replyOpenId === Number(c.id) ||
+                                detailState.expandedReplies.has(Number(c.id));
 
                             return `
-                                <div class="c-card">
+                                <div class="c-card ${isExpandedCard ? "is-expanded" : ""}">
                                     <div class="c-head">
                                         <div class="c-user">
                                             ${
@@ -8413,6 +8606,11 @@
                         <div class="dm-bar-left">
                             <span>Comments</span>
                             ${entry && !entry.loading ? `<span class="dm-count">${entry.comments.length}</span>` : ""}
+                            ${
+                                isTraktConnected()
+                                    ? `<button type="button" class="c-act-btn ${detailState.composerOpen ? "active" : ""}" style="margin-left:8px;" data-dm-toggle-composer="1">${ICONS.plus}<span>Write Comment</span></button>`
+                                    : ""
+                            }
                         </div>
                         <div class="dm-controls">
                             ${
@@ -8433,6 +8631,39 @@
                     </div>
 
                     <div class="dm-body">
+                        ${
+                            detailState.actionError
+                                ? `<div class="dm-action-err"><span>${escapeHtml(detailState.actionError)}</span><button type="button" class="c-act-btn" data-dm-dismiss-err="1">✕</button></div>`
+                                : ""
+                        }
+                        ${
+                            detailState.composerOpen && isTraktConnected()
+                                ? (() => {
+                                      const wc = String(detailState.composerText || "").trim().split(/\s+/).filter(Boolean).length;
+                                      const imgPreview = /^https?:\/\//i.test(String(detailState.composerImage || "").trim())
+                                          ? String(detailState.composerImage || "").trim()
+                                          : "";
+                                      return `<div class="dm-composer">
+                                          <textarea id="tvtc-dm-new-input" class="c-reply-input" placeholder="Write your comment on this ${isEpisodeScope ? "episode" : r.type === "movie" ? "movie" : "show"} (at least 5 words)...">${escapeHtml(detailState.composerText || "")}</textarea>
+                                          <div class="dm-composer-img-row">
+                                              <input id="tvtc-dm-new-img" class="dm-composer-url" type="url" value="${escapeHtml(detailState.composerImage || "")}" placeholder="Optional image or GIF URL (https://...)" />
+                                          </div>
+                                          ${imgPreview ? `<img class="dm-composer-preview" src="${escapeHtml(imgPreview)}" referrerpolicy="no-referrer" alt="" />` : ""}
+                                          ${detailState.composerError ? `<div class="c-reply-err">${escapeHtml(detailState.composerError)}</div>` : ""}
+                                          <div class="c-reply-bar">
+                                              <div style="display:flex;align-items:center;gap:12px;">
+                                                  <label class="c-reply-spoiler"><input id="tvtc-dm-new-spoiler" type="checkbox" ${detailState.composerSpoiler ? "checked" : ""} /> Spoiler</label>
+                                                  <span data-dm-wc="1" style="font-size:11px;color:${wc >= 5 ? "#34d399" : "#9ca3af"};">${wc} / 5 words min</span>
+                                              </div>
+                                              <div style="display:flex;gap:6px;">
+                                                  <button type="button" class="c-act-btn" data-dm-toggle-composer="1">Cancel</button>
+                                                  <button type="button" class="c-act-btn active" data-dm-new-submit="1" ${detailState.composerSending ? "disabled" : ""}>${detailState.composerSending ? "Posting…" : "Post Comment"}</button>
+                                              </div>
+                                          </div>
+                                      </div>`;
+                                  })()
+                                : ""
+                        }
                         ${bodyHtml}
                     </div>
                 </div>
