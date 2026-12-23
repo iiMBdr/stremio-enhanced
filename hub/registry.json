@@ -21,8 +21,8 @@
     {
       "name": "StremioSync",
       "author": "LogicalKarma & iiMBdr",
-      "description": "Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.",
-      "version": "1.8.1",
+      "description": "Watch together, real-time friends list, custom profile photos, and offline-ready shared TVTime calendars over encrypted Nostr messages.",
+      "version": "1.9.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
       "default": true
@@ -30,8 +30,8 @@
     {
       "name": "TVTime Calendar",
       "author": "iiMBdr",
-      "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
-      "version": "2.8.0",
+      "description": "TV Time-style upcoming schedule (By Episode / By Show), custom Tier Lists, reorderable Trakt watch stats, and offline friends' calendars.",
+      "version": "2.9.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
       "default": true

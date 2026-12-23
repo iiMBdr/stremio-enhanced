@@ -2,7 +2,7 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 1.8.1
+ * @version 1.9.0
  * @author LogicalKarma & iiMBdr
  * @default true
  * @license AGPL-3.0-or-later
@@ -3576,7 +3576,7 @@
     const STREMIO_PICTURE = /^https:\/\/web\.stremio\.com\/(?:[0-9a-f]{6,64}\/)?images\/(default_avatar|anonymous)\.png$/;
     function readAvatar() {
       for (const img of document.querySelectorAll(CURRENT_AVATAR_SPOTS)) {
-        const src = img.getAttribute("src") || "";
+        const src = img.dataset.ssOrigSrc || img.getAttribute("src") || "";
         const m = /^https:\/\/www\.stremio\.com\/images\/avatars\/avatar-(\d{1,2})\.png$/.exec(src);
         if (m && +m[1] <= 11) return +m[1];
         const d = STREMIO_PICTURE.exec(src);
@@ -3595,6 +3595,7 @@
       }
     }
     function pictureFor(code) {
+      if (typeof code === "string" && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]{16,36000}$/i.test(code)) return code;
       if (Number.isInteger(code) && code >= 0 && code <= 11) return AVATAR_URL(code);
       return code === "anonymous" ? stremioPictures.anonymous : stremioPictures.default;
     }
@@ -9051,6 +9052,26 @@ ${SERVERS_CSS}
 .fr-pop-sub{font-size:12px;color:var(--ss-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fr-pop-acts{display:flex;gap:8px;margin-top:11px}
 .fr-pop-acts .fr-btn{flex:1;padding:7px 10px;font-size:12.5px}
+.fr-list{gap:10px}
+.fr-row{padding:11px 12px;border-radius:14px;background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.025));border:1px solid rgba(255,255,255,.08);box-shadow:0 4px 14px rgba(0,0,0,.18);transition:border-color .15s,background .15s}
+.fr-row:hover{border-color:rgba(167,139,250,.35)}
+.fr-row .fr-av{width:38px;height:38px;font-size:14px;box-shadow:0 0 0 1.5px rgba(255,255,255,.12)}
+.fr-row .fr-st{width:11px;height:11px;right:-2px;bottom:-2px}
+.fr-row .fr-name{font-size:14px;font-weight:700;letter-spacing:-.01em}
+.fr-row .fr-sub{font-size:11.5px}
+.fr-row .fr-btn{border-radius:999px;padding:6px 14px}
+.fr-btn.menu{background:rgba(255,255,255,.07);color:var(--ss-dim);padding:5px 9px;font-size:15px;line-height:1;letter-spacing:1px}
+.fr-btn.menu:hover{background:rgba(255,255,255,.14);color:#fff}
+.fr-btn.danger{background:rgba(239,68,68,.14);color:#fca5a5}
+.fr-btn.danger:hover{background:rgba(239,68,68,.28);color:#fff}
+.fr-menu-strip{display:flex;gap:8px;padding-top:9px;border-top:1px solid rgba(255,255,255,.07)}
+.fr-menu-strip .fr-btn{flex:1}
+.fr-me-bar{padding:10px 12px;border-radius:14px;background:linear-gradient(135deg,rgba(123,91,245,.22),rgba(123,91,245,.08));border:1px solid rgba(167,139,250,.35)}
+.fr-me-left{display:flex;align-items:center;gap:11px;min-width:0}
+.fr-me-av{position:relative;width:40px;height:40px;border-radius:50%;padding:0;border:0;background:rgba(255,255,255,.08);cursor:pointer;overflow:hidden;flex:none;box-shadow:0 0 0 2px rgba(167,139,250,.5)}
+.fr-me-av img{width:100%;height:100%;object-fit:cover;display:block}
+.fr-me-cam{position:absolute;inset:0;display:grid;place-items:center;background:rgba(10,8,20,.62);color:#fff;opacity:0;transition:opacity .15s}
+.fr-me-av:hover .fr-me-cam{opacity:1}
 `;
     let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "";
     const Friends = (function() {
@@ -9059,6 +9080,7 @@ ${SERVERS_CSS}
       const TAG = "ss-friends-v1";
       const DIR_TAG = "ss-user-v1";
       const INBOX_TAG = "ss-inbox-v1";
+      const CAL_STORED_TAG = "ss-cal-v1";
       const SOCIAL_RELAYS = [
         "wss://nos.lol",
         "wss://relay.primal.net",
@@ -9068,7 +9090,7 @@ ${SERVERS_CSS}
         "wss://offchain.pub"
       ];
       const HEX64 = /^[0-9a-f]{64}$/;
-      const ONLINE_TTL = 75e3;
+      const ONLINE_TTL = 18e3;
       const INVITE_TTL = 10 * 60e3;
       const sockets = new Map();
       const inboxSubIds = new Map(); // ws -> active inbox subId
@@ -9082,7 +9104,15 @@ ${SERVERS_CSS}
       const invitedAt = new Map(); // pub -> ms timestamp
       const pendingInvitePubs = new Set();
       const pendingCalendar = new Map(); // request id -> { pub, parts, total, encoding, timer }
+      let openFriendMenuPub = null;
+      const pendingStoredCal = new Map(); // subId -> { pub, bestEv, bestAt, doneCount, total, timer }
+      const batchCalSeen = new Map(); // pub -> newest created_at processed by background prefetch
+      let batchCalSub = "";
+      let lastPresenceReplyAt = new Map();
       const lastCalendarRequestAt = new Map();
+      const lastStoredCalPushAt = new Map(); // pub -> ms
+      let storedCalPushTimer = null;
+      let storedCalInFlight = false;
       const searchSubs = new Map(); // subId -> { query, results: Map<pub, entry>, doneCount, total }
       let searchState = { query: "", loading: false, results: [], error: "" };
       let editingUsername = false;
@@ -9293,6 +9323,216 @@ ${SERVERS_CSS}
         }
       }
 
+      function handleBatchCalEvent(ev) {
+        if (!ev || ev.kind !== DIR_KIND || !ev.pubkey || ev.pubkey === myPub) return;
+        const f = findFriend(ev.pubkey);
+        if (!f || f.status !== "friend") return;
+        const ts = Number(ev.created_at || 0);
+        if (ts <= (batchCalSeen.get(ev.pubkey) || 0)) return;
+        try {
+          if (!verifyEvent(ev)) return;
+          const ck = getConversationKey(mySk, ev.pubkey);
+          const msg = JSON.parse(v2.decrypt(String(ev.content || ""), ck));
+          if (!msg || msg.t !== "calendar_stored" || typeof msg.data !== "string") return;
+          batchCalSeen.set(ev.pubkey, ts);
+          const pub = ev.pubkey;
+          const updatedAt = Number(msg.fetchedAt) || ts * 1000;
+          unpackCalendar(msg.data, msg.encoding || "json")
+            .then((snap) => window.TVTimeCalendarFriendBridge?.cacheSnapshot?.(pub, snap, { offline: true, updatedAt }))
+            .catch(() => {});
+        } catch (e) {}
+      }
+
+      function prefetchAllFriendsStoredCalendars() {
+        if (!started || !mySk || !myPub) return;
+        const pubs = settings.friends.filter((f) => f.status === "friend").map((f) => f.pub);
+        if (!pubs.length) return;
+        const openSockets = [...sockets.values()].filter((ws2) => ws2 && ws2.readyState === 1);
+        if (!openSockets.length) return;
+        if (batchCalSub) {
+          const closeFrame = JSON.stringify(["CLOSE", batchCalSub]);
+          for (const ws2 of openSockets) try { ws2.send(closeFrame); } catch (e) {}
+        }
+        batchCalSub = "ssb-" + Math.random().toString(36).slice(2, 8);
+        const frame = JSON.stringify(["REQ", batchCalSub, { kinds: [DIR_KIND], authors: pubs, "#p": [myPub], "#t": [CAL_STORED_TAG], limit: 40 }]);
+        for (const ws2 of openSockets) try { ws2.send(frame); } catch (e) {}
+      }
+
+      function sendOfflineNow() {
+        try {
+          if (!mySk || !myPub) return;
+          for (const f of settings.friends) {
+            if (f.status === "friend") sendDirect(f.pub, { t: "offline" });
+          }
+        } catch (e) {}
+      }
+
+      function makeCompactSnapshot(snapshot) {
+        const nowMs = Date.now();
+        const upcomingEps = Array.isArray(snapshot.episodes)
+          ? snapshot.episodes.filter((ep) => {
+              const t = new Date(ep.airDate).getTime();
+              return Number.isFinite(t) && t >= nowMs - 86400e3;
+            }).slice(0, 120)
+          : [];
+        const compactStats = snapshot.stats ? Object.assign({}, snapshot.stats, {
+          recentFeed: Array.isArray(snapshot.stats.recentFeed) ? snapshot.stats.recentFeed.slice(0, 15) : [],
+          topShows: Array.isArray(snapshot.stats.topShows) ? snapshot.stats.topShows.slice(0, 12) : []
+        }) : null;
+        return {
+          version: 1,
+          fetchedAt: snapshot.fetchedAt || nowMs,
+          traktUsername: snapshot.traktUsername || "",
+          episodes: upcomingEps,
+          shows: Array.isArray(snapshot.shows) ? snapshot.shows.slice(0, 220) : [],
+          stats: compactStats,
+          customLists: Array.isArray(snapshot.customLists) ? snapshot.customLists : [],
+          statsOrder: Array.isArray(snapshot.statsOrder) ? snapshot.statsOrder : []
+        };
+      }
+
+      function publishStoredCalendarToFriend(pub, packed, fetchedAt) {
+        if (!mySk || !myPub || !HEX64.test(pub) || pub === myPub) return false;
+        try {
+          const ck = getConversationKey(mySk, pub);
+          const content = v2.encrypt(JSON.stringify({
+            t: "calendar_stored",
+            v: 1,
+            fetchedAt: fetchedAt || Date.now(),
+            encoding: packed.encoding,
+            data: packed.data
+          }), ck);
+          const ev = finalizeEvent({
+            created_at: Math.floor(Date.now() / 1e3),
+            kind: DIR_KIND,
+            tags: [["d", "ss-cal-snap-" + pub], ["p", pub], ["t", CAL_STORED_TAG]],
+            content
+          }, mySk);
+          return broadcastEvent(ev);
+        } catch (err) {
+          log.warn("Friends stored calendar publish failed:", err);
+          return false;
+        }
+      }
+
+      async function publishStoredCalendarToAllFriends(force) {
+        if (!started || !mySk || !myPub || settings.shareCalendar === false) return;
+        if (storedCalInFlight) return;
+        const accepted = settings.friends.filter((f) => f.status === "friend");
+        if (!accepted.length) return;
+        const openSockets = [...sockets.values()].filter((ws2) => ws2 && ws2.readyState === 1);
+        if (!openSockets.length) return;
+        const bridge = window.TVTimeCalendarFriendBridge;
+        if (!bridge?.getSnapshot) return;
+        const now = Date.now();
+        const due = accepted.filter((f) => force || (now - (lastStoredCalPushAt.get(f.pub) || 0) >= 10 * 60e3));
+        if (!due.length) return;
+        storedCalInFlight = true;
+        try {
+          let snapshot = await bridge.getSnapshot();
+          if (!snapshot) return;
+          let packed = await packCalendar(snapshot);
+          if (packed.data.length > 42000) {
+            snapshot = makeCompactSnapshot(snapshot);
+            packed = await packCalendar(snapshot);
+          }
+          if (packed.data.length > 52000 && snapshot.shows) {
+            snapshot = Object.assign({}, snapshot, {
+              shows: snapshot.shows.slice(0, 100),
+              episodes: (snapshot.episodes || []).slice(0, 60)
+            });
+            packed = await packCalendar(snapshot);
+          }
+          if (packed.data.length > 56000) {
+            snapshot = Object.assign({}, snapshot, { shows: [], episodes: [] });
+            packed = await packCalendar(snapshot);
+          }
+          if (packed.data.length > 58000) return;
+          for (const f of due) {
+            if (publishStoredCalendarToFriend(f.pub, packed, snapshot.fetchedAt)) {
+              lastStoredCalPushAt.set(f.pub, Date.now());
+            }
+          }
+          log.info("Published offline calendar snapshot to " + due.length + " friend(s)");
+        } catch (err) {
+          log.warn("Failed publishing offline calendar snapshot:", err);
+        } finally {
+          storedCalInFlight = false;
+        }
+      }
+
+      function scheduleStoredCalendarPublish() {
+        if (storedCalPushTimer) clearTimeout(storedCalPushTimer);
+        storedCalPushTimer = setTimeout(() => {
+          storedCalPushTimer = null;
+          void publishStoredCalendarToAllFriends(true);
+        }, 4e3);
+      }
+
+      function handleStoredCalEvent(subId, ev) {
+        const job = pendingStoredCal.get(subId);
+        if (!job || !ev || ev.kind !== DIR_KIND || ev.pubkey !== job.pub) return;
+        const ts = Number(ev.created_at || 0);
+        if (ts >= job.bestAt) {
+          try { if (!verifyEvent(ev)) return; } catch (e) { return; }
+          job.bestAt = ts;
+          job.bestEv = ev;
+        }
+      }
+
+      function finishStoredCal(subId) {
+        const job = pendingStoredCal.get(subId);
+        if (!job) return;
+        pendingStoredCal.delete(subId);
+        clearTimeout(job.timer);
+        const closeFrame = JSON.stringify(["CLOSE", subId]);
+        for (const ws2 of sockets.values()) {
+          if (ws2 && ws2.readyState === 1) try { ws2.send(closeFrame); } catch (e) {}
+        }
+        const bridge = window.TVTimeCalendarFriendBridge;
+        if (!job.bestEv) {
+          bridge?.showError(job.pub, "Your friend is offline and hasn't synced a saved snapshot yet. Once they open iMBerio with the updated plugins, their stats will stay available offline.");
+          return;
+        }
+        try {
+          const ck = getConversationKey(mySk, job.pub);
+          const msg = JSON.parse(v2.decrypt(String(job.bestEv.content || ""), ck));
+          if (!msg || msg.t !== "calendar_stored" || typeof msg.data !== "string") {
+            throw new Error("Invalid saved calendar snapshot");
+          }
+          const updatedAt = Number(msg.fetchedAt) || (Number(job.bestEv.created_at || 0) * 1000) || Date.now();
+          unpackCalendar(msg.data, msg.encoding || "json")
+            .then((snapshot) => bridge?.receiveSnapshot(job.pub, snapshot, { offline: true, updatedAt }))
+            .catch((err) => bridge?.showError(job.pub, String(err?.message || err)));
+        } catch (err) {
+          log.warn("Failed reading stored friend calendar:", err);
+          bridge?.showError(job.pub, "Could not decrypt friend's saved snapshot.");
+        }
+      }
+
+      function fetchStoredCalendar(pub) {
+        const bridge = window.TVTimeCalendarFriendBridge;
+        const openSockets = [...sockets.values()].filter((ws2) => ws2 && ws2.readyState === 1);
+        if (!openSockets.length) {
+          bridge?.showError(pub, "Not connected to a Nostr relay. Showing cached data if available.");
+          return false;
+        }
+        for (const [oldSub, oldJob] of pendingStoredCal) {
+          if (oldJob.pub === pub) {
+            clearTimeout(oldJob.timer);
+            pendingStoredCal.delete(oldSub);
+          }
+        }
+        const subId = "ssc-" + Math.random().toString(36).slice(2, 8);
+        const timer = setTimeout(() => finishStoredCal(subId), 6e3);
+        pendingStoredCal.set(subId, { pub, bestEv: null, bestAt: -1, doneCount: 0, total: openSockets.length, timer });
+        const frame = JSON.stringify(["REQ", subId, { kinds: [DIR_KIND], authors: [pub], "#p": [myPub], "#t": [CAL_STORED_TAG], limit: 5 }]);
+        for (const ws2 of openSockets) {
+          try { ws2.send(frame); } catch (e) {}
+        }
+        return true;
+      }
+
       function requestCalendar(pub) {
         const friend = findFriend(pub);
         if (!friend || friend.status !== "friend") return false;
@@ -9308,24 +9548,21 @@ ${SERVERS_CSS}
         const id = crypto.randomUUID().replace(/-/g, "");
         bridge.openFriend(pub, displayLabel(friend));
         const friendState = online.get(pub);
-        if (!friendState || Date.now() - friendState.at >= ONLINE_TTL) {
-          bridge.showError(pub, "Your friend is offline. Their calendar is available while they are online.");
-          return true;
-        }
-        if (friendState.calendarV === 0) {
-          bridge.showError(pub, "Your friend needs the latest StremioSync and TVTime Calendar plugins to share their calendar.");
+        const isOnline = friendState && Date.now() - friendState.at < ONLINE_TTL && friendState.calendarV !== 0;
+        if (!isOnline) {
+          fetchStoredCalendar(pub);
           return true;
         }
         const timer = setTimeout(() => {
           pendingCalendar.delete(id);
-          log.warn("Friends calendar request timed out without a complete reply");
-          bridge.showError(pub, "No reply. Your friend may be offline or needs the updated plugins.");
-        }, 75e3);
+          log.warn("Friends calendar live reply timed out; trying stored offline snapshot");
+          fetchStoredCalendar(pub);
+        }, 20e3);
         pendingCalendar.set(id, { pub, parts: [], total: 0, encoding: "", timer });
         if (!sendDirect(pub, { t: "calendar_req", id })) {
           clearTimeout(timer);
           pendingCalendar.delete(id);
-          bridge.showError(pub, "Not connected to a Nostr relay. Try again in a moment.");
+          fetchStoredCalendar(pub);
         } else {
           log.info("Friends calendar request sent through connected Nostr relays");
         }
@@ -9351,7 +9588,7 @@ ${SERVERS_CSS}
             content: JSON.stringify({
               u,
               n: String(settings.name || u).slice(0, 32),
-              a: myAvatar(),
+              a: myFriendAvatar(),
               v: 1
             })
           }, mySk);
@@ -9388,13 +9625,76 @@ ${SERVERS_CSS}
         render();
       }
 
+      function toggleFriendMenu(pub) {
+        openFriendMenuPub = openFriendMenuPub === pub ? null : pub;
+        lastView = "";
+        render();
+      }
+
+      function myFriendAvatar() {
+        return typeof settings.customAvatar === "string" && /^data:image\/jpeg;base64,/i.test(settings.customAvatar) ? settings.customAvatar : myAvatar();
+      }
+
+      function pickAvatar() {
+        const inp = document.createElement("input");
+        inp.type = "file";
+        inp.accept = "image/*";
+        inp.onchange = () => {
+          const file = inp.files && inp.files[0];
+          if (!file) return;
+          const url = URL.createObjectURL(file);
+          const img = new Image();
+          img.onload = () => {
+            try {
+              let out = "";
+              for (const [size, q] of [[96, 0.78], [96, 0.65], [80, 0.6], [64, 0.6]]) {
+                const c = document.createElement("canvas");
+                c.width = c.height = size;
+                const ctx = c.getContext("2d");
+                const s = Math.min(img.naturalWidth, img.naturalHeight);
+                const sx = (img.naturalWidth - s) / 2, sy = (img.naturalHeight - s) / 2;
+                ctx.drawImage(img, sx, sy, s, s, 0, 0, size, size);
+                out = c.toDataURL("image/jpeg", q);
+                if (out.length <= 12000) break;
+              }
+              URL.revokeObjectURL(url);
+              if (out.length > 12000) { toast("That image is too detailed, try another", true); return; }
+              settings.customAvatar = out;
+              save();
+              publishProfile();
+              broadcastPresence(true);
+              lastView = "";
+              render();
+              refreshAvatarUI();
+              toast("Profile photo updated!", true);
+            } catch (e) {
+              toast("Could not read that image", true);
+            }
+          };
+          img.onerror = () => { URL.revokeObjectURL(url); toast("Could not read that image", true); };
+          img.src = url;
+        };
+        inp.click();
+      }
+
+      function resetAvatar() {
+        settings.customAvatar = "";
+        save();
+        publishProfile();
+        broadcastPresence(true);
+        lastView = "";
+        render();
+        refreshAvatarUI();
+        toast("Profile photo reset", true);
+      }
+
       function myProfilePayload() {
         const share = settings.shareWatching !== false;
         const w = share ? currentWatchingInfo() : { watching: "", watchingKey: "", watchingType: "", watchingEp: "", watchingPoster: "" };
         return {
           username: normalizeUsername(settings.username),
           name: settings.name || settings.username || "Friend",
-          avatar: myAvatar(),
+          avatar: myFriendAvatar(),
           watching: w.watching,
           watchingKey: w.watchingKey,
           watchingType: w.watchingType,
@@ -9416,13 +9716,15 @@ ${SERVERS_CSS}
       function broadcastPresence(force, targetWs) {
         if (!mySk || !myPub) return;
         const now = Date.now();
-        const sendPresenceNow = force || !!targetWs || (now - lastPresenceAt >= 32e3);
+        const sendPresenceNow = force || !!targetWs || (now - lastPresenceAt >= 8e3);
         if (sendPresenceNow && !targetWs) lastPresenceAt = now;
         const prof = myProfilePayload();
+        const full = !!(force || targetWs);
+        const beat = full || typeof prof.avatar !== "string" || !prof.avatar.startsWith("data:") ? prof : Object.assign({}, prof, { avatar: undefined });
         for (const f of settings.friends) {
           if (f.status === "friend") {
             if (sendPresenceNow) {
-              sendDirect(f.pub, { t: "presence", ...prof, calendarV: typeof window.TVTimeCalendarFriendBridge?.getSnapshot === "function" ? 1 : 0 }, null, targetWs);
+              sendDirect(f.pub, { t: "presence", ...beat, needReply: full, calendarV: typeof window.TVTimeCalendarFriendBridge?.getSnapshot === "function" ? 1 : 0 }, null, targetWs);
             }
           } else if (f.status === "outgoing") {
             // Always send live KIND 20692 (so older v1.5.0 clients receive immediately when online)
@@ -9695,8 +9997,18 @@ ${SERVERS_CSS}
           return;
         }
 
+        if (msg.t === "offline") {
+          if (isStored || !existing || existing.status !== "friend") return;
+          if (online.delete(from)) renderSoon();
+          return;
+        }
+
         if (msg.t === "presence") {
           if (!existing || existing.status !== "friend") return;
+          if (!isStored && msg.needReply === true && Date.now() - (lastPresenceReplyAt.get(from) || 0) > 3e3) {
+            lastPresenceReplyAt.set(from, Date.now());
+            sendDirect(from, { t: "presence", ...myProfilePayload(), calendarV: typeof window.TVTimeCalendarFriendBridge?.getSnapshot === "function" ? 1 : 0 });
+          }
           const rawKey = typeof msg.watchingKey === "string" ? msg.watchingKey.trim() : "";
           const safeKey = titleKey(rawKey) ? rawKey : "";
           const rawPoster = typeof msg.watchingPoster === "string" ? msg.watchingPoster.trim() : "";
@@ -9783,9 +10095,17 @@ ${SERVERS_CSS}
             if (arr[0] === "EVENT" && arr[2]) {
               if (typeof arr[1] === "string" && arr[1].startsWith("ssq-")) {
                 handleSearchEvent(arr[1], arr[2]);
+              } else if (typeof arr[1] === "string" && arr[1].startsWith("ssc-")) {
+                handleStoredCalEvent(arr[1], arr[2]);
+              } else if (typeof arr[1] === "string" && arr[1].startsWith("ssb-")) {
+                handleBatchCalEvent(arr[2]);
               } else {
                 handleEvent(arr[2]);
               }
+            } else if (arr[0] === "EOSE" && typeof arr[1] === "string" && pendingStoredCal.has(arr[1])) {
+              const job = pendingStoredCal.get(arr[1]);
+              job.doneCount++;
+              if (job.doneCount >= job.total) finishStoredCal(arr[1]);
             } else if (arr[0] === "EOSE" && typeof arr[1] === "string" && searchSubs.has(arr[1])) {
               const job = searchSubs.get(arr[1]);
               job.doneCount++;
@@ -9809,6 +10129,20 @@ ${SERVERS_CSS}
         started = true;
         await initKeys();
         for (const r of relaysList()) connectRelay(r);
+        window.addEventListener("tvtc:snapshot-updated", scheduleStoredCalendarPublish);
+        window.addEventListener("beforeunload", sendOfflineNow);
+        window.addEventListener("pagehide", sendOfflineNow);
+        setTimeout(() => { void publishStoredCalendarToAllFriends(false); prefetchAllFriendsStoredCalendars(); }, 5e3);
+        setTimeout(prefetchAllFriendsStoredCalendars, 14e3);
+        setInterval(prefetchAllFriendsStoredCalendars, 5 * 60e3);
+        setInterval(() => {
+          const nowMs = Date.now();
+          let changed = false;
+          for (const [pub, st] of online) {
+            if (nowMs - st.at >= ONLINE_TTL) { online.delete(pub); changed = true; }
+          }
+          if (changed) renderSoon();
+        }, 3e3);
         setInterval(() => {
           const now = Date.now();
           for (const [id, inv] of incomingInvites) {
@@ -9817,9 +10151,10 @@ ${SERVERS_CSS}
           broadcastPresence(false);
           flushPendingInvites();
           renderPopups();
-        }, 2e4);
+        }, 6e3);
         setInterval(() => {
           for (const ws2 of sockets.values()) refreshInboxOnSocket(ws2);
+          void publishStoredCalendarToAllFriends(false);
         }, 45e3);
         setInterval(() => {
           flushPendingInvites();
@@ -9862,7 +10197,8 @@ ${SERVERS_CSS}
         upsertFriend(pub, { status: "friend" });
         const prof = myProfilePayload();
         sendDirect(pub, { t: "friend_acc", username: prof.username, name: prof.name, avatar: prof.avatar }, "ss-acc");
-        sendDirect(pub, { t: "presence", ...prof });
+        sendDirect(pub, { t: "presence", ...prof, calendarV: typeof window.TVTimeCalendarFriendBridge?.getSnapshot === "function" ? 1 : 0 });
+        scheduleStoredCalendarPublish();
         toast("Added " + (f.username ? "@" + f.username : f.name) + " as a friend", true);
         renderPopups();
         renderSoon();
@@ -10083,8 +10419,8 @@ ${SERVERS_CSS}
           .filter((f) => f.status === "friend")
           .sort((a, b) => {
             const sa = statusOf(a.pub), sb = statusOf(b.pub);
-            const ra = sa.watching ? 2 : sa.online ? 1 : 0;
-            const rb = sb.watching ? 2 : sb.online ? 1 : 0;
+            const ra = sa.online ? 1 : 0;
+            const rb = sb.online ? 1 : 0;
             return rb - ra || displayLabel(a).localeCompare(displayLabel(b));
           });
         const incoming = settings.friends.filter((f) => f.status === "incoming");
@@ -10119,15 +10455,15 @@ ${SERVERS_CSS}
             accepted.map((f) => {
               const st = statusOf(f.pub);
               const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
-              const watchCard = friendWatchCardHTML(st);
-              const topSub = st.watching ? (st.inRoom ? "In a Watch Room" : "Watching now") : st.label;
+              const topSub = st.online ? (st.inRoom ? "In a Watch Room" : "Online") : "Offline";
+              const menuOpen = !compactForRoom && openFriendMenuPub === f.pub;
               return `<div class="fr-row">
                 <div class="fr-row-top">
-                  <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""><span class="fr-st ${st.cls}"></span></div>
-                  <div class="fr-info"><button type="button" class="fr-name fr-profile-trigger" data-a="friendcalendar" data-pub="${esc(f.pub)}" title="View TVTime Calendar">${esc(displayLabel(f))}</button><div class="fr-sub">${esc(topSub)}</div></div>
-                  <div class="fr-acts"><button class="fr-btn${recentlyInvited ? " ok" : ""}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn del" data-a="removefriend" data-pub="${esc(f.pub)}" title="Remove friend">✕</button>`}</div>
+                  <div class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt=""><span class="fr-st ${st.online ? "on" : ""}"></span></div>
+                  <div class="fr-info"><button type="button" class="fr-name fr-profile-trigger" data-a="friendcalendar" data-pub="${esc(f.pub)}" title="View Stats &amp; Calendar (works offline)">${esc(displayLabel(f))}</button><div class="fr-sub">${esc(topSub)}</div></div>
+                  <div class="fr-acts"><button class="fr-btn${recentlyInvited ? " ok" : ""}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button class="fr-btn menu" data-a="friendmenu" data-pub="${esc(f.pub)}" title="More">⋯</button>`}</div>
                 </div>
-                ${watchCard}
+                ${menuOpen ? `<div class="fr-menu-strip"><button class="fr-btn ghost" data-a="friendcalendar" data-pub="${esc(f.pub)}">View Stats &amp; Calendar</button><button class="fr-btn danger" data-a="removefriend" data-pub="${esc(f.pub)}">Remove Friend</button></div>` : ""}
               </div>`;
             }).join("") + `</div>`;
         } else {
@@ -10157,6 +10493,9 @@ ${SERVERS_CSS}
         startEditUsername,
         cancelEditUsername,
         publishProfile,
+        pickAvatar,
+        resetAvatar,
+        toggleFriendMenu,
         searchUsers,
         addFriendByPub,
         acceptFriend,
@@ -10968,6 +11307,82 @@ ${SERVERS_CSS}
         box.innerHTML = serversHTML();
       }
     }
+    // ---- Custom profile photo: replace Stremio's own avatar everywhere + upload control in Manage Profiles ----
+    const AVATAR_EXTRA_SPOTS = '[class*="account-row"] img, [class*="profile-card"] img, [class*="avatar-container-"] img';
+    function validCustomAvatar() {
+      return typeof settings.customAvatar === "string" && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]{16,36000}$/.test(settings.customAvatar) ? settings.customAvatar : "";
+    }
+    function inAvatarPicker(img) {
+      let el = img.parentElement;
+      for (let i = 0; i < 3 && el; i++, el = el.parentElement) {
+        let n = 0;
+        for (const c of el.children) if (c.querySelector && (c.querySelector("img") || c.tagName === "IMG")) n++;
+        if (n >= 5) return true;
+      }
+      return false;
+    }
+    function applyCustomAvatarToStremioUI() {
+      const custom = validCustomAvatar();
+      if (!custom) {
+        for (const img of document.querySelectorAll("img[data-ss-orig-src]")) {
+          img.src = img.dataset.ssOrigSrc;
+          delete img.dataset.ssOrigSrc;
+        }
+        return;
+      }
+      const main = new Set(document.querySelectorAll(CURRENT_AVATAR_SPOTS));
+      for (const img of document.querySelectorAll(CURRENT_AVATAR_SPOTS + "," + AVATAR_EXTRA_SPOTS)) {
+        if (img.closest("#ss-custom-avatar-bar") || img.closest("#stremiosync-root")) continue;
+        if (!main.has(img) && inAvatarPicker(img)) continue;
+        const cur = img.getAttribute("src") || "";
+        if (cur === custom) continue;
+        if (!/\/images\/avatars\/avatar-\d|default_avatar|anonymous/.test(cur)) continue;
+        img.dataset.ssOrigSrc = cur;
+        img.src = custom;
+        img.style.objectFit = "cover";
+      }
+    }
+    function enhanceManageProfilesPage() {
+      let label = null;
+      for (const el of document.querySelectorAll("div,span,h3,h4,label,p")) {
+        if (el.children.length === 0 && (el.textContent || "").trim() === "Select profile avatar") { label = el; break; }
+      }
+      const old = document.getElementById("ss-custom-avatar-bar");
+      if (!label) { if (old && !document.body.contains(old)) old.remove(); return; }
+      if (old && old.previousElementSibling === label && old.dataset.has === (validCustomAvatar() ? "1" : "0")) return;
+      if (old) old.remove();
+      const has = !!validCustomAvatar();
+      const bar = document.createElement("div");
+      bar.id = "ss-custom-avatar-bar";
+      bar.dataset.has = has ? "1" : "0";
+      bar.style.cssText = "display:flex;align-items:center;gap:12px;margin:10px 0 14px;padding:10px 12px;border-radius:12px;background:rgba(123,91,245,.12);border:1px solid rgba(167,139,250,.35);";
+      const btn = "border:0;cursor:pointer;border-radius:999px;padding:7px 16px;font-size:13px;font-weight:700;color:#fff;font-family:inherit;";
+      bar.innerHTML = (has ? `<img src="${validCustomAvatar()}" alt="" style="width:38px;height:38px;border-radius:50%;object-fit:cover;box-shadow:0 0 0 2px rgba(167,139,250,.6)">` : "") +
+        `<div style="flex:1;min-width:0"><div style="font-size:13.5px;font-weight:700;color:#fff">Custom photo</div><div style="font-size:11.5px;color:rgba(255,255,255,.6)">Shown across iMBerio and to your friends</div></div>` +
+        `<button data-ss-av="pick" style="${btn}background:#7b5bf5">Upload photo</button>` +
+        (has ? `<button data-ss-av="reset" style="${btn}background:rgba(255,255,255,.12)">Reset</button>` : "");
+      bar.addEventListener("click", (e) => {
+        const b = e.target.closest("button[data-ss-av]");
+        if (!b) return;
+        e.stopPropagation();
+        if (b.dataset.ssAv === "pick") Friends.pickAvatar();
+        else Friends.resetAvatar();
+      });
+      label.after(bar);
+    }
+    function refreshAvatarUI() {
+      applyCustomAvatarToStremioUI();
+      enhanceManageProfilesPage();
+    }
+    document.addEventListener("click", (e) => {
+      const img = e.target && e.target.closest ? e.target.closest('img[src*="/images/avatars/avatar-"]') : null;
+      if (!img || !validCustomAvatar() || !inAvatarPicker(img)) return;
+      settings.customAvatar = "";
+      save();
+      Friends.publishProfile();
+      Friends.broadcastPresence(true);
+      setTimeout(refreshAvatarUI, 50);
+    }, true);
     function enhanceSettingsPage() {
       const field = document.querySelector('input.plugin-setting-input[data-key="server"]');
       if (!field || field.dataset.ssv) return;
@@ -11052,8 +11467,11 @@ ${SERVERS_CSS}
                 </div>
                 <div id="friendsBody"></div>` : `
                 <div class="fr-me-bar">
-                  <div class="fr-me-tag">@${esc(Friends.myUsername())}</div>
-                  <div class="fr-acts"><button class="fr-btn ghost" data-a="editusername">Edit</button></div>
+                  <div class="fr-me-left">
+                    <button class="fr-me-av" data-a="pickavatar" title="Change profile photo"><img src="${esc(pictureFor(settings.customAvatar || myAvatar()))}" alt=""><span class="fr-me-cam"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span></button>
+                    <div class="fr-me-tag">@${esc(Friends.myUsername())}</div>
+                  </div>
+                  <div class="fr-acts"><button class="fr-btn ghost" data-a="pickavatar">Photo</button>${settings.customAvatar ? `<button class="fr-btn ghost" data-a="resetavatar">Reset</button>` : ""}<button class="fr-btn ghost" data-a="editusername">Edit</button></div>
                 </div>
                 <label>Search friends by username</label>
                 <div class="addr fr-search-box"><input id="friendSearchInput" placeholder="Type friend's username…" spellcheck="false"><button class="copy" data-a="searchfriend">Search</button></div>
@@ -11469,6 +11887,15 @@ ${SERVERS_CSS}
         case "invitefriend":
           if (t.dataset.pub) Friends.inviteFriend(t.dataset.pub);
           break;
+        case "friendmenu":
+          if (t.dataset.pub) Friends.toggleFriendMenu(t.dataset.pub);
+          break;
+        case "pickavatar":
+          Friends.pickAvatar();
+          break;
+        case "resetavatar":
+          Friends.resetAvatar();
+          break;
         case "friendcalendar":
           if (t.dataset.pub && Friends.requestCalendar(t.dataset.pub) && S.open) toggle();
           break;
@@ -11498,6 +11925,12 @@ ${SERVERS_CSS}
       buildUI();
       initPrefs();
       new MutationObserver(enhanceSettingsPage).observe(document.body, { childList: true });
+      let avatarTimer = 0;
+      new MutationObserver(() => {
+        if (avatarTimer) return;
+        avatarTimer = setTimeout(() => { avatarTimer = 0; refreshAvatarUI(); }, 150);
+      }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+      refreshAvatarUI();
       root.addEventListener("click", onClick);
       root.addEventListener("error", (e) => {
         if (e.target && e.target.classList && e.target.classList.contains("fr-watch-poster")) {

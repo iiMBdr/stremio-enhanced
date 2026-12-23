@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.8.0
+ * @version 2.9.0
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -18,7 +18,54 @@
         PREFS: "tvtc_prefs_v2",
         HIDDEN_SHOWS: "tvtc_hidden_shows_v1",
         LOCAL_WATCHED: "tvtc_local_watched_v1",
+        CUSTOM_LISTS: "tvtc_custom_lists_v1",
+        FRIEND_CACHE: "tvtc_friend_cache_v1",
+        FRIEND_TRAKT_MAP: "tvtc_friend_trakt_v1",
     };
+
+    const DEFAULT_STATS_ORDER = [
+        "hero",
+        "lists",
+        "kpis",
+        "monthly",
+        "genres_rhythm",
+        "top_shows",
+        "networks_ratings",
+        "history",
+        "milestones",
+    ];
+
+    const STATS_SECTION_LABELS = {
+        hero: "Watch Time Summary",
+        lists: "My Lists & Tiers",
+        kpis: "Key Metrics",
+        monthly: "Last 12 Months Activity",
+        genres_rhythm: "Top Genres & Weekly Rhythm",
+        top_shows: "Most-Watched Series",
+        networks_ratings: "Top Networks & Ratings",
+        history: "Watch History",
+        milestones: "Milestones",
+    };
+
+    const TIER_COLORS = {
+        S: "#f59e0b",
+        A: "#8b5cf6",
+        B: "#38bdf8",
+        C: "#34d399",
+        D: "#fb923c",
+        F: "#fb7185",
+    };
+
+    const LIST_COLOR_PALETTE = [
+        "#f59e0b",
+        "#8b5cf6",
+        "#38bdf8",
+        "#34d399",
+        "#fb7185",
+        "#fb923c",
+        "#c084fc",
+        "#2dd4bf",
+    ];
 
     const TRAKT_API = "https://api.trakt.tv";
     const TRAKT_AUTH = "https://auth.trakt.tv";
@@ -40,6 +87,13 @@
         eyeOff: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`,
         chevron: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
         chevronDown: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+        plus: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+        edit: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
+        arrowUp: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
+        arrowDown: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+        grip: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>`,
+        layout: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="6" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="14" y="13" width="7" height="8" rx="1.5"/></svg>`,
+        list: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`,
         heart: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`,
         comment: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><circle cx="8.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1" fill="currentColor" stroke="none"/></svg>`,
         commentsLip: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><circle cx="8.5" cy="12" r="1.05" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.05" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1.05" fill="currentColor" stroke="none"/></svg>`,
@@ -78,9 +132,57 @@
     const defaultPrefs = {
         tab: "upcoming", // "upcoming" | "recent" | "shows" | "stats"
         showSort: "next",
+        upcomingView: "date", // "date" | "show"
+        statsOrder: DEFAULT_STATS_ORDER.slice(),
     };
 
+    function normalizeStatsOrder(order) {
+        const out = [];
+        if (Array.isArray(order)) {
+            for (const id of order) {
+                if (DEFAULT_STATS_ORDER.includes(id) && !out.includes(id)) out.push(id);
+            }
+        }
+        for (const id of DEFAULT_STATS_ORDER) {
+            if (!out.includes(id)) out.push(id);
+        }
+        return out;
+    }
+
+    function normalizeCustomLists(raw) {
+        if (!Array.isArray(raw)) return [];
+        const out = [];
+        for (const item of raw.slice(0, 40)) {
+            if (!item || typeof item !== "object") continue;
+            const kind = item.kind === "tier" ? "tier" : "custom";
+            const tier = kind === "tier" && TIER_COLORS[item.tier] ? item.tier : kind === "tier" ? "S" : "";
+            const color = typeof item.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(item.color)
+                ? item.color
+                : (kind === "tier" ? TIER_COLORS[tier] : "#8b5cf6");
+            const name = String(item.name || (kind === "tier" ? `${tier}-Tier` : "Custom List")).trim().slice(0, 48);
+            const id = typeof item.id === "string" && item.id.trim()
+                ? item.id.trim().slice(0, 48)
+                : `lst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            const items = Array.isArray(item.items)
+                ? item.items.slice(0, 200).filter((it) => it && typeof it.imdb === "string" && /^tt\d+$/i.test(it.imdb)).map((it) => ({
+                      imdb: it.imdb,
+                      type: it.type === "movie" ? "movie" : "series",
+                      title: String(it.title || it.imdb).slice(0, 120),
+                      year: String(it.year || "").slice(0, 12),
+                      poster: typeof it.poster === "string" && /^https?:\/\//i.test(it.poster)
+                          ? it.poster.slice(0, 320)
+                          : `https://images.metahub.space/poster/small/${it.imdb}/img`,
+                  }))
+                : [];
+            out.push({ id, name, kind, tier, color, items });
+        }
+        return out;
+    }
+
     let prefs = Object.assign({}, defaultPrefs, readJSON(STORAGE_KEYS.PREFS, {}));
+    prefs.statsOrder = normalizeStatsOrder(prefs.statsOrder);
+    if (prefs.upcomingView !== "show") prefs.upcomingView = "date";
+    let customLists = normalizeCustomLists(readJSON(STORAGE_KEYS.CUSTOM_LISTS, []));
     let traktConfig = Object.assign(
         {
             clientId: "",
@@ -118,13 +220,68 @@
         toastTimer: null,
         countdownTimer: null,
         friendView: null, // Read-only snapshot received from a StremioSync friend
+        watchedCatalog: [], // Combined deduplicated series + movies for list picker
+        editingStatsLayout: false,
+        listModal: null,
+        pickerModal: null,
+        expandedUpcomingShows: new Set(),
+        dragStatId: null,
     };
 
     const cinemetaCache = { ts: 0, key: "", metas: [] };
     const commentsCache = new Map(); // cacheKey -> { ts, comments, epInfo, loading, error }
+    let pickerSearchTimer = null;
+
+    function notifySnapshotUpdated() {
+        try {
+            window.dispatchEvent(new CustomEvent("tvtc:snapshot-updated"));
+        } catch {}
+    }
 
     function savePrefs() {
         writeJSON(STORAGE_KEYS.PREFS, prefs);
+    }
+
+    function saveCustomLists() {
+        writeJSON(STORAGE_KEYS.CUSTOM_LISTS, customLists);
+        notifySnapshotUpdated();
+    }
+
+    function loadFriendCacheMap() {
+        const raw = readJSON(STORAGE_KEYS.FRIEND_CACHE, {});
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    }
+
+    function getFriendCache(pub) {
+        const map = loadFriendCacheMap();
+        const entry = map[pub];
+        if (!entry || !entry.snapshot || typeof entry.snapshot !== "object") return null;
+        return entry;
+    }
+
+    function saveFriendCache(pub, snapshot, updatedAt) {
+        if (!pub || !snapshot) return;
+        const map = loadFriendCacheMap();
+        map[pub] = { updatedAt: Number(updatedAt) || Date.now(), snapshot };
+        const keys = Object.keys(map);
+        if (keys.length > 20) {
+            keys.sort((a, b) => Number(map[a]?.updatedAt || 0) - Number(map[b]?.updatedAt || 0));
+            while (keys.length > 20) {
+                delete map[keys.shift()];
+            }
+        }
+        writeJSON(STORAGE_KEYS.FRIEND_CACHE, map);
+    }
+
+    function formatAgoShort(ts) {
+        const diff = Math.max(0, Date.now() - Number(ts || 0));
+        const mins = Math.floor(diff / 60000);
+        if (mins < 1) return "just now";
+        if (mins < 60) return `${mins}m ago`;
+        const hrs = Math.floor(mins / 60);
+        if (hrs < 24) return `${hrs}h ago`;
+        const days = Math.floor(hrs / 24);
+        return `${days}d ago`;
     }
 
     function saveTrakt() {
@@ -175,6 +332,8 @@
             episodes,
             shows,
             stats: state.stats,
+            customLists: normalizeCustomLists(customLists),
+            statsOrder: normalizeStatsOrder(prefs.statsOrder),
         };
     }
 
@@ -199,68 +358,136 @@
         return Number.isFinite(date.getTime()) ? date : null;
     }
 
+    function reviveFriendSnapshot(snapshot) {
+        if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.episodes) || !Array.isArray(snapshot.shows)) {
+            throw new Error("Unsupported calendar data");
+        }
+        const data = cleanFriendValue(snapshot);
+        data.episodes = data.episodes.filter((ep) => {
+            ep.airDate = reviveFriendDate(ep.airDate);
+            return ep.airDate && ep.type === "series" && typeof ep.key === "string";
+        });
+        data.shows = data.shows.filter((show) => {
+            if (show.nextEpisode) show.nextEpisode.airDate = reviveFriendDate(show.nextEpisode.airDate);
+            return typeof show.name === "string" && typeof show.imdb === "string";
+        });
+        const statArrays = [
+            "topGenres", "topNetworks", "weekdayBars", "monthBuckets",
+            "decadeBars", "ratingBars", "recentFeed", "milestones", "topShows",
+        ];
+        if (data.stats && (!statArrays.every((key) => Array.isArray(data.stats[key])) ||
+            !data.stats.funFacts || typeof data.stats.funFacts !== "object")) data.stats = null;
+        if (data.stats) {
+            for (const key of [
+                "totalMinutes", "totalHours", "years", "months", "days", "hours",
+                "epMinutes", "movieMinutes", "epPct", "moviePct", "episodesWatched",
+                "episodePlays", "rewatches", "showsWatched", "completedShows",
+                "showsWatchlist", "moviesWatched", "moviePlays", "moviesWatchlist",
+                "listsCount", "followersCount", "followingCount", "friendsCount",
+                "commentsTotal", "ratingsTotal", "avgRating", "last30Count",
+                "thisYearCount", "currentStreak", "historySampleSize",
+            ]) data.stats[key] = Number(data.stats[key]) || 0;
+        }
+        if (data.stats?.recentFeed) {
+            data.stats.recentFeed.forEach((item) => { item.watchedAt = reviveFriendDate(item.watchedAt) || new Date(); });
+        }
+        data.customLists = normalizeCustomLists(data.customLists);
+        data.statsOrder = normalizeStatsOrder(data.statsOrder);
+        return data;
+    }
+
     window.TVTimeCalendarFriendBridge = {
         getSnapshot: getFriendSnapshot,
         openFriend(pub, name) {
             const old = state.friendView;
             state.openCurtains.clear();
+            let cachedData = null;
+            let cachedAt = 0;
+            const cached = getFriendCache(pub);
+            if (cached) {
+                try {
+                    cachedData = reviveFriendSnapshot(cached.snapshot);
+                    cachedAt = Number(cached.updatedAt) || cachedData.fetchedAt || 0;
+                } catch {
+                    cachedData = null;
+                }
+            }
             state.friendView = {
-                pub, name: String(name || "Friend").slice(0, 48),
+                pub,
+                name: String(name || "Friend").slice(0, 48),
                 tab: old?.pub === pub ? old.tab : "stats",
-                searchQuery: "", loading: true, error: "", data: null,
+                searchQuery: "",
+                loading: !cachedData,
+                refreshing: Boolean(cachedData),
+                error: "",
+                notice: "",
+                isOffline: Boolean(cachedData),
+                updatedAt: cachedAt,
+                data: cachedData,
             };
             location.hash = "#/calendar";
             render();
         },
-        receiveSnapshot(pub, snapshot) {
+        cacheSnapshot(pub, snapshot, meta = {}) {
+            try {
+                const updatedAt = Number(meta.updatedAt) || Number(snapshot?.fetchedAt) || Date.now();
+                const old = getFriendCache(pub);
+                if (old && Number(old.updatedAt) >= updatedAt) return;
+                const data = reviveFriendSnapshot(snapshot);
+                saveFriendCache(pub, snapshot, updatedAt);
+                if (data.traktUsername) rememberFriendTrakt(pub, data.traktUsername);
+                const view = state.friendView;
+                if (view && view.pub === pub && (!view.data || Number(view.updatedAt || 0) < updatedAt)) {
+                    view.data = data;
+                    view.updatedAt = updatedAt;
+                    view.isOffline = true;
+                    view.loading = false;
+                    view.refreshing = false;
+                    view.error = "";
+                    view.notice = "";
+                    render();
+                }
+            } catch {}
+        },
+        receiveSnapshot(pub, snapshot, meta = {}) {
             const view = state.friendView;
             if (!view || view.pub !== pub) return;
             try {
-                if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.episodes) || !Array.isArray(snapshot.shows)) {
-                    throw new Error("Unsupported calendar data");
-                }
-                const data = cleanFriendValue(snapshot);
-                data.episodes = data.episodes.filter((ep) => {
-                    ep.airDate = reviveFriendDate(ep.airDate);
-                    return ep.airDate && ep.type === "series" && typeof ep.key === "string";
-                });
-                data.shows = data.shows.filter((show) => {
-                    if (show.nextEpisode) show.nextEpisode.airDate = reviveFriendDate(show.nextEpisode.airDate);
-                    return typeof show.name === "string" && typeof show.imdb === "string";
-                });
-                const statArrays = [
-                    "topGenres", "topNetworks", "weekdayBars", "monthBuckets",
-                    "decadeBars", "ratingBars", "recentFeed", "milestones", "topShows",
-                ];
-                if (data.stats && (!statArrays.every((key) => Array.isArray(data.stats[key])) ||
-                    !data.stats.funFacts || typeof data.stats.funFacts !== "object")) data.stats = null;
-                if (data.stats) {
-                    for (const key of [
-                        "totalMinutes", "totalHours", "years", "months", "days", "hours",
-                        "epMinutes", "movieMinutes", "epPct", "moviePct", "episodesWatched",
-                        "episodePlays", "rewatches", "showsWatched", "completedShows",
-                        "showsWatchlist", "moviesWatched", "moviePlays", "moviesWatchlist",
-                        "listsCount", "followersCount", "followingCount", "friendsCount",
-                        "commentsTotal", "ratingsTotal", "avgRating", "last30Count",
-                        "thisYearCount", "currentStreak", "historySampleSize",
-                    ]) data.stats[key] = Number(data.stats[key]) || 0;
-                }
-                if (data.stats?.recentFeed) {
-                    data.stats.recentFeed.forEach((item) => { item.watchedAt = reviveFriendDate(item.watchedAt) || new Date(); });
-                }
+                const data = reviveFriendSnapshot(snapshot);
+                const updatedAt = Number(meta.updatedAt) || Number(snapshot.fetchedAt) || Date.now();
+                saveFriendCache(pub, snapshot, updatedAt);
+                if (data.traktUsername) rememberFriendTrakt(pub, data.traktUsername);
                 view.data = data;
                 view.error = "";
+                view.notice = "";
+                view.updatedAt = updatedAt;
+                view.isOffline = Boolean(meta.offline);
             } catch (err) {
-                view.error = err?.message || "Could not read friend's calendar";
+                if (!view.data) view.error = err?.message || "Could not read friend's calendar";
+                else view.notice = err?.message || "Could not refresh friend's calendar";
             }
             view.loading = false;
+            view.refreshing = false;
             render();
         },
         showError(pub, message) {
             const view = state.friendView;
             if (!view || view.pub !== pub) return;
-            view.error = String(message || "Friend's calendar is unavailable").slice(0, 160);
+            const msg = String(message || "Friend's calendar is unavailable").slice(0, 180);
+            const savedTrakt = getFriendTraktMap()[pub];
+            if (!view.data && savedTrakt && traktConfig.clientId && !view.publicTraktTried) {
+                startPublicTraktLoad(pub, savedTrakt);
+                return;
+            }
+            if (view.data) {
+                view.notice = msg;
+                view.isOffline = true;
+                view.error = "";
+            } else {
+                view.error = msg;
+            }
             view.loading = false;
+            view.refreshing = false;
             render();
         },
     };
@@ -525,6 +752,133 @@
             }
         }
         return all;
+    }
+
+    // -------------------- Public Trakt profile fallback (friends who are offline / on old plugins) --------------------
+    function cleanTraktSlug(raw) {
+        return String(raw || "").trim().replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 40);
+    }
+
+    function getFriendTraktMap() {
+        const raw = readJSON(STORAGE_KEYS.FRIEND_TRAKT_MAP, {});
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    }
+
+    function rememberFriendTrakt(pub, slug) {
+        const clean = cleanTraktSlug(slug);
+        if (!pub || !clean) return;
+        const map = getFriendTraktMap();
+        if (map[pub] === clean) return;
+        map[pub] = clean;
+        writeJSON(STORAGE_KEYS.FRIEND_TRAKT_MAP, map);
+    }
+
+    async function traktPublicFetchRaw(path) {
+        if (!traktConfig.clientId) throw new Error("Connect Trakt first so a Trakt Client ID is available");
+        const resp = await fetch(`${TRAKT_API}${path}`, {
+            headers: {
+                "Content-Type": "application/json",
+                "trakt-api-version": "2",
+                "trakt-api-key": traktConfig.clientId,
+            },
+        });
+        if (resp.status === 404) throw new Error("Trakt user not found");
+        if (resp.status === 401 || resp.status === 403) throw new Error("This Trakt profile is private");
+        if (!resp.ok) throw new Error(`Trakt HTTP ${resp.status}`);
+        return resp;
+    }
+
+    async function traktPublicFetch(path) {
+        const resp = await traktPublicFetchRaw(path);
+        if (resp.status === 204) return null;
+        return resp.json();
+    }
+
+    async function traktPublicFetchAllPages(basePath, limit = 250, maxPages = 3) {
+        const sep = basePath.includes("?") ? "&" : "?";
+        const first = await traktPublicFetchRaw(`${basePath}${sep}page=1&limit=${limit}`);
+        if (first.status === 204) return [];
+        const firstData = await first.json();
+        if (!Array.isArray(firstData)) return [];
+        const totalPages = Math.min(maxPages, Math.max(1, parseInt(first.headers.get("X-Pagination-Page-Count") || "1", 10) || 1));
+        const all = firstData.slice();
+        for (let p = 2; p <= totalPages; p++) {
+            const more = await traktPublicFetch(`${basePath}${sep}page=${p}&limit=${limit}`).catch(() => []);
+            if (Array.isArray(more)) all.push(...more);
+        }
+        return all;
+    }
+
+    async function loadPublicTraktFriendSnapshot(pub, rawUsername) {
+        const slug = cleanTraktSlug(rawUsername);
+        if (!slug) throw new Error("Enter a Trakt username");
+        const u = encodeURIComponent(slug);
+        const [stats, watchedShows, watchedMovies, history, ratings, lists] = await Promise.all([
+            traktPublicFetch(`/users/${u}/stats`),
+            traktPublicFetchAllPages(`/users/${u}/watched/shows?extended=full`, 250, 6).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/watched/movies?extended=full`, 250, 6).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/history`, 250, 3).catch(() => []),
+            traktPublicFetchAllPages(`/users/${u}/ratings`, 250, 4).catch(() => []),
+            traktPublicFetch(`/users/${u}/lists`).catch(() => []),
+        ]);
+        const statsData = buildTraktStats({
+            userStats: stats,
+            watchedShows: Array.isArray(watchedShows) ? watchedShows : [],
+            watchedMovies: Array.isArray(watchedMovies) ? watchedMovies : [],
+            recentHistory: Array.isArray(history) ? history : [],
+            ratingsList: Array.isArray(ratings) ? ratings : [],
+            userLists: Array.isArray(lists) ? lists : [],
+        });
+        const shows = [];
+        for (const entry of Array.isArray(watchedShows) ? watchedShows : []) {
+            const imdb = entry?.show?.ids?.imdb;
+            if (!imdb) continue;
+            let eps = 0;
+            for (const s of entry.seasons || []) if (s.number > 0) eps += (s.episodes || []).length;
+            shows.push({
+                imdb,
+                name: entry.show.title || imdb,
+                poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                network: entry.show.network || "",
+                status: entry.show.status || "",
+                watchedEpisodes: eps || Number(entry.plays || 0),
+                airedEpisodes: Number(entry.show.aired_episodes || 0),
+                firstWatchedAt: entry.last_watched_at || "",
+                lastWatchedAt: entry.last_watched_at || "",
+                lastAirDate: null,
+                nextEpisode: null,
+            });
+        }
+        if (!statsData) throw new Error("This Trakt profile has no public stats");
+        rememberFriendTrakt(pub, slug);
+        return {
+            version: 1,
+            fetchedAt: Date.now(),
+            traktUsername: slug,
+            episodes: [],
+            shows,
+            stats: statsData,
+            customLists: [],
+            statsOrder: DEFAULT_STATS_ORDER.slice(),
+        };
+    }
+
+    function startPublicTraktLoad(pub, rawUsername) {
+        const view = state.friendView;
+        if (!view || view.pub !== pub) return;
+        view.publicTraktTried = true;
+        view.loading = true;
+        view.error = "";
+        render();
+        loadPublicTraktFriendSnapshot(pub, rawUsername)
+            .then((snap) => window.TVTimeCalendarFriendBridge.receiveSnapshot(pub, snap, { offline: true, updatedAt: Date.now() }))
+            .catch((err) => {
+                const v = state.friendView;
+                if (!v || v.pub !== pub) return;
+                v.loading = false;
+                v.error = err?.message || "Could not load public Trakt profile";
+                render();
+            });
     }
 
     async function fetchTraktProfile() {
@@ -798,7 +1152,13 @@
             userLists: Array.isArray(userListsRaw) ? userListsRaw : [],
         });
 
-        return { episodes, shows: Array.from(showsMap.values()), watchedSet, statsData };
+        return {
+            episodes,
+            shows: Array.from(showsMap.values()),
+            watchedMovies: Array.isArray(watchedMoviesRaw) ? watchedMoviesRaw : [],
+            watchedSet,
+            statsData,
+        };
     }
 
     function buildTraktStats({
@@ -1671,8 +2031,38 @@
 
             state.episodes = allEpisodes;
             state.shows = allShows;
+
+            // Build deduplicated catalog of watched shows + movies for the custom list picker
+            const catMap = new Map();
+            for (const s of allShows) {
+                if (!s?.imdb) continue;
+                catMap.set(`series:${s.imdb}`, {
+                    imdb: s.imdb,
+                    type: "series",
+                    title: s.name || s.imdb,
+                    year: "",
+                    poster: s.poster || `https://images.metahub.space/poster/small/${s.imdb}/img`,
+                });
+            }
+            if (Array.isArray(traktRes.watchedMovies)) {
+                for (const entry of traktRes.watchedMovies) {
+                    const mv = entry?.movie;
+                    const imdb = mv?.ids?.imdb;
+                    if (!imdb) continue;
+                    catMap.set(`movie:${imdb}`, {
+                        imdb,
+                        type: "movie",
+                        title: mv.title || imdb,
+                        year: mv.year ? String(mv.year) : "",
+                        poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                    });
+                }
+            }
+            state.watchedCatalog = Array.from(catMap.values()).sort((a, b) => a.title.localeCompare(b.title));
+
             state.watchHistoryAt = 0;
             state.lastFetchedAt = Date.now();
+            notifySnapshotUpdated();
         } catch (err) {
             state.error = err?.message || "Failed to load schedule";
         } finally {
@@ -3752,6 +4142,580 @@
         }
         .toast.success { border-color: rgba(52, 211, 153, 0.6); color: #a7f3d0; }
         .toast.error { border-color: rgba(251, 113, 133, 0.6); color: #fecdd3; }
+
+        /* Upcoming Segmented View Toggle + Show Accordion Groups */
+        .view-seg {
+            display: inline-flex;
+            align-items: center;
+            padding: 3px;
+            border-radius: 9px;
+            background: var(--surface);
+            border: 1px solid var(--line);
+            gap: 2px;
+        }
+        .view-seg-btn {
+            border: 0;
+            background: transparent;
+            color: var(--text-3);
+            font-size: 12px;
+            font-weight: 600;
+            padding: 5px 11px;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.15s, color 0.15s;
+            white-space: nowrap;
+        }
+        .view-seg-btn:hover { color: var(--text); }
+        .view-seg-btn.active {
+            background: rgba(139, 92, 246, 0.22);
+            color: #f3efff;
+            box-shadow: inset 0 0 0 1px rgba(139, 92, 246, 0.45);
+        }
+
+        .show-group-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .show-group {
+            border-radius: 14px;
+            border: 1px solid var(--line);
+            background: var(--surface);
+            overflow: hidden;
+            transition: border-color 0.18s;
+        }
+        .show-group.is-expanded {
+            border-color: rgba(139, 92, 246, 0.45);
+        }
+        .show-group-head {
+            position: relative;
+            width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 13px 16px;
+            border: 0;
+            background: transparent;
+            color: var(--text);
+            cursor: pointer;
+            text-align: left;
+            overflow: hidden;
+        }
+        .show-group-head:hover .show-group-scrim {
+            background: linear-gradient(90deg, rgba(16, 18, 28, 0.90) 0%, rgba(16, 18, 28, 0.72) 55%, rgba(16, 18, 28, 0.86) 100%);
+        }
+        .show-group-art {
+            position: absolute;
+            inset: 0;
+            background-size: cover;
+            background-position: center 25%;
+            opacity: 0.34;
+            filter: saturate(1.1);
+            pointer-events: none;
+        }
+        .show-group-scrim {
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(90deg, rgba(14, 16, 24, 0.94) 0%, rgba(14, 16, 24, 0.78) 55%, rgba(14, 16, 24, 0.90) 100%);
+            transition: background 0.18s;
+            pointer-events: none;
+        }
+        .show-group-left,
+        .show-group-right {
+            position: relative;
+            z-index: 1;
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            min-width: 0;
+        }
+        .show-group-poster {
+            width: 44px;
+            height: 64px;
+            border-radius: 7px;
+            object-fit: cover;
+            flex-shrink: 0;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(0, 0, 0, 0.35);
+        }
+        .show-group-info {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+        .show-group-title {
+            font-size: 16px;
+            font-weight: 700;
+            color: #fff;
+            letter-spacing: -0.015em;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .show-group-sub {
+            font-size: 12.5px;
+            color: var(--text-2);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .show-group-count {
+            font-size: 11.5px;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 99px;
+            background: rgba(139, 92, 246, 0.18);
+            border: 1px solid rgba(139, 92, 246, 0.4);
+            color: #ddd6fe;
+            white-space: nowrap;
+        }
+        .show-group-chevron {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: var(--text-2);
+            transition: transform 0.22s ease, background 0.18s, color 0.18s;
+            flex-shrink: 0;
+        }
+        .show-group.is-expanded .show-group-chevron {
+            transform: rotate(180deg);
+            background: rgba(139, 92, 246, 0.24);
+            border-color: rgba(139, 92, 246, 0.5);
+            color: #fff;
+        }
+        .show-group-body {
+            display: none;
+            padding: 12px;
+            border-top: 1px solid var(--line);
+            background: rgba(8, 10, 16, 0.45);
+        }
+        .show-group.is-expanded .show-group-body {
+            display: block;
+        }
+        .show-group-body .banner-list {
+            gap: 10px;
+        }
+
+        /* Stats Layout Reordering Toolbar & Handles */
+        .stats-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 14px;
+            flex-wrap: wrap;
+        }
+        .stats-toolbar-note {
+            font-size: 12px;
+            color: var(--text-3);
+        }
+        .stats-toolbar-acts {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .stats-sec-wrap {
+            margin-bottom: 18px;
+            border-radius: 16px;
+            transition: transform 0.15s, border-color 0.15s, opacity 0.15s;
+        }
+        .stats-sec-wrap .charts-grid { margin-bottom: 0; }
+        .stats-sec-wrap .stats-hero { margin-bottom: 0; }
+        .stats-sec-wrap .kpi-grid { margin-bottom: 0; }
+        .stats-sec-wrap.is-arranging {
+            padding: 10px;
+            border: 1px dashed rgba(139, 92, 246, 0.55);
+            background: rgba(139, 92, 246, 0.05);
+        }
+        .stats-sec-wrap.is-dragging {
+            opacity: 0.45;
+        }
+        .stats-sec-wrap.drag-over {
+            border-style: solid;
+            border-color: #a78bfa;
+            background: rgba(139, 92, 246, 0.12);
+        }
+        .stats-sec-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 4px 6px 10px;
+            cursor: grab;
+        }
+        .stats-sec-bar:active { cursor: grabbing; }
+        .stats-sec-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            font-size: 12px;
+            font-weight: 700;
+            color: #ddd6fe;
+            letter-spacing: 0.01em;
+        }
+        .stats-sec-btns {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .icon-sq {
+            width: 26px;
+            height: 26px;
+            padding: 0;
+            border-radius: 6px;
+            border: 1px solid var(--line-strong);
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-2);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: background 0.15s, color 0.15s, border-color 0.15s;
+        }
+        .icon-sq:hover:not(:disabled) {
+            background: rgba(139, 92, 246, 0.22);
+            border-color: rgba(139, 92, 246, 0.55);
+            color: #fff;
+        }
+        .icon-sq:disabled {
+            opacity: 0.35;
+            cursor: default;
+        }
+        .icon-sq.danger:hover:not(:disabled) {
+            background: rgba(244, 63, 94, 0.2);
+            border-color: rgba(244, 63, 94, 0.55);
+            color: #fecdd3;
+        }
+
+        /* Custom Lists & Tier Lists */
+        .clist-head-acts {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .clist-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .clist-card {
+            border-radius: 12px;
+            border: 1px solid var(--line);
+            background: rgba(10, 12, 18, 0.55);
+            overflow: hidden;
+        }
+        .clist-card-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 10px 14px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            flex-wrap: wrap;
+        }
+        .clist-card-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+        .clist-tier-badge {
+            min-width: 34px;
+            height: 30px;
+            padding: 0 9px;
+            border-radius: 8px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 14px;
+            font-weight: 800;
+            color: #0b0d12;
+            flex-shrink: 0;
+        }
+        .clist-custom-dot {
+            width: 11px;
+            height: 11px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .clist-name {
+            font-size: 14px;
+            font-weight: 700;
+            color: #fff;
+        }
+        .clist-count {
+            font-size: 11.5px;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+        }
+        .clist-acts {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .clist-strip {
+            display: flex;
+            gap: 10px;
+            padding: 12px 14px;
+            overflow-x: auto;
+            align-items: flex-start;
+        }
+        .clist-strip::-webkit-scrollbar { height: 5px; }
+        .clist-strip::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.35); border-radius: 99px; }
+        .clist-item {
+            position: relative;
+            width: 96px;
+            flex-shrink: 0;
+            cursor: pointer;
+        }
+        .clist-poster-wrap {
+            position: relative;
+            width: 96px;
+            height: 140px;
+            border-radius: 8px;
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(255, 255, 255, 0.04);
+            transition: transform 0.15s, border-color 0.15s;
+        }
+        .clist-item:hover .clist-poster-wrap {
+            transform: translateY(-2px);
+            border-color: var(--accent);
+        }
+        .clist-poster {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .clist-type-tag {
+            position: absolute;
+            left: 5px;
+            bottom: 5px;
+            font-size: 9px;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            padding: 2px 5px;
+            border-radius: 4px;
+            background: rgba(9, 11, 18, 0.85);
+            color: #e5e7eb;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+        }
+        .clist-rm {
+            position: absolute;
+            top: 4px;
+            right: 4px;
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            background: rgba(9, 11, 18, 0.86);
+            color: #fca5a5;
+            font-size: 11px;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            padding: 0;
+        }
+        .clist-item:hover .clist-rm { display: inline-flex; }
+        .clist-rm:hover { background: #e11d48; color: #fff; border-color: #e11d48; }
+        .clist-item-title {
+            margin-top: 5px;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: var(--text-2);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .clist-empty-row {
+            padding: 16px 14px;
+            font-size: 12.5px;
+            color: var(--text-3);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .clist-empty-all {
+            padding: 22px 14px;
+            text-align: center;
+            color: var(--text-3);
+            font-size: 13px;
+        }
+
+        /* List / Picker Modals */
+        .tier-pills, .swatch-row {
+            display: flex;
+            gap: 7px;
+            flex-wrap: wrap;
+        }
+        .tier-pill {
+            min-width: 40px;
+            height: 34px;
+            border-radius: 8px;
+            border: 1px solid var(--line-strong);
+            background: rgba(255, 255, 255, 0.04);
+            color: var(--text-2);
+            font-weight: 800;
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .tier-pill.active {
+            color: #0b0d12;
+            border-color: transparent;
+        }
+        .swatch-btn {
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            border: 2px solid transparent;
+            cursor: pointer;
+            padding: 0;
+        }
+        .swatch-btn.active {
+            border-color: #fff;
+            transform: scale(1.1);
+        }
+        .picker-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+            gap: 10px;
+            max-height: 46vh;
+            overflow-y: auto;
+            margin-top: 12px;
+            padding-right: 4px;
+        }
+        .picker-card {
+            border-radius: 9px;
+            border: 1px solid var(--line);
+            background: rgba(255, 255, 255, 0.03);
+            overflow: hidden;
+            cursor: pointer;
+            transition: border-color 0.14s, transform 0.14s;
+            position: relative;
+        }
+        .picker-card:hover { border-color: rgba(139, 92, 246, 0.5); transform: translateY(-1px); }
+        .picker-card.selected { border-color: var(--emerald); background: rgba(52, 211, 153, 0.09); }
+        .picker-poster {
+            width: 100%;
+            aspect-ratio: 2 / 3;
+            object-fit: cover;
+            display: block;
+            background: rgba(0, 0, 0, 0.35);
+        }
+        .picker-check {
+            position: absolute;
+            top: 6px;
+            right: 6px;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: var(--emerald);
+            color: #052e16;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .picker-meta {
+            padding: 6px 7px;
+        }
+        .picker-title {
+            font-size: 11.5px;
+            font-weight: 600;
+            color: var(--text);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .picker-sub {
+            font-size: 10px;
+            color: var(--text-3);
+            margin-top: 2px;
+        }
+        .friend-status-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-left: 8px;
+            padding: 2px 9px;
+            border-radius: 99px;
+            font-size: 11px;
+            font-weight: 600;
+            background: rgba(139, 92, 246, 0.14);
+            border: 1px solid rgba(139, 92, 246, 0.32);
+            color: #ddd6fe;
+        }
+        .friend-status-badge.offline {
+            background: rgba(245, 158, 11, 0.12);
+            border-color: rgba(245, 158, 11, 0.32);
+            color: #fde68a;
+        }
+
+        /* By Show cards — same scale as episode banners */
+        .show-group { border-radius: 16px; }
+        .show-group-head {
+            min-height: 132px;
+            padding: 18px 22px;
+            align-items: center;
+        }
+        .show-group-left { gap: 18px; }
+        .show-group-poster {
+            width: 64px;
+            height: 96px;
+            border-radius: 9px;
+        }
+        .show-group-info { gap: 4px; }
+        .show-group-kicker {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: #a78bfa;
+        }
+        .show-group-title {
+            font-size: 19px;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            line-height: 1.2;
+        }
+        .show-group-sub {
+            font-size: 14px;
+            color: var(--text-2);
+        }
+        .show-group-meta {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            color: var(--text-3);
+        }
+        .show-group-right {
+            flex-direction: column;
+            align-items: flex-end;
+            justify-content: space-between;
+            align-self: stretch;
+            gap: 14px;
+        }
+        .show-group-tail {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .show-group-right .ep-banner-date-box { text-align: right; align-items: flex-end; }
     `;
 
     // -------------------- Rendering Sections --------------------
@@ -3955,13 +4919,14 @@
         }
     }
 
-    function renderEpisodeBanner(ep, isNextUp, readOnly = false) {
+    function renderEpisodeBanner(ep, isNextUp, readOnly = false, allowComments = false) {
         const isAired = ep.airDate.getTime() <= Date.now();
         const code = `S${pad2(ep.season)} E${pad2(ep.episode)}`;
         const isPremiere = ep.episode === 1 && ep.season >= 1;
         const dp = formatDayParts(toLocalYMD(ep.airDate));
         const weekdayShort = dp.fullLabel.split(",")[0];
-        const isOpen = state.openCurtains.has(ep.key);
+        const canComment = Boolean(allowComments && !readOnly);
+        const isOpen = canComment && state.openCurtains.has(ep.key);
 
         const metaParts = [formatLocalTime(ep.airDate)];
         if (ep.runtime) metaParts.push(`${ep.runtime}m`);
@@ -3976,7 +4941,7 @@
 
         return `
             <div class="ep-item-wrap ${isOpen ? "is-open" : ""}" data-ep-key="${escapeHtml(ep.key)}">
-                <div class="ep-open-backdrop" style="background-image:url('${escapeHtml(ep.background)}')"></div>
+                ${canComment ? `<div class="ep-open-backdrop" style="background-image:url('${escapeHtml(ep.background)}')"></div>` : ""}
                 <article class="ep-banner ${stateClass}" data-open-link="${escapeHtml(ep.deepLink)}">
                     <div class="ep-banner-art" style="background-image:url('${escapeHtml(ep.background)}')"></div>
                     <div class="ep-banner-scrim"></div>
@@ -4026,7 +4991,7 @@
                         </div>
                     </div>
                 </article>
-                ${readOnly ? "" : `<div class="ep-lip-tray">
+                ${canComment ? `<div class="ep-lip-tray">
                     <div class="ep-lip-tray-inner">
                         <button type="button" class="ep-comment-lip" data-toggle-curtain="${escapeHtml(ep.key)}" title="View Trakt Comments &amp; Reactions">
                             <span class="ep-lip-inner">
@@ -4035,14 +5000,91 @@
                             </span>
                         </button>
                     </div>
-                </div>`}
+                </div>
                 <div class="ep-curtain">
                     <div class="ep-curtain-inner">
                         ${isOpen ? renderCurtainContent(ep) : ""}
                     </div>
-                </div>
+                </div>` : ""}
             </div>
         `;
+    }
+
+    function renderUpcomingViewToggle(currentView = prefs.upcomingView) {
+        const mode = currentView === "show" ? "show" : "date";
+        return `<div class="view-seg" role="group" aria-label="Upcoming view mode">
+            <button type="button" class="view-seg-btn ${mode === "date" ? "active" : ""}" data-upcoming-view="date">By Episode</button>
+            <button type="button" class="view-seg-btn ${mode === "show" ? "active" : ""}" data-upcoming-view="show">By Show</button>
+        </div>`;
+    }
+
+    function renderUpcomingByShow(list, readOnly = false) {
+        const groups = [];
+        const byImdb = new Map();
+        for (const ep of list) {
+            let g = byImdb.get(ep.imdb);
+            if (!g) {
+                g = {
+                    imdb: ep.imdb,
+                    showName: ep.showName,
+                    poster: ep.poster,
+                    background: ep.background,
+                    network: ep.network,
+                    episodes: [],
+                };
+                byImdb.set(ep.imdb, g);
+                groups.push(g);
+            }
+            g.episodes.push(ep);
+        }
+
+        return `<div class="show-group-list">
+            ${groups
+                .map((g) => {
+                    const expanded = state.expandedUpcomingShows.has(g.imdb);
+                    const nextEp = g.episodes[0];
+                    const nextCode = `S${pad2(nextEp.season)} E${pad2(nextEp.episode)}`;
+                    const epCountLabel = g.episodes.length === 1 ? "1 upcoming" : `${g.episodes.length} upcoming`;
+                    const ndp = formatDayParts(toLocalYMD(nextEp.airDate));
+                    const nWeekday = ndp.fullLabel.split(",")[0];
+                    const nMeta = [formatLocalTime(nextEp.airDate)];
+                    if (nextEp.runtime) nMeta.push(`${nextEp.runtime}m`);
+                    if (nextEp.network) nMeta.push(nextEp.network);
+                    return `
+                        <div class="show-group ${expanded ? "is-expanded" : ""}" data-show-group="${escapeHtml(g.imdb)}">
+                            <button type="button" class="show-group-head" data-toggle-upcoming-show="${escapeHtml(g.imdb)}" aria-expanded="${expanded ? "true" : "false"}">
+                                <div class="show-group-art" style="background-image:url('${escapeHtml(g.background)}')"></div>
+                                <div class="show-group-scrim"></div>
+                                <div class="show-group-left">
+                                    <img class="show-group-poster" src="${escapeHtml(g.poster)}" data-fallback-1="${escapeHtml(g.background)}" loading="lazy" alt="" />
+                                    <div class="show-group-info">
+                                        <div class="show-group-kicker"><span>NEXT UP</span><span class="ep-banner-kicker-sep">·</span><span>${escapeHtml(formatCountdown(nextEp.airDate))}</span><span class="ep-banner-kicker-sep">·</span><span class="ep-code-inline">${escapeHtml(nextCode)}</span></div>
+                                        <div class="show-group-title">${escapeHtml(g.showName)}</div>
+                                        <div class="show-group-sub">${escapeHtml(nextEp.episodeTitle)}</div>
+                                        <div class="show-group-meta">${nMeta.map((p) => escapeHtml(p)).join(`<span class="ep-meta-dot">·</span>`)}</div>
+                                    </div>
+                                </div>
+                                <div class="show-group-right">
+                                    <div class="ep-banner-date-box">
+                                        <div class="ep-banner-date-main"><span class="ep-banner-daynum">${ndp.dayNum}</span><span class="ep-banner-month">${ndp.monthShort}</span></div>
+                                        <div class="ep-banner-date-sub">${escapeHtml(nWeekday)} · ${escapeHtml(ndp.relative)}</div>
+                                    </div>
+                                    <div class="show-group-tail">
+                                        <span class="show-group-count">${escapeHtml(epCountLabel)}</span>
+                                        <span class="show-group-chevron">${ICONS.chevronDown}</span>
+                                    </div>
+                                </div>
+                            </button>
+                            <div class="show-group-body">
+                                <div class="banner-list">
+                                    ${g.episodes.map((ep) => renderEpisodeBanner(ep, false, readOnly, false)).join("")}
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                })
+                .join("")}
+        </div>`;
     }
 
     const SHOW_SORT_OPTIONS = [
@@ -4167,25 +5209,307 @@
         `;
     }
 
-    function renderStatsTab(st = state.stats, readOnly = false, username = traktConfig.username) {
+    async function searchPickerTitles(query) {
+        const pm = state.pickerModal;
+        if (!pm) return;
+        const q = String(query || "").trim();
+        if (q.length < 2) {
+            pm.remoteResults = [];
+            pm.searching = false;
+            render();
+            return;
+        }
+        pm.searching = true;
+        render();
+        const encoded = encodeURIComponent(q);
+        const curQuery = q;
+        try {
+            const [seriesRes, movieRes] = await Promise.all([
+                fetch(`${CINEMETA_BASE}/catalog/series/top/search=${encoded}.json`).then((r) => (r.ok ? r.json() : { metas: [] })).catch(() => ({ metas: [] })),
+                fetch(`${CINEMETA_BASE}/catalog/movie/top/search=${encoded}.json`).then((r) => (r.ok ? r.json() : { metas: [] })).catch(() => ({ metas: [] })),
+            ]);
+            if (!state.pickerModal || state.pickerModal.query.trim() !== curQuery) return;
+            const out = [];
+            const seen = new Set();
+            for (const m of [...(seriesRes.metas || []), ...(movieRes.metas || [])]) {
+                const imdb = m?.imdb_id || m?.id;
+                if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
+                const type = m.type === "movie" ? "movie" : "series";
+                const k = `${type}:${imdb}`;
+                if (seen.has(k)) continue;
+                seen.add(k);
+                out.push({
+                    imdb,
+                    type,
+                    title: m.name || imdb,
+                    year: m.releaseInfo ? String(m.releaseInfo).slice(0, 9) : "",
+                    poster: m.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
+                });
+            }
+            state.pickerModal.remoteResults = out.slice(0, 40);
+        } finally {
+            if (state.pickerModal && state.pickerModal.query.trim() === curQuery) {
+                state.pickerModal.searching = false;
+                render();
+            }
+        }
+    }
+
+    function renderListsSection(lists = customLists, readOnly = false, username = "") {
+        const safeLists = Array.isArray(lists) ? lists : [];
+        const totalItems = safeLists.reduce((sum, l) => sum + (Array.isArray(l.items) ? l.items.length : 0), 0);
+        const titleText = readOnly ? `${username ? `${username}'s ` : ""}Lists & Tiers` : "My Lists & Tiers";
+
+        return `
+            <div class="panel">
+                <div class="panel-head" style="align-items:center;flex-wrap:wrap;">
+                    <div>
+                        <div class="panel-title" style="display:inline-flex;align-items:center;gap:8px;">${ICONS.list}<span>${escapeHtml(titleText)}</span></div>
+                        <div class="panel-sub" style="margin-top:2px;">${safeLists.length} ${safeLists.length === 1 ? "list" : "lists"} · ${totalItems} titles</div>
+                    </div>
+                    ${
+                        readOnly
+                            ? ""
+                            : `<div class="clist-head-acts">
+                                <button type="button" class="btn" data-add-tier-preset="1" title="Create S, A, B, C tier lists">${ICONS.plus}<span>Tier Preset</span></button>
+                                <button type="button" class="btn btn-solid" data-open-list-modal="create">${ICONS.plus}<span>New List</span></button>
+                            </div>`
+                    }
+                </div>
+                ${
+                    !safeLists.length
+                        ? `<div class="clist-empty-all">${
+                              readOnly
+                                  ? "No lists or tier rankings shared yet."
+                                  : "Create S-Tier / A-Tier rankings or custom lists for your favorite shows and movies."
+                          }</div>`
+                        : `<div class="clist-stack">
+                            ${safeLists
+                                .map((list, idx) => {
+                                    const badge =
+                                        list.kind === "tier"
+                                            ? `<span class="clist-tier-badge" style="background:${escapeHtml(list.color)}">${escapeHtml(list.tier || "S")}</span>`
+                                            : `<span class="clist-custom-dot" style="background:${escapeHtml(list.color)}"></span>`;
+                                    const items = Array.isArray(list.items) ? list.items : [];
+                                    return `
+                                        <div class="clist-card">
+                                            <div class="clist-card-head">
+                                                <div class="clist-card-left">
+                                                    ${badge}
+                                                    <span class="clist-name">${escapeHtml(list.name)}</span>
+                                                    <span class="clist-count">${items.length} ${items.length === 1 ? "title" : "titles"}</span>
+                                                </div>
+                                                ${
+                                                    readOnly
+                                                        ? ""
+                                                        : `<div class="clist-acts">
+                                                            <button type="button" class="btn" style="padding:4px 9px;font-size:11.5px;" data-open-picker="${escapeHtml(list.id)}">${ICONS.plus}<span>Add</span></button>
+                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:up" title="Move list up" ${idx === 0 ? "disabled" : ""}>${ICONS.arrowUp}</button>
+                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:down" title="Move list down" ${idx === safeLists.length - 1 ? "disabled" : ""}>${ICONS.arrowDown}</button>
+                                                            <button type="button" class="icon-sq" data-open-list-modal="rename:${escapeHtml(list.id)}" title="Rename list">${ICONS.edit}</button>
+                                                            <button type="button" class="icon-sq danger" data-delete-list="${escapeHtml(list.id)}" title="Delete list">${ICONS.close}</button>
+                                                        </div>`
+                                                }
+                                            </div>
+                                            ${
+                                                items.length
+                                                    ? `<div class="clist-strip">
+                                                        ${items
+                                                            .map(
+                                                                (it) => `
+                                                                <div class="clist-item" data-open-link="#/detail/${it.type === "movie" ? "movie" : "series"}/${escapeHtml(it.imdb)}">
+                                                                    <div class="clist-poster-wrap">
+                                                                        <img class="clist-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                                                                        <span class="clist-type-tag">${it.type === "movie" ? "Movie" : "TV"}</span>
+                                                                        ${readOnly ? "" : `<button type="button" class="clist-rm" data-remove-list-item="${escapeHtml(list.id)}|${escapeHtml(it.imdb)}|${escapeHtml(it.type)}" title="Remove">×</button>`}
+                                                                    </div>
+                                                                    <div class="clist-item-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
+                                                                </div>
+                                                            `
+                                                            )
+                                                            .join("")}
+                                                    </div>`
+                                                    : `<div class="clist-empty-row">
+                                                        <span>No titles in this list yet.</span>
+                                                        ${readOnly ? "" : `<button type="button" class="mini-link" style="color:#c4b5fd" data-open-picker="${escapeHtml(list.id)}">+ Add show or movie</button>`}
+                                                    </div>`
+                                            }
+                                        </div>
+                                    `;
+                                })
+                                .join("")}
+                        </div>`
+                }
+            </div>
+        `;
+    }
+
+    function renderListModal() {
+        const m = state.listModal;
+        if (!m) return "";
+        const isRename = m.mode === "rename";
+        return `
+            <div class="modal-backdrop" data-close-list-modal="1">
+                <div class="modal" style="max-width:460px;">
+                    <div class="modal-head">
+                        <div>
+                            <div class="modal-title">${isRename ? "Edit List" : "Create List"}</div>
+                            <div class="modal-sub">Organize shows &amp; movies into tier rankings or custom collections.</div>
+                        </div>
+                        <button class="circle-btn" data-close-list-modal="1" title="Close">${ICONS.close}</button>
+                    </div>
+
+                    <div class="step-box">
+                        <div class="field">
+                            <label>List Type</label>
+                            <div class="view-seg" style="width:100%;">
+                                <button type="button" class="view-seg-btn ${m.kind === "tier" ? "active" : ""}" style="flex:1;" data-list-modal-kind="tier">Tier List</button>
+                                <button type="button" class="view-seg-btn ${m.kind === "custom" ? "active" : ""}" style="flex:1;" data-list-modal-kind="custom">Custom List</button>
+                            </div>
+                        </div>
+                        ${
+                            m.kind === "tier"
+                                ? `<div class="field" style="margin-top:12px;">
+                                    <label>Tier</label>
+                                    <div class="tier-pills">
+                                        ${Object.keys(TIER_COLORS)
+                                            .map((t) => {
+                                                const active = m.tier === t;
+                                                return `<button type="button" class="tier-pill ${active ? "active" : ""}" style="${active ? `background:${TIER_COLORS[t]};` : ""}" data-list-modal-tier="${t}">${t}</button>`;
+                                            })
+                                            .join("")}
+                                    </div>
+                                </div>`
+                                : ""
+                        }
+                        <div class="field" style="margin-top:12px;">
+                            <label>List Name</label>
+                            <input id="tvtc-list-name" type="text" maxlength="48" value="${escapeHtml(m.name)}" placeholder="${m.kind === "tier" ? `${m.tier}-Tier` : "e.g. All-Time Favorites"}" />
+                        </div>
+                        <div class="field" style="margin-top:12px;">
+                            <label>Accent Color</label>
+                            <div class="swatch-row">
+                                ${LIST_COLOR_PALETTE.map((c) => `<button type="button" class="swatch-btn ${m.color === c ? "active" : ""}" style="background:${c}" data-list-modal-color="${c}" aria-label="${c}"></button>`).join("")}
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:8px;margin-top:16px;">
+                            <button type="button" class="btn" style="flex:1;" data-close-list-modal="1">Cancel</button>
+                            <button type="button" class="btn btn-solid" style="flex:1;" data-save-list-modal="1">${isRename ? "Save Changes" : "Create List"}</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderListPickerModal() {
+        const pm = state.pickerModal;
+        if (!pm) return "";
+        const list = customLists.find((l) => l.id === pm.listId);
+        if (!list) return "";
+
+        const selectedSet = new Set(list.items.map((it) => `${it.type}:${it.imdb}`));
+        const q = pm.query.trim().toLowerCase();
+        const combined = [];
+        const seen = new Set();
+
+        for (const item of [...state.watchedCatalog, ...(pm.remoteResults || [])]) {
+            if (pm.typeFilter !== "all" && item.type !== pm.typeFilter) continue;
+            if (q && !item.title.toLowerCase().includes(q) && !item.imdb.toLowerCase().includes(q)) {
+                if (!(pm.remoteResults || []).includes(item)) continue;
+            }
+            const k = `${item.type}:${item.imdb}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            combined.push(item);
+        }
+
+        const displayItems = combined.slice(0, 60);
+
+        return `
+            <div class="modal-backdrop" data-close-picker="1">
+                <div class="modal" style="max-width:720px;width:95vw;">
+                    <div class="modal-head">
+                        <div>
+                            <div class="modal-title">Add Titles to ${escapeHtml(list.name)}</div>
+                            <div class="modal-sub">Pick from your watched shows &amp; movies or search Cinemeta.</div>
+                        </div>
+                        <button class="circle-btn" data-close-picker="1" title="Close">${ICONS.close}</button>
+                    </div>
+                    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+                        <div class="search-wrap" style="flex:1;min-width:200px;">
+                            ${ICONS.search}
+                            <input id="tvtc-picker-search" class="search-input" style="width:100%;" type="search" value="${escapeHtml(pm.query)}" placeholder="Search shows or movies..." />
+                        </div>
+                        <div class="view-seg">
+                            <button type="button" class="view-seg-btn ${pm.typeFilter === "all" ? "active" : ""}" data-picker-type="all">All</button>
+                            <button type="button" class="view-seg-btn ${pm.typeFilter === "series" ? "active" : ""}" data-picker-type="series">Series</button>
+                            <button type="button" class="view-seg-btn ${pm.typeFilter === "movie" ? "active" : ""}" data-picker-type="movie">Movies</button>
+                        </div>
+                    </div>
+                    ${pm.searching ? `<div style="margin-top:8px;font-size:12px;color:var(--text-3);">Searching Cinemeta…</div>` : ""}
+                    ${
+                        displayItems.length
+                            ? `<div class="picker-grid">
+                                ${displayItems
+                                    .map((it) => {
+                                        const isSel = selectedSet.has(`${it.type}:${it.imdb}`);
+                                        const payload = escapeHtml(JSON.stringify(it));
+                                        return `
+                                            <div class="picker-card ${isSel ? "selected" : ""}" data-toggle-picker-item="${payload}">
+                                                <img class="picker-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                                                ${isSel ? `<span class="picker-check">${ICONS.check}</span>` : ""}
+                                                <div class="picker-meta">
+                                                    <div class="picker-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
+                                                    <div class="picker-sub">${it.type === "movie" ? "Movie" : "TV"}${it.year ? ` · ${escapeHtml(it.year)}` : ""}</div>
+                                                </div>
+                                            </div>
+                                        `;
+                                    })
+                                    .join("")}
+                            </div>`
+                            : `<div class="empty" style="margin-top:14px;padding:28px 16px;"><h3>No matching titles</h3><p>Type at least 2 characters to search all shows and movies.</p></div>`
+                    }
+                    <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+                        <button type="button" class="btn btn-solid" data-close-picker="1">Done (${list.items.length})</button>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderStatsTab(
+        st = state.stats,
+        readOnly = false,
+        username = traktConfig.username,
+        lists = customLists,
+        statsOrder = prefs.statsOrder
+    ) {
         const connected = readOnly ? !!st : isTraktConnected();
+        const order = normalizeStatsOrder(statsOrder);
+        const sections = {};
+
+        // My Lists & Tiers is always available even before connecting Trakt
+        sections.lists = renderListsSection(lists, readOnly, username);
 
         if (!connected) {
-            return `
-                <div class="empty">
+            const connectHtml = `
+                <div class="empty" style="margin-bottom:18px;">
                     <h3>${readOnly ? "Stats are unavailable" : "Connect Trakt to unlock your full Watch Stats"}</h3>
                     <p>${readOnly ? "Your friend has not connected Trakt or shared watch stats yet." : "See your total time watched, top genres, weekly watch rhythm, rating distribution, top shows leaderboard, and milestones."}</p>
                     ${readOnly ? "" : '<button class="btn btn-solid" data-open-trakt="1">Connect Trakt</button>'}
                 </div>
             `;
+            return `${connectHtml}${sections.lists}`;
         }
 
         if (!st) {
             return `
-                <div class="empty">
+                <div class="empty" style="margin-bottom:18px;">
                     <h3>Crunching your Trakt stats...</h3>
                     <p>Click Refresh if this doesn't load automatically.</p>
                 </div>
+                ${sections.lists}
             `;
         }
 
@@ -4197,7 +5521,7 @@
         const maxDecade = Math.max(1, ...(st.decadeBars || []).map((d) => d.count));
         const maxRating = Math.max(1, ...st.ratingBars.map((r) => r.count));
 
-        return `
+        sections.hero = `
             <div class="stats-hero">
                 <div class="stats-hero-top">
                     <div>
@@ -4245,7 +5569,9 @@
                     <div class="fun-fact">Enough watch time to fly non-stop around the Earth <strong>${formatNum(st.funFacts.flightsAroundWorld)}×</strong>.</div>
                 </div>
             </div>
+        `;
 
+        sections.kpis = `
             <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));">
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Episodes Watched</span>${ICONS.tv}</div>
@@ -4278,11 +5604,12 @@
                     <div class="kpi-sub">${formatNum(st.listsCount)} lists · ${formatNum(st.followersCount)} followers · ${formatNum(st.followingCount)} following</div>
                 </div>
             </div>
+        `;
 
-            ${
-                st.monthBuckets && st.monthBuckets.some((m) => m.count > 0)
-                    ? `
-                    <div class="panel" style="margin-bottom:18px;">
+        sections.monthly =
+            st.monthBuckets && st.monthBuckets.some((m) => m.count > 0)
+                ? `
+                    <div class="panel">
                         <div class="panel-head">
                             <div class="panel-title">Last 12 Months Activity</div>
                             <div class="panel-sub">${formatNum(st.thisYearCount)} plays in ${new Date().getFullYear()}</div>
@@ -4303,10 +5630,10 @@
                                 .join("")}
                         </div>
                     </div>
-                    `
-                    : ""
-            }
+                `
+                : "";
 
+        sections.genres_rhythm = `
             <div class="charts-grid">
                 <div class="panel">
                     <div class="panel-head">
@@ -4358,43 +5685,43 @@
                     </div>
                 </div>
             </div>
+        `;
 
-            ${
-                st.topShows.length
-                    ? `
-                    <div class="panel" style="margin-bottom:18px;">
-                        <div class="panel-head">
-                            <div class="panel-title">Most-Watched Series</div>
-                            <div class="panel-sub">Top ${st.topShows.length} by episodes watched</div>
-                        </div>
-                        <div class="top-shows-grid">
-                            ${st.topShows
-                                .map(
-                                    (s, idx) => `
-                                    <div class="top-show" data-open-link="#/detail/series/${escapeHtml(s.imdb)}">
-                                        <div class="top-show-poster-wrap">
-                                            <img class="top-show-poster" src="${escapeHtml(s.poster)}" loading="lazy" alt="" />
-                                            <span class="rank-badge">${idx + 1}</span>
-                                        </div>
-                                        <div class="top-show-info">
-                                            <div class="top-show-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-                                            <div class="top-show-stat">${formatNum(s.episodes)} eps · ~${formatNum(s.hours)}h${s.completion ? ` · ${s.completion}%` : ""}</div>
-                                            ${
-                                                s.completion > 0
-                                                    ? `<div class="ms-bar" style="margin-top:5px;height:3px;"><div class="ms-fill" style="width:${s.completion}%;background:${s.completion >= 100 ? "var(--emerald)" : "var(--accent)"}"></div></div>`
-                                                    : ""
-                                            }
-                                        </div>
-                                    </div>
-                                `
-                                )
-                                .join("")}
-                        </div>
+        sections.top_shows = st.topShows.length
+            ? `
+                <div class="panel">
+                    <div class="panel-head">
+                        <div class="panel-title">Most-Watched Series</div>
+                        <div class="panel-sub">Top ${st.topShows.length} by episodes watched</div>
                     </div>
-                    `
-                    : ""
-            }
+                    <div class="top-shows-grid">
+                        ${st.topShows
+                            .map(
+                                (s, idx) => `
+                                <div class="top-show" data-open-link="#/detail/series/${escapeHtml(s.imdb)}">
+                                    <div class="top-show-poster-wrap">
+                                        <img class="top-show-poster" src="${escapeHtml(s.poster)}" loading="lazy" alt="" />
+                                        <span class="rank-badge">${idx + 1}</span>
+                                    </div>
+                                    <div class="top-show-info">
+                                        <div class="top-show-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
+                                        <div class="top-show-stat">${formatNum(s.episodes)} eps · ~${formatNum(s.hours)}h${s.completion ? ` · ${s.completion}%` : ""}</div>
+                                        ${
+                                            s.completion > 0
+                                                ? `<div class="ms-bar" style="margin-top:5px;height:3px;"><div class="ms-fill" style="width:${s.completion}%;background:${s.completion >= 100 ? "var(--emerald)" : "var(--accent)"}"></div></div>`
+                                                : ""
+                                        }
+                                    </div>
+                                </div>
+                            `
+                            )
+                            .join("")}
+                    </div>
+                </div>
+            `
+            : "";
 
+        sections.networks_ratings = `
             <div class="charts-grid">
                 <div class="panel">
                     <div class="panel-head">
@@ -4461,61 +5788,93 @@
                     </div>
                 </div>
             </div>
+        `;
 
-            <div class="charts-grid">
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Recently Logged</div>
-                        <div class="panel-sub">Latest activity</div>
-                    </div>
-                    <div class="feed-list">
-                        ${
-                            st.recentFeed.length
-                                ? st.recentFeed
-                                      .map(
-                                          (f) => `
-                                          <div class="feed-row" ${f.link ? `data-open-link="${escapeHtml(f.link)}"` : ""}>
-                                              <img class="feed-poster" src="${escapeHtml(f.poster)}" loading="lazy" alt="" />
-                                              <div class="feed-info">
-                                                  <div class="feed-title">${escapeHtml(f.title)}</div>
-                                                  <div class="feed-sub">${escapeHtml(f.sub)}</div>
-                                              </div>
-                                              <span class="feed-when">${escapeHtml(formatCountdown(f.watchedAt))}</span>
-                                          </div>
-                                      `
-                                      )
-                                      .join("")
-                                : `<div style="color:var(--text-3);font-size:12.5px;">No recent watch history yet.</div>`
-                        }
-                    </div>
+        sections.history = `
+            <div class="panel">
+                <div class="panel-head">
+                    <div class="panel-title">Recently Logged (Watch History)</div>
+                    <div class="panel-sub">Latest activity</div>
                 </div>
-
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title" style="display:inline-flex;align-items:center;gap:7px;">${ICONS.award}<span>Milestones</span></div>
-                        <div class="panel-sub">${st.milestones.filter((m) => m.current >= m.target).length} / ${st.milestones.length} unlocked</div>
-                    </div>
-                    <div class="milestones-grid">
-                        ${st.milestones
-                            .map((m) => {
-                                const done = m.current >= m.target;
-                                const pct = Math.min(100, Math.round((m.current / m.target) * 100));
-                                return `
-                                    <div class="milestone ${done ? "done" : ""}">
-                                        <div class="ms-top">
-                                            <span>${escapeHtml(m.label)}</span>
-                                            <span>${done ? ICONS.check : `${pct}%`}</span>
-                                        </div>
-                                        <div class="ms-bar"><div class="ms-fill" style="width:${pct}%"></div></div>
-                                        <div class="ms-sub">${formatNum(Math.min(m.current, m.target))} / ${formatNum(m.target)}</div>
-                                    </div>
-                                `;
-                            })
-                            .join("")}
-                    </div>
+                <div class="feed-list">
+                    ${
+                        st.recentFeed.length
+                            ? st.recentFeed
+                                  .map(
+                                      (f) => `
+                                      <div class="feed-row" ${f.link ? `data-open-link="${escapeHtml(f.link)}"` : ""}>
+                                          <img class="feed-poster" src="${escapeHtml(f.poster)}" loading="lazy" alt="" />
+                                          <div class="feed-info">
+                                              <div class="feed-title">${escapeHtml(f.title)}</div>
+                                              <div class="feed-sub">${escapeHtml(f.sub)}</div>
+                                          </div>
+                                          <span class="feed-when">${escapeHtml(formatCountdown(f.watchedAt))}</span>
+                                      </div>
+                                  `
+                                  )
+                                  .join("")
+                            : `<div style="color:var(--text-3);font-size:12.5px;">No recent watch history yet.</div>`
+                    }
                 </div>
             </div>
         `;
+
+        sections.milestones = `
+            <div class="panel">
+                <div class="panel-head">
+                    <div class="panel-title" style="display:inline-flex;align-items:center;gap:7px;">${ICONS.award}<span>Milestones</span></div>
+                    <div class="panel-sub">${st.milestones.filter((m) => m.current >= m.target).length} / ${st.milestones.length} unlocked</div>
+                </div>
+                <div class="milestones-grid">
+                    ${st.milestones
+                        .map((m) => {
+                            const done = m.current >= m.target;
+                            const pct = Math.min(100, Math.round((m.current / m.target) * 100));
+                            return `
+                                <div class="milestone ${done ? "done" : ""}">
+                                    <div class="ms-top">
+                                        <span>${escapeHtml(m.label)}</span>
+                                        <span>${done ? ICONS.check : `${pct}%`}</span>
+                                    </div>
+                                    <div class="ms-bar"><div class="ms-fill" style="width:${pct}%"></div></div>
+                                    <div class="ms-sub">${formatNum(Math.min(m.current, m.target))} / ${formatNum(m.target)}</div>
+                                </div>
+                            `;
+                        })
+                        .join("")}
+                </div>
+            </div>
+        `;
+
+        const activeOrder = order.filter((id) => Boolean(sections[id]));
+        const arranging = !readOnly && state.editingStatsLayout;
+
+        const toolbar = readOnly
+            ? ""
+            : `<div class="stats-toolbar">
+                <div class="stats-toolbar-note">${arranging ? "Drag sections or use ▲ / ▼ to reorder your Stats page." : ""}</div>
+                <div class="stats-toolbar-acts">
+                    ${arranging ? `<button type="button" class="btn" data-reset-stats-order="1">Reset Order</button>` : ""}
+                    <button type="button" class="btn ${arranging ? "btn-solid" : ""}" data-toggle-stats-layout="1">${ICONS.layout}<span>${arranging ? "Done" : "Arrange Layout"}</span></button>
+                </div>
+            </div>`;
+
+        const body = activeOrder
+            .map((id, idx) => {
+                const bar = arranging
+                    ? `<div class="stats-sec-bar">
+                        <span class="stats-sec-label">${ICONS.grip}<span>${escapeHtml(STATS_SECTION_LABELS[id] || id)}</span></span>
+                        <div class="stats-sec-btns">
+                            <button type="button" class="icon-sq" data-move-stat-sec="${id}:up" title="Move up" ${idx === 0 ? "disabled" : ""}>${ICONS.arrowUp}</button>
+                            <button type="button" class="icon-sq" data-move-stat-sec="${id}:down" title="Move down" ${idx === activeOrder.length - 1 ? "disabled" : ""}>${ICONS.arrowDown}</button>
+                        </div>
+                    </div>`
+                    : "";
+                return `<section class="stats-sec-wrap ${arranging ? "is-arranging" : ""}" data-stat-sec="${id}" ${arranging ? 'draggable="true"' : ""}>${bar}${sections[id]}</section>`;
+            })
+            .join("");
+
+        return `${toolbar}${body}`;
     }
 
     function renderTraktModal() {
@@ -4631,21 +5990,41 @@
         let body = "";
         let upcoming = [], recent = [];
         if (view.loading) {
-            body = "<div class=\"empty\"><h3>Loading your friend's calendar…</h3><p>Waiting for their encrypted reply.</p></div>";
+            body = "<div class=\"empty\"><h3>Loading your friend's calendar…</h3><p>Checking live connection &amp; saved offline snapshot.</p></div>";
         } else if (view.error) {
-            body = `<div class="empty"><h3>Calendar unavailable</h3><p>${escapeHtml(view.error)}</p></div>`;
+            const prefill = getFriendTraktMap()[view.pub] || cleanTraktSlug(view.name);
+            body = `<div class="empty"><h3>Calendar unavailable</h3><p>${escapeHtml(view.error)}</p>
+                <div style="margin-top:18px;max-width:440px;margin-left:auto;margin-right:auto;text-align:left;">
+                    <div style="font-size:12.5px;color:var(--text-3);margin-bottom:8px;text-align:center;">Or load their public Trakt profile directly (works even if they're offline):</div>
+                    <div style="display:flex;gap:8px;">
+                        <div class="search-wrap" style="flex:1;"><input id="tvtc-friend-trakt-input" class="search-input" style="width:100%;" type="text" value="${escapeHtml(prefill)}" placeholder="Trakt username" /></div>
+                        <button class="btn btn-solid" data-load-friend-trakt="1">Load Public Trakt Stats</button>
+                    </div>
+                    ${traktConfig.clientId ? "" : `<div style="font-size:11.5px;color:var(--text-3);margin-top:8px;text-align:center;">Connect your own Trakt first (needed for a Client ID).</div>`}
+                </div></div>`;
         } else if (data) {
             upcoming = getFilteredEpisodes("upcoming", data.episodes, view.searchQuery, true);
             recent = getFilteredEpisodes("recent", data.episodes, view.searchQuery, true);
-            if (view.tab === "stats") body = renderStatsTab(data.stats, true, data.traktUsername);
+            if (view.tab === "stats") body = renderStatsTab(data.stats, true, data.traktUsername, data.customLists, data.statsOrder);
             else if (view.tab === "shows") body = renderShowsTab(data.shows, true, view.searchQuery);
             else {
                 const list = view.tab === "recent" ? recent : upcoming;
-                body = list.length
-                    ? `<div class="banner-list">${list.map((ep, idx) => renderEpisodeBanner(ep, view.tab === "upcoming" && idx === 0, true)).join("")}</div>`
-                    : `<div class="empty"><h3>No ${view.tab === "recent" ? "recent" : "upcoming"} episodes</h3><p>Nothing is scheduled from this friend's shows right now.</p></div>`;
+                if (!list.length) {
+                    body = `<div class="empty"><h3>No ${view.tab === "recent" ? "recent" : "upcoming"} episodes</h3><p>Nothing is scheduled from this friend's shows right now.</p></div>`;
+                } else if (view.tab === "upcoming" && prefs.upcomingView === "show") {
+                    body = renderUpcomingByShow(list, true);
+                } else {
+                    body = `<div class="banner-list">${list.map((ep, idx) => renderEpisodeBanner(ep, view.tab === "upcoming" && idx === 0, true, false)).join("")}</div>`;
+                }
             }
         }
+        const statusBadge = view.refreshing
+            ? `<span class="friend-status-badge">Syncing latest…</span>`
+            : view.isOffline && view.updatedAt
+              ? `<span class="friend-status-badge offline">Last synced · ${escapeHtml(formatAgoShort(view.updatedAt))}</span>`
+              : data && view.updatedAt
+                ? `<span class="friend-status-badge">Updated ${escapeHtml(formatAgoShort(view.updatedAt))}</span>`
+                : "";
         return `
             <div class="wrap">
                 <div class="container">
@@ -4653,18 +6032,18 @@
                         <div class="title-block">
                             <button class="btn" data-friend-back="1" style="margin-bottom:12px">← My Calendar</button>
                             <h1>${escapeHtml(view.name)}'s Calendar</h1>
-                            <div class="title-meta">${data ? `${data.shows.length} shows · ${upcoming.length} upcoming episodes` : "Shared privately through StremioSync"}</div>
+                            <div class="title-meta">${data ? (prefs.upcomingView === "show" ? `${data.shows.length} shows · ${new Set(upcoming.map((e) => e.imdb)).size} upcoming shows` : `${data.shows.length} shows · ${upcoming.length} upcoming episodes`) : "Shared privately through StremioSync"}${statusBadge}</div>
                         </div>
-                        <div class="header-right"><button class="btn" data-friend-refresh="1">${ICONS.refresh} Refresh</button></div>
+                        <div class="header-right"><button class="btn ${view.refreshing ? "spinning" : ""}" data-friend-refresh="1">${ICONS.refresh} Refresh</button></div>
                     </header>
                     <div class="nav-bar">
                         <nav class="tabs">
                             <button class="tab ${view.tab === "stats" ? "active" : ""}" data-friend-tab="stats">Stats</button>
                             <button class="tab ${view.tab === "shows" ? "active" : ""}" data-friend-tab="shows">Shows${data ? ` <span class="tab-num">${data.shows.length}</span>` : ""}</button>
-                            <button class="tab ${view.tab === "upcoming" ? "active" : ""}" data-friend-tab="upcoming">Upcoming${data ? ` <span class="tab-num">${upcoming.length}</span>` : ""}</button>
+                            <button class="tab ${view.tab === "upcoming" ? "active" : ""}" data-friend-tab="upcoming">Upcoming${data ? ` <span class="tab-num">${prefs.upcomingView === "show" ? new Set(upcoming.map((e) => e.imdb)).size : upcoming.length}</span>` : ""}</button>
                             <button class="tab ${view.tab === "recent" ? "active" : ""}" data-friend-tab="recent">Recently Aired</button>
                         </nav>
-                        ${data && view.tab !== "stats" ? `<div class="nav-controls">${view.tab === "shows" ? renderShowSort() : ""}<div class="search-wrap">${ICONS.search}<input id="tvtc-friend-search" class="search-input" type="search" value="${escapeHtml(view.searchQuery)}" placeholder="Filter shows..." /></div></div>` : ""}
+                        ${data && view.tab !== "stats" ? `<div class="nav-controls">${view.tab === "upcoming" ? renderUpcomingViewToggle() : ""}${view.tab === "shows" ? renderShowSort() : ""}<div class="search-wrap">${ICONS.search}<input id="tvtc-friend-search" class="search-input" type="search" value="${escapeHtml(view.searchQuery)}" placeholder="Filter shows..." /></div></div>` : ""}
                     </div>
                     ${body}
                 </div>
@@ -4693,6 +6072,9 @@
         const upcomingList = getFilteredEpisodes("upcoming");
         const recentList = getFilteredEpisodes("recent");
         const visibleShowsCount = state.shows.filter((s) => !hiddenShows.has(s.imdb)).length;
+        const upcomingShowsCount = new Set(upcomingList.map((ep) => ep.imdb)).size;
+        const showMode = prefs.upcomingView === "show";
+        const upcomingBadge = showMode ? upcomingShowsCount : upcomingList.length;
 
         let bodyHtml = "";
         if (state.loading && state.episodes.length === 0 && prefs.tab !== "stats") {
@@ -4721,17 +6103,21 @@
                         ${!connected ? `<button class="btn btn-solid" data-open-trakt="1">Connect Trakt</button>` : ""}
                     </div>
                 `;
+            } else if (prefs.tab === "upcoming" && prefs.upcomingView === "show") {
+                bodyHtml = renderUpcomingByShow(list, false);
             } else {
+                const allowComments = prefs.tab === "recent";
                 bodyHtml = `
-                    <div class="banner-list ${state.openCurtains.size > 0 ? "has-focus" : ""}">
-                        ${list.map((ep, idx) => renderEpisodeBanner(ep, prefs.tab === "upcoming" && idx === 0)).join("")}
+                    <div class="banner-list ${allowComments && state.openCurtains.size > 0 ? "has-focus" : ""}">
+                        ${list.map((ep, idx) => renderEpisodeBanner(ep, prefs.tab === "upcoming" && idx === 0, false, allowComments)).join("")}
                     </div>
                 `;
             }
         }
 
         const activeEl = shadowRoot.activeElement;
-        const wasSearching = activeEl && activeEl.id === "tvtc-search";
+        const activeId = activeEl ? activeEl.id : "";
+        const wasSearching = activeId === "tvtc-search" || activeId === "tvtc-picker-search" || activeId === "tvtc-list-name";
         const selStart = wasSearching ? activeEl.selectionStart : null;
         const selEnd = wasSearching ? activeEl.selectionEnd : null;
 
@@ -4744,7 +6130,7 @@
                             <h1>Upcoming Calendar</h1>
                             <div class="title-meta">${
                                 state.shows.length
-                                    ? `${visibleShowsCount} shows · ${upcomingList.length} upcoming episodes`
+                                    ? (showMode ? `${visibleShowsCount} shows · ${upcomingShowsCount} upcoming shows` : `${visibleShowsCount} shows · ${upcomingList.length} upcoming episodes`)
                                     : "Chronological episode schedule"
                             }</div>
                         </div>
@@ -4764,7 +6150,7 @@
                         <nav class="tabs">
                             <button class="tab ${prefs.tab === "upcoming" ? "active" : ""}" data-tab="upcoming">
                                 <span>Upcoming</span>
-                                <span class="tab-num">${upcomingList.length}</span>
+                                <span class="tab-num">${upcomingBadge}</span>
                             </button>
                             <button class="tab ${prefs.tab === "recent" ? "active" : ""}" data-tab="recent">
                                 <span>Recently Aired</span>
@@ -4783,6 +6169,7 @@
                             prefs.tab !== "stats"
                                 ? `
                                 <div class="nav-controls">
+                                    ${prefs.tab === "upcoming" ? renderUpcomingViewToggle() : ""}
                                     ${prefs.tab === "shows" ? renderShowSort() : ""}
                                     <div class="search-wrap">
                                         ${ICONS.search}
@@ -4798,6 +6185,8 @@
                 </div>
             </div>
             ${renderTraktModal()}
+            ${renderListModal()}
+            ${renderListPickerModal()}
             ${state.lightboxUrl ? `<div class="lightbox" data-close-lightbox="1"><img src="${escapeHtml(state.lightboxUrl)}" alt="" /></div>` : ""}
             ${state.toast ? `<div class="toast ${state.toast.type || "info"}">${escapeHtml(state.toast.message)}</div>` : ""}
         `;
@@ -4821,8 +6210,8 @@
 
         hydratePendingCurtainMedia(shadowRoot);
 
-        if (wasSearching) {
-            const inp = shadowRoot.getElementById("tvtc-search");
+        if (wasSearching && activeId) {
+            const inp = shadowRoot.getElementById(activeId);
             if (inp) {
                 inp.focus();
                 if (selStart !== null && selEnd !== null) inp.setSelectionRange(selStart, selEnd);
@@ -4870,7 +6259,80 @@
             if (e.target && e.target.id === "tvtc-search") {
                 state.searchQuery = e.target.value;
                 render();
+                return;
             }
+            if (e.target && e.target.id === "tvtc-list-name" && state.listModal) {
+                state.listModal.name = e.target.value;
+                return;
+            }
+            if (e.target && e.target.id === "tvtc-picker-search" && state.pickerModal) {
+                state.pickerModal.query = e.target.value;
+                if (pickerSearchTimer) clearTimeout(pickerSearchTimer);
+                const qVal = e.target.value;
+                render();
+                pickerSearchTimer = setTimeout(() => {
+                    void searchPickerTitles(qVal);
+                }, 320);
+            }
+        });
+
+        shadowRoot.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" && e.target && e.target.id === "tvtc-friend-trakt-input" && state.friendView) {
+                startPublicTraktLoad(state.friendView.pub, e.target.value);
+            }
+        });
+
+        shadowRoot.addEventListener("dragstart", (e) => {
+            const sec = e.target instanceof Element ? e.target.closest(".stats-sec-wrap.is-arranging") : null;
+            if (!sec) return;
+            const id = sec.getAttribute("data-stat-sec");
+            if (!id) return;
+            state.dragStatId = id;
+            sec.classList.add("is-dragging");
+            if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", id);
+            }
+        });
+
+        shadowRoot.addEventListener("dragend", () => {
+            state.dragStatId = null;
+            shadowRoot.querySelectorAll(".stats-sec-wrap").forEach((el) => el.classList.remove("is-dragging", "drag-over"));
+        });
+
+        shadowRoot.addEventListener("dragover", (e) => {
+            if (!state.dragStatId) return;
+            const sec = e.target instanceof Element ? e.target.closest(".stats-sec-wrap.is-arranging") : null;
+            if (!sec) return;
+            e.preventDefault();
+            shadowRoot.querySelectorAll(".stats-sec-wrap.drag-over").forEach((el) => {
+                if (el !== sec) el.classList.remove("drag-over");
+            });
+            sec.classList.add("drag-over");
+        });
+
+        shadowRoot.addEventListener("drop", (e) => {
+            if (!state.dragStatId) return;
+            const sec = e.target instanceof Element ? e.target.closest(".stats-sec-wrap.is-arranging") : null;
+            if (!sec) return;
+            e.preventDefault();
+            const targetId = sec.getAttribute("data-stat-sec");
+            const sourceId = state.dragStatId;
+            state.dragStatId = null;
+            if (!targetId || targetId === sourceId) {
+                render();
+                return;
+            }
+            const next = normalizeStatsOrder(prefs.statsOrder);
+            const fromIdx = next.indexOf(sourceId);
+            const toIdx = next.indexOf(targetId);
+            if (fromIdx === -1 || toIdx === -1) return;
+            next.splice(fromIdx, 1);
+            next.splice(toIdx, 0, sourceId);
+            prefs.statsOrder = next;
+            savePrefs();
+            notifySnapshotUpdated();
+            render();
         });
 
         shadowRoot.addEventListener("change", (e) => {
@@ -4898,8 +6360,302 @@
                 render();
                 return;
             }
+            if (target.closest("[data-load-friend-trakt]") && state.friendView) {
+                const val = shadowRoot.getElementById("tvtc-friend-trakt-input")?.value || "";
+                startPublicTraktLoad(state.friendView.pub, val);
+                return;
+            }
             if (target.closest("[data-friend-refresh]") && state.friendView) {
+                state.friendView.refreshing = true;
+                render();
                 window.StremioSyncCalendarBridge?.request(state.friendView.pub);
+                return;
+            }
+
+            const upViewBtn = target.closest("[data-upcoming-view]");
+            if (upViewBtn) {
+                const mode = upViewBtn.getAttribute("data-upcoming-view") === "show" ? "show" : "date";
+                prefs.upcomingView = mode;
+                savePrefs();
+                render();
+                return;
+            }
+
+            const toggleShowGroup = target.closest("[data-toggle-upcoming-show]");
+            if (toggleShowGroup) {
+                e.stopPropagation();
+                const imdb = toggleShowGroup.getAttribute("data-toggle-upcoming-show");
+                if (imdb) {
+                    if (state.expandedUpcomingShows.has(imdb)) state.expandedUpcomingShows.delete(imdb);
+                    else state.expandedUpcomingShows.add(imdb);
+                    const grp = toggleShowGroup.closest(".show-group");
+                    if (grp) {
+                        const expanded = state.expandedUpcomingShows.has(imdb);
+                        grp.classList.toggle("is-expanded", expanded);
+                        toggleShowGroup.setAttribute("aria-expanded", expanded ? "true" : "false");
+                    } else {
+                        render();
+                    }
+                }
+                return;
+            }
+
+            if (target.closest("[data-toggle-stats-layout]")) {
+                state.editingStatsLayout = !state.editingStatsLayout;
+                render();
+                return;
+            }
+
+            if (target.closest("[data-reset-stats-order]")) {
+                prefs.statsOrder = DEFAULT_STATS_ORDER.slice();
+                savePrefs();
+                notifySnapshotUpdated();
+                showToast("Stats layout reset", "info");
+                render();
+                return;
+            }
+
+            const moveStatBtn = target.closest("[data-move-stat-sec]");
+            if (moveStatBtn) {
+                e.stopPropagation();
+                const [secId, dir] = String(moveStatBtn.getAttribute("data-move-stat-sec") || "").split(":");
+                const order = normalizeStatsOrder(prefs.statsOrder);
+                const visibleIds = Array.from(shadowRoot.querySelectorAll(".stats-sec-wrap")).map((el) => el.getAttribute("data-stat-sec")).filter(Boolean);
+                const vIdx = visibleIds.indexOf(secId);
+                const swapId = dir === "up" ? visibleIds[vIdx - 1] : visibleIds[vIdx + 1];
+                if (vIdx !== -1 && swapId) {
+                    const a = order.indexOf(secId);
+                    const b = order.indexOf(swapId);
+                    if (a !== -1 && b !== -1) {
+                        [order[a], order[b]] = [order[b], order[a]];
+                        prefs.statsOrder = order;
+                        savePrefs();
+                        notifySnapshotUpdated();
+                        render();
+                    }
+                }
+                return;
+            }
+
+            if (target.closest("[data-add-tier-preset]")) {
+                e.stopPropagation();
+                const presets = ["S", "A", "B", "C"];
+                let added = 0;
+                for (const t of presets) {
+                    if (customLists.some((l) => l.kind === "tier" && l.tier === t)) continue;
+                    customLists.push({
+                        id: `tier_${t}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                        name: `${t}-Tier`,
+                        kind: "tier",
+                        tier: t,
+                        color: TIER_COLORS[t],
+                        items: [],
+                    });
+                    added++;
+                }
+                if (added > 0) {
+                    saveCustomLists();
+                    showToast(`Created ${added} tier ${added === 1 ? "list" : "lists"}`, "success");
+                    render();
+                } else {
+                    showToast("S, A, B, and C tier lists already exist", "info");
+                }
+                return;
+            }
+
+            const openListModalBtn = target.closest("[data-open-list-modal]");
+            if (openListModalBtn) {
+                e.stopPropagation();
+                const spec = String(openListModalBtn.getAttribute("data-open-list-modal") || "create");
+                if (spec.startsWith("rename:")) {
+                    const id = spec.slice(7);
+                    const existing = customLists.find((l) => l.id === id);
+                    if (existing) {
+                        state.listModal = {
+                            mode: "rename",
+                            listId: existing.id,
+                            kind: existing.kind,
+                            tier: existing.tier || "S",
+                            name: existing.name,
+                            color: existing.color,
+                        };
+                    }
+                } else {
+                    state.listModal = {
+                        mode: "create",
+                        kind: "tier",
+                        tier: "S",
+                        name: "S-Tier",
+                        color: TIER_COLORS.S,
+                    };
+                }
+                render();
+                return;
+            }
+
+            if (target.closest("[data-close-list-modal]")) {
+                if (target.classList.contains("modal-backdrop") || !target.closest(".modal")) {
+                    state.listModal = null;
+                    render();
+                    return;
+                }
+            }
+            if (target.closest(".modal-head [data-close-list-modal]") || target.closest("[data-close-list-modal].btn")) {
+                state.listModal = null;
+                render();
+                return;
+            }
+
+            const modalKindBtn = target.closest("[data-list-modal-kind]");
+            if (modalKindBtn && state.listModal) {
+                const kind = modalKindBtn.getAttribute("data-list-modal-kind") === "custom" ? "custom" : "tier";
+                const prevDefault = `${state.listModal.tier}-Tier`;
+                state.listModal.kind = kind;
+                if (kind === "tier") {
+                    state.listModal.color = TIER_COLORS[state.listModal.tier] || TIER_COLORS.S;
+                    if (!state.listModal.name.trim()) state.listModal.name = prevDefault;
+                } else if (state.listModal.name === prevDefault) {
+                    state.listModal.name = "";
+                }
+                render();
+                return;
+            }
+
+            const modalTierBtn = target.closest("[data-list-modal-tier]");
+            if (modalTierBtn && state.listModal) {
+                const oldTier = state.listModal.tier;
+                const tier = modalTierBtn.getAttribute("data-list-modal-tier");
+                if (TIER_COLORS[tier]) {
+                    state.listModal.tier = tier;
+                    state.listModal.color = TIER_COLORS[tier];
+                    if (!state.listModal.name.trim() || state.listModal.name === `${oldTier}-Tier`) {
+                        state.listModal.name = `${tier}-Tier`;
+                    }
+                    render();
+                }
+                return;
+            }
+
+            const modalColorBtn = target.closest("[data-list-modal-color]");
+            if (modalColorBtn && state.listModal) {
+                state.listModal.color = modalColorBtn.getAttribute("data-list-modal-color") || "#8b5cf6";
+                render();
+                return;
+            }
+
+            if (target.closest("[data-save-list-modal]") && state.listModal) {
+                const m = state.listModal;
+                const nameInput = shadowRoot.getElementById("tvtc-list-name");
+                const rawName = nameInput ? nameInput.value : m.name;
+                const finalName = String(rawName || (m.kind === "tier" ? `${m.tier}-Tier` : "Custom List")).trim().slice(0, 48);
+                if (m.mode === "rename" && m.listId) {
+                    const existing = customLists.find((l) => l.id === m.listId);
+                    if (existing) {
+                        existing.name = finalName;
+                        existing.kind = m.kind;
+                        existing.tier = m.kind === "tier" ? m.tier : "";
+                        existing.color = m.color;
+                    }
+                } else {
+                    customLists.push({
+                        id: `lst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                        name: finalName,
+                        kind: m.kind,
+                        tier: m.kind === "tier" ? m.tier : "",
+                        color: m.color,
+                        items: [],
+                    });
+                }
+                state.listModal = null;
+                saveCustomLists();
+                render();
+                return;
+            }
+
+            const delListBtn = target.closest("[data-delete-list]");
+            if (delListBtn) {
+                e.stopPropagation();
+                const id = delListBtn.getAttribute("data-delete-list");
+                customLists = customLists.filter((l) => l.id !== id);
+                saveCustomLists();
+                render();
+                return;
+            }
+
+            const moveListBtn = target.closest("[data-move-list]");
+            if (moveListBtn) {
+                e.stopPropagation();
+                const [id, dir] = String(moveListBtn.getAttribute("data-move-list") || "").split(":");
+                const idx = customLists.findIndex((l) => l.id === id);
+                const toIdx = dir === "up" ? idx - 1 : idx + 1;
+                if (idx !== -1 && toIdx >= 0 && toIdx < customLists.length) {
+                    [customLists[idx], customLists[toIdx]] = [customLists[toIdx], customLists[idx]];
+                    saveCustomLists();
+                    render();
+                }
+                return;
+            }
+
+            const openPickerBtn = target.closest("[data-open-picker]");
+            if (openPickerBtn) {
+                e.stopPropagation();
+                const listId = openPickerBtn.getAttribute("data-open-picker");
+                state.pickerModal = { listId, query: "", typeFilter: "all", remoteResults: [], searching: false };
+                render();
+                return;
+            }
+
+            if (target.closest("[data-close-picker]")) {
+                if (target.classList.contains("modal-backdrop") || !target.closest(".modal") || target.closest(".modal-head [data-close-picker]") || target.closest("[data-close-picker].btn")) {
+                    state.pickerModal = null;
+                    render();
+                    return;
+                }
+            }
+
+            const pickerTypeBtn = target.closest("[data-picker-type]");
+            if (pickerTypeBtn && state.pickerModal) {
+                const t = pickerTypeBtn.getAttribute("data-picker-type");
+                state.pickerModal.typeFilter = t === "series" || t === "movie" ? t : "all";
+                render();
+                return;
+            }
+
+            const togglePickerItem = target.closest("[data-toggle-picker-item]");
+            if (togglePickerItem && state.pickerModal) {
+                e.stopPropagation();
+                try {
+                    const item = JSON.parse(togglePickerItem.getAttribute("data-toggle-picker-item") || "null");
+                    const list = customLists.find((l) => l.id === state.pickerModal.listId);
+                    if (item && list && item.imdb) {
+                        const existingIdx = list.items.findIndex((x) => x.imdb === item.imdb && x.type === item.type);
+                        if (existingIdx !== -1) list.items.splice(existingIdx, 1);
+                        else {
+                            list.items.push({
+                                imdb: item.imdb,
+                                type: item.type === "movie" ? "movie" : "series",
+                                title: String(item.title || item.imdb).slice(0, 120),
+                                year: String(item.year || "").slice(0, 12),
+                                poster: item.poster || `https://images.metahub.space/poster/small/${item.imdb}/img`,
+                            });
+                        }
+                        saveCustomLists();
+                        render();
+                    }
+                } catch {}
+                return;
+            }
+
+            const rmListItemBtn = target.closest("[data-remove-list-item]");
+            if (rmListItemBtn) {
+                e.stopPropagation();
+                const [listId, imdb, type] = String(rmListItemBtn.getAttribute("data-remove-list-item") || "").split("|");
+                const list = customLists.find((l) => l.id === listId);
+                if (list) {
+                    list.items = list.items.filter((x) => !(x.imdb === imdb && x.type === type));
+                    saveCustomLists();
+                    render();
+                }
                 return;
             }
 
