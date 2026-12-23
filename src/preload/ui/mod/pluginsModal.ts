@@ -129,6 +129,10 @@ function getShadowStyles(): string {
             from { opacity: 0; transform: translateY(10px) scale(0.985); }
             to { opacity: 1; transform: translateY(0) scale(1); }
         }
+        @keyframes tabSwap {
+            from { opacity: 0; transform: translateY(5px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
         @keyframes spin {
             to { transform: rotate(360deg); }
         }
@@ -385,11 +389,11 @@ function getShadowStyles(): string {
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            transition: background 0.15s ease, color 0.15s ease;
+            transition: background 0.18s cubic-bezier(0.16, 1, 0.3, 1), color 0.18s ease;
             outline: none;
         }
         .tab:hover {
-            color: rgba(255, 255, 255, 0.9);
+            color: rgba(255, 255, 255, 0.92);
         }
         .tab.active {
             background: #7b5bf5;
@@ -402,6 +406,7 @@ function getShadowStyles(): string {
             border-radius: 99px;
             background: rgba(255, 255, 255, 0.1);
             color: inherit;
+            transition: background 0.18s ease;
         }
         .tab.active .tab-count {
             background: rgba(255, 255, 255, 0.22);
@@ -413,9 +418,14 @@ function getShadowStyles(): string {
             min-height: 0;
             overflow-y: auto;
             padding: 20px 26px 26px;
+        }
+        .body-inner {
             display: flex;
             flex-direction: column;
             gap: 22px;
+        }
+        .body-inner.swap-anim {
+            animation: tabSwap 160ms cubic-bezier(0.16, 1, 0.3, 1);
         }
         .body::-webkit-scrollbar {
             width: 8px;
@@ -471,7 +481,7 @@ function getShadowStyles(): string {
             border-radius: 15px;
             background: rgba(255, 255, 255, 0.032);
             border: 1px solid rgba(255, 255, 255, 0.075);
-            transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+            transition: border-color 0.16s ease, background 0.16s ease;
             min-height: 134px;
         }
         .card:hover {
@@ -510,6 +520,7 @@ function getShadowStyles(): string {
             border-radius: 50%;
             background: rgba(255, 255, 255, 0.22);
             flex: 0 0 auto;
+            transition: background 0.18s ease, box-shadow 0.18s ease;
         }
         .status-dot.on {
             background: #22c55e;
@@ -612,7 +623,7 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
     modalState.loading = true;
     modalState.statusText = checkUpdates ? "Checking for updates..." : "Loading plugins...";
     modalState.hasUpdates = false;
-    renderModal();
+    updateModalUI(false);
 
     try {
         const enabledSet = new Set(getEnabledPlugins());
@@ -680,7 +691,7 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
         modalState.statusText = "Could not load plugin catalog";
     } finally {
         modalState.loading = false;
-        renderModal();
+        updateModalUI(false);
     }
 }
 
@@ -692,7 +703,8 @@ export function closePluginsModal(): void {
 export function openPluginsModal(): void {
     modalState.open = true;
     modalState.query = "";
-    renderModal();
+    ensureShell();
+    updateModalUI(false);
     void refreshModalData(false);
 
     if (!escListenerBound) {
@@ -706,29 +718,236 @@ export function openPluginsModal(): void {
     }
 }
 
-function getOrCreateShadowRoot(): ShadowRoot {
+function ensureShell(): ShadowRoot {
     let host = document.getElementById(HOST_ID);
+    if (host?.shadowRoot && host.shadowRoot.getElementById("pm-sheet")) {
+        return host.shadowRoot;
+    }
+
     if (!host) {
         host = document.createElement("div");
         host.id = HOST_ID;
         document.body.appendChild(host);
     }
-    return host.shadowRoot || host.attachShadow({ mode: "open" });
+    const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
+
+    shadow.innerHTML = `
+        <style>${getShadowStyles()}</style>
+        <div class="backdrop" id="pm-backdrop">
+            <div class="sheet" id="pm-sheet">
+                <div class="hd">
+                    <div class="title-wrap">
+                        <div class="icon-badge">${getPluginIcon()}</div>
+                        <div class="title-text">
+                            <div class="title">Plugins</div>
+                            <div class="sub" id="pm-sub">Loading plugins...</div>
+                        </div>
+                    </div>
+                    <div class="hd-acts">
+                        <button type="button" class="btn primary" id="pm-refresh-btn" data-pm-refresh="1">${ICON_REFRESH} Refresh</button>
+                        <button type="button" class="btn" data-pm-folder="1">${ICON_FOLDER} Folder</button>
+                        <button type="button" class="close-btn" data-pm-close="1" title="Close (Esc)">${ICON_CLOSE}</button>
+                    </div>
+                </div>
+                <div class="bar">
+                    <div class="search-wrap">
+                        <span class="search-ico">${ICON_SEARCH}</span>
+                        <input id="pm-search" class="search" type="search" placeholder="Search plugins..." spellcheck="false" />
+                    </div>
+                    <div class="tabs">
+                        <button type="button" class="tab active" data-pm-filter="all">All <span class="tab-count" id="pm-cnt-all">0</span></button>
+                        <button type="button" class="tab" data-pm-filter="installed">Installed <span class="tab-count" id="pm-cnt-installed">0</span></button>
+                        <button type="button" class="tab" data-pm-filter="available">Available <span class="tab-count" id="pm-cnt-available">0</span></button>
+                    </div>
+                </div>
+                <div class="body" id="pm-body"></div>
+            </div>
+        </div>
+    `;
+
+    const backdrop = shadow.getElementById("pm-backdrop");
+    if (backdrop) {
+        backdrop.addEventListener("mousedown", (e) => {
+            backdropDownOnBackdrop = e.target === backdrop;
+        });
+        backdrop.addEventListener("click", (e) => {
+            if (e.target === backdrop && backdropDownOnBackdrop) {
+                closePluginsModal();
+            }
+            backdropDownOnBackdrop = false;
+        });
+    }
+
+    const searchInput = shadow.getElementById("pm-search") as HTMLInputElement | null;
+    if (searchInput) {
+        const stopKey = (e: KeyboardEvent) => {
+            if (e.key !== "Escape") e.stopPropagation();
+        };
+        searchInput.addEventListener("keydown", stopKey);
+        searchInput.addEventListener("keyup", stopKey);
+        searchInput.addEventListener("input", () => {
+            modalState.query = searchInput.value;
+            updateModalUI(false);
+        });
+    }
+
+    const sheet = shadow.getElementById("pm-sheet");
+    sheet?.addEventListener("click", async (e) => {
+        const target = e.target as HTMLElement | null;
+        if (!target) return;
+
+        if (target.closest("[data-pm-close]")) {
+            closePluginsModal();
+            return;
+        }
+        if (target.closest("[data-pm-refresh]")) {
+            void refreshModalData(true);
+            return;
+        }
+        if (target.closest("[data-pm-folder]")) {
+            ModManager.openFolder(Properties.pluginsPath);
+            return;
+        }
+
+        const filterBtn = target.closest<HTMLElement>("[data-pm-filter]");
+        if (filterBtn) {
+            const f = filterBtn.dataset.pmFilter;
+            if ((f === "all" || f === "installed" || f === "available") && f !== modalState.filter) {
+                modalState.filter = f;
+                const bodyEl = shadow.getElementById("pm-body");
+                if (bodyEl) bodyEl.scrollTop = 0;
+                updateModalUI(true);
+            }
+            return;
+        }
+
+        const toggleBtn = target.closest<HTMLElement>("[data-pm-toggle]");
+        if (toggleBtn) {
+            const fileName = toggleBtn.dataset.pmToggle;
+            const entry = modalState.installed.find((p) => p.fileName === fileName);
+            if (!fileName || !entry) return;
+            if (entry.enabled) {
+                modController.unloadPlugin(fileName);
+                entry.enabled = false;
+                modalState.statusText = `Disabled ${entry.name} (reload to fully unload)`;
+            } else {
+                modController.loadPlugin(fileName);
+                entry.enabled = true;
+                modalState.statusText = `Enabled ${entry.name}`;
+            }
+            // Smooth in-place toggle without rebuilding the grid
+            toggleBtn.classList.toggle("on", entry.enabled);
+            toggleBtn.title = entry.enabled ? "Disable plugin" : "Enable plugin";
+            const dot = toggleBtn.closest(".card")?.querySelector(".status-dot");
+            if (dot) dot.classList.toggle("on", entry.enabled);
+            const subEl = shadow.getElementById("pm-sub");
+            if (subEl) subEl.textContent = modalState.statusText;
+            return;
+        }
+
+        const updateBtn = target.closest<HTMLElement>("[data-pm-update]");
+        if (updateBtn) {
+            const fileName = updateBtn.dataset.pmUpdate;
+            const entry = modalState.installed.find((p) => p.fileName === fileName);
+            if (!fileName || !entry?.update) return;
+            const u = entry.update;
+            const rawNotes = (u.changelog || "").trim();
+            const notesBlock = rawNotes
+                ? `\n\nWhat's New:\n${rawNotes.split(/\s*;\s*/).map((line) => `• ${line}`).join("\n")}`
+                : "\n\nNo changelog summary provided.";
+            const isNonRegistry = u.registryVersion !== u.newVersion;
+            const buttons = isNonRegistry
+                ? ["Update & Reload", "Cancel", "View Source Code"]
+                : ["Update & Reload", "Cancel"];
+
+            const choice = await ipcRenderer.invoke(
+                "show-alert",
+                isNonRegistry ? "warning" : "info",
+                `Update ${entry.name}`,
+                `${entry.name}: v${entry.version} → v${u.newVersion}${notesBlock}\n\niMBerio will refresh automatically to apply the update.`,
+                buttons
+            );
+            if (choice === 0) {
+                ModManager.saveModFile(fileName, "plugin", u.newContent);
+                closePluginsModal();
+                setTimeout(() => { location.reload(); }, 200);
+            } else if (isNonRegistry && choice === 2 && u.updateUrl) {
+                shell.openExternal(u.updateUrl);
+            }
+            return;
+        }
+
+        const deleteBtn = target.closest<HTMLElement>("[data-pm-delete]");
+        if (deleteBtn) {
+            const fileName = deleteBtn.dataset.pmDelete;
+            if (!fileName) return;
+            setDefaultDismissed(fileName, true);
+            modController.unloadPlugin(fileName);
+            modController.removeModUI(fileName, "plugin");
+            void refreshModalData(false);
+            return;
+        }
+
+        const installBtn = target.closest<HTMLButtonElement>("[data-pm-install]");
+        if (installBtn) {
+            const fileName = installBtn.dataset.pmInstall;
+            const item = modalState.available.find((a) => a.fileName === fileName);
+            if (!item) return;
+            installBtn.disabled = true;
+            installBtn.textContent = "Installing...";
+            try {
+                const savedPath = await ModManager.downloadMod(item.mod.download, "plugin");
+                const savedName = basename(savedPath);
+                setDefaultDismissed(savedName, false);
+                modController.loadPlugin(savedName);
+                void refreshModalData(false);
+            } catch (err) {
+                logger.error(`Install failed: ${(err as Error).message}`);
+                installBtn.disabled = false;
+                installBtn.innerHTML = `${ICON_DOWNLOAD} Install`;
+            }
+        }
+    });
+
+    return shadow;
 }
 
-function renderModal(): void {
+function updateModalUI(animateSwap: boolean): void {
     if (!modalState.open) {
         document.getElementById(HOST_ID)?.remove();
         return;
     }
 
-    const shadow = getOrCreateShadowRoot();
-    const prevBodyScroll = shadow.querySelector<HTMLElement>(".body")?.scrollTop ?? 0;
-    const activeEl = shadow.activeElement as HTMLInputElement | null;
-    const wasSearchFocused = activeEl?.id === "pm-search";
-    const selStart = wasSearchFocused ? activeEl.selectionStart : null;
-    const selEnd = wasSearchFocused ? activeEl.selectionEnd : null;
+    const shadow = ensureShell();
 
+    // Update subtitle
+    const subEl = shadow.getElementById("pm-sub");
+    if (subEl) {
+        subEl.textContent = modalState.statusText || `${modalState.installed.length} installed`;
+        subEl.classList.toggle("accent", modalState.hasUpdates);
+    }
+
+    // Update refresh button
+    const refreshBtn = shadow.getElementById("pm-refresh-btn") as HTMLButtonElement | null;
+    if (refreshBtn) {
+        refreshBtn.disabled = modalState.loading;
+        refreshBtn.classList.toggle("spin", modalState.loading);
+        refreshBtn.innerHTML = `${ICON_REFRESH} ${modalState.loading ? "Checking..." : "Refresh"}`;
+    }
+
+    // Update tab counts & active tab
+    const cntAll = shadow.getElementById("pm-cnt-all");
+    const cntInst = shadow.getElementById("pm-cnt-installed");
+    const cntAvail = shadow.getElementById("pm-cnt-available");
+    if (cntAll) cntAll.textContent = String(modalState.installed.length + modalState.available.length);
+    if (cntInst) cntInst.textContent = String(modalState.installed.length);
+    if (cntAvail) cntAvail.textContent = String(modalState.available.length);
+
+    shadow.querySelectorAll<HTMLElement>("[data-pm-filter]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.pmFilter === modalState.filter);
+    });
+
+    // Update body content only
     const q = modalState.query.trim().toLowerCase();
     const matchQ = (name: string, desc: string, author: string) =>
         !q || `${name} ${desc} ${author}`.toLowerCase().includes(q);
@@ -814,180 +1033,8 @@ function renderModal(): void {
             ? `${installedHtml}${availableHtml}`
             : `<div class="empty">${modalState.loading ? "Loading plugins..." : "No matching plugins found."}</div>`;
 
-    shadow.innerHTML = `
-        <style>${getShadowStyles()}</style>
-        <div class="backdrop" id="pm-backdrop">
-            <div class="sheet" id="pm-sheet">
-                <div class="hd">
-                    <div class="title-wrap">
-                        <div class="icon-badge">${getPluginIcon()}</div>
-                        <div class="title-text">
-                            <div class="title">Plugins</div>
-                            <div class="sub ${modalState.hasUpdates ? "accent" : ""}">${escapeHtml(modalState.statusText || `${modalState.installed.length} installed`)}</div>
-                        </div>
-                    </div>
-                    <div class="hd-acts">
-                        <button type="button" class="btn primary ${modalState.loading ? "spin" : ""}" data-pm-refresh="1" ${modalState.loading ? "disabled" : ""}>${ICON_REFRESH} ${modalState.loading ? "Checking..." : "Refresh"}</button>
-                        <button type="button" class="btn" data-pm-folder="1">${ICON_FOLDER} Folder</button>
-                        <button type="button" class="close-btn" data-pm-close="1" title="Close (Esc)">${ICON_CLOSE}</button>
-                    </div>
-                </div>
-                <div class="bar">
-                    <div class="search-wrap">
-                        <span class="search-ico">${ICON_SEARCH}</span>
-                        <input id="pm-search" class="search" type="search" value="${escapeHtml(modalState.query)}" placeholder="Search plugins..." spellcheck="false" />
-                    </div>
-                    <div class="tabs">
-                        <button type="button" class="tab ${modalState.filter === "all" ? "active" : ""}" data-pm-filter="all">All <span class="tab-count">${modalState.installed.length + modalState.available.length}</span></button>
-                        <button type="button" class="tab ${modalState.filter === "installed" ? "active" : ""}" data-pm-filter="installed">Installed <span class="tab-count">${modalState.installed.length}</span></button>
-                        <button type="button" class="tab ${modalState.filter === "available" ? "active" : ""}" data-pm-filter="available">Available <span class="tab-count">${modalState.available.length}</span></button>
-                    </div>
-                </div>
-                <div class="body">${bodyContent}</div>
-            </div>
-        </div>
-    `;
-
-    const bodyEl = shadow.querySelector<HTMLElement>(".body");
-    if (bodyEl) bodyEl.scrollTop = prevBodyScroll;
-
-    const backdrop = shadow.getElementById("pm-backdrop");
-    if (backdrop) {
-        backdrop.addEventListener("mousedown", (e) => {
-            backdropDownOnBackdrop = e.target === backdrop;
-        });
-        backdrop.addEventListener("click", (e) => {
-            if (e.target === backdrop && backdropDownOnBackdrop) {
-                closePluginsModal();
-            }
-            backdropDownOnBackdrop = false;
-        });
+    const bodyEl = shadow.getElementById("pm-body");
+    if (bodyEl) {
+        bodyEl.innerHTML = `<div class="body-inner ${animateSwap ? "swap-anim" : ""}">${bodyContent}</div>`;
     }
-
-    const searchInput = shadow.getElementById("pm-search") as HTMLInputElement | null;
-    if (searchInput) {
-        const stopKey = (e: KeyboardEvent) => {
-            if (e.key !== "Escape") e.stopPropagation();
-        };
-        searchInput.addEventListener("keydown", stopKey);
-        searchInput.addEventListener("keyup", stopKey);
-        searchInput.addEventListener("input", () => {
-            modalState.query = searchInput.value;
-            renderModal();
-        });
-        if (wasSearchFocused) {
-            searchInput.focus();
-            if (selStart !== null && selEnd !== null) searchInput.setSelectionRange(selStart, selEnd);
-        }
-    }
-
-    const sheet = shadow.getElementById("pm-sheet");
-    sheet?.addEventListener("click", async (e) => {
-        const target = e.target as HTMLElement | null;
-        if (!target) return;
-
-        if (target.closest("[data-pm-close]")) {
-            closePluginsModal();
-            return;
-        }
-        if (target.closest("[data-pm-refresh]")) {
-            void refreshModalData(true);
-            return;
-        }
-        if (target.closest("[data-pm-folder]")) {
-            ModManager.openFolder(Properties.pluginsPath);
-            return;
-        }
-
-        const filterBtn = target.closest<HTMLElement>("[data-pm-filter]");
-        if (filterBtn) {
-            const f = filterBtn.dataset.pmFilter;
-            if (f === "all" || f === "installed" || f === "available") {
-                modalState.filter = f;
-                renderModal();
-            }
-            return;
-        }
-
-        const toggleBtn = target.closest<HTMLElement>("[data-pm-toggle]");
-        if (toggleBtn) {
-            const fileName = toggleBtn.dataset.pmToggle;
-            const entry = modalState.installed.find((p) => p.fileName === fileName);
-            if (!fileName || !entry) return;
-            if (entry.enabled) {
-                modController.unloadPlugin(fileName);
-                entry.enabled = false;
-                modalState.statusText = `Disabled ${entry.name} (reload to fully unload)`;
-            } else {
-                modController.loadPlugin(fileName);
-                entry.enabled = true;
-                modalState.statusText = `Enabled ${entry.name}`;
-            }
-            renderModal();
-            return;
-        }
-
-        const updateBtn = target.closest<HTMLElement>("[data-pm-update]");
-        if (updateBtn) {
-            const fileName = updateBtn.dataset.pmUpdate;
-            const entry = modalState.installed.find((p) => p.fileName === fileName);
-            if (!fileName || !entry?.update) return;
-            const u = entry.update;
-            const rawNotes = (u.changelog || "").trim();
-            const notesBlock = rawNotes
-                ? `\n\nWhat's New:\n${rawNotes.split(/\s*;\s*/).map((line) => `• ${line}`).join("\n")}`
-                : "\n\nNo changelog summary provided.";
-            const isNonRegistry = u.registryVersion !== u.newVersion;
-            const buttons = isNonRegistry
-                ? ["Update & Reload", "Cancel", "View Source Code"]
-                : ["Update & Reload", "Cancel"];
-
-            const choice = await ipcRenderer.invoke(
-                "show-alert",
-                isNonRegistry ? "warning" : "info",
-                `Update ${entry.name}`,
-                `${entry.name}: v${entry.version} → v${u.newVersion}${notesBlock}\n\niMBerio will refresh automatically to apply the update.`,
-                buttons
-            );
-            if (choice === 0) {
-                ModManager.saveModFile(fileName, "plugin", u.newContent);
-                closePluginsModal();
-                setTimeout(() => { location.reload(); }, 200);
-            } else if (isNonRegistry && choice === 2 && u.updateUrl) {
-                shell.openExternal(u.updateUrl);
-            }
-            return;
-        }
-
-        const deleteBtn = target.closest<HTMLElement>("[data-pm-delete]");
-        if (deleteBtn) {
-            const fileName = deleteBtn.dataset.pmDelete;
-            if (!fileName) return;
-            setDefaultDismissed(fileName, true);
-            modController.unloadPlugin(fileName);
-            modController.removeModUI(fileName, "plugin");
-            void refreshModalData(false);
-            return;
-        }
-
-        const installBtn = target.closest<HTMLButtonElement>("[data-pm-install]");
-        if (installBtn) {
-            const fileName = installBtn.dataset.pmInstall;
-            const item = modalState.available.find((a) => a.fileName === fileName);
-            if (!item) return;
-            installBtn.disabled = true;
-            installBtn.textContent = "Installing...";
-            try {
-                const savedPath = await ModManager.downloadMod(item.mod.download, "plugin");
-                const savedName = basename(savedPath);
-                setDefaultDismissed(savedName, false);
-                modController.loadPlugin(savedName);
-                void refreshModalData(false);
-            } catch (err) {
-                logger.error(`Install failed: ${(err as Error).message}`);
-                installBtn.disabled = false;
-                installBtn.innerHTML = `${ICON_DOWNLOAD} Install`;
-            }
-        }
-    });
 }

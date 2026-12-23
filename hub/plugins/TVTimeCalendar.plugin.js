@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.8
+ * @version 2.9.9
  * @author iiMBdr
  * @default true
- * @changelog Excluded Season 0 Specials everywhere; added green/purple/red show progress bars & filters; fixed Trakt comment likes/replies and new comments with images.
+ * @changelog Search any unwatched movie or series inside List Picker (only when searching; browsing stays watched-only); Trakt + Cinemeta dual search fallback.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -5560,14 +5560,27 @@
         const encoded = encodeURIComponent(q);
         const curQuery = q;
         try {
-            const [seriesRes, movieRes] = await Promise.all([
+            const reqs = [
                 fetch(`${CINEMETA_BASE}/catalog/series/top/search=${encoded}.json`).then((r) => (r.ok ? r.json() : { metas: [] })).catch(() => ({ metas: [] })),
                 fetch(`${CINEMETA_BASE}/catalog/movie/top/search=${encoded}.json`).then((r) => (r.ok ? r.json() : { metas: [] })).catch(() => ({ metas: [] })),
-            ]);
+            ];
+            if (traktAuth?.clientId) {
+                reqs.push(
+                    fetch(`${TRAKT_API}/search/show,movie?query=${encoded}&limit=24`, {
+                        headers: {
+                            "trakt-api-version": "2",
+                            "trakt-api-key": traktAuth.clientId,
+                        },
+                    })
+                        .then((r) => (r.ok ? r.json() : []))
+                        .catch(() => [])
+                );
+            }
+            const [seriesRes, movieRes, traktSearchRes] = await Promise.all(reqs);
             if (!state.pickerModal || state.pickerModal.query.trim() !== curQuery) return;
             const out = [];
             const seen = new Set();
-            for (const m of [...(seriesRes.metas || []), ...(movieRes.metas || [])]) {
+            for (const m of [...(seriesRes?.metas || []), ...(movieRes?.metas || [])]) {
                 const imdb = m?.imdb_id || m?.id;
                 if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
                 const type = m.type === "movie" ? "movie" : "series";
@@ -5580,9 +5593,30 @@
                     title: m.name || imdb,
                     year: m.releaseInfo ? String(m.releaseInfo).slice(0, 9) : "",
                     poster: m.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
+                    _remote: true,
                 });
             }
-            state.pickerModal.remoteResults = out.slice(0, 40);
+            if (Array.isArray(traktSearchRes)) {
+                for (const row of traktSearchRes) {
+                    const isMovie = row?.type === "movie";
+                    const obj = isMovie ? row?.movie : row?.show;
+                    const imdb = obj?.ids?.imdb;
+                    if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
+                    const type = isMovie ? "movie" : "series";
+                    const k = `${type}:${imdb}`;
+                    if (seen.has(k)) continue;
+                    seen.add(k);
+                    out.push({
+                        imdb,
+                        type,
+                        title: obj.title || imdb,
+                        year: obj.year ? String(obj.year) : "",
+                        poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                        _remote: true,
+                    });
+                }
+            }
+            state.pickerModal.remoteResults = out.slice(0, 50);
         } finally {
             if (state.pickerModal && state.pickerModal.query.trim() === curQuery) {
                 state.pickerModal.searching = false;
@@ -5800,17 +5834,24 @@
             return { status: "none", pct: 0, cls: "", tip: "" };
         };
 
-        for (const item of [...state.watchedCatalog, ...(pm.remoteResults || [])]) {
+        // Only include unwatched remote search results when the user is actively searching (q.length >= 2)
+        const sourceItems = q.length >= 2
+            ? [...state.watchedCatalog, ...(pm.remoteResults || [])]
+            : state.watchedCatalog;
+
+        for (const item of sourceItems) {
             if (pm.typeFilter !== "all" && item.type !== pm.typeFilter) continue;
-            if (q && !item.title.toLowerCase().includes(q) && !item.imdb.toLowerCase().includes(q)) {
-                if (!(pm.remoteResults || []).includes(item)) continue;
+            const isRemote = Boolean(item._remote);
+            if (q && !isRemote && !item.title.toLowerCase().includes(q) && !item.imdb.toLowerCase().includes(q)) {
+                continue;
             }
             const stInfo = getPickerStatus(item);
-            if (statusFilter !== "all" && stInfo.status !== statusFilter) continue;
+            // When searching globally, never hide unwatched search results behind a watched-status pill
+            if (statusFilter !== "all" && !isRemote && stInfo.status !== statusFilter) continue;
             const k = `${item.type}:${item.imdb}`;
             if (seen.has(k)) continue;
             seen.add(k);
-            combined.push({ ...item, _st: stInfo });
+            combined.push({ ...item, _st: stInfo, _isUnwatchedSearch: isRemote && stInfo.status === "none" });
         }
 
         const displayItems = combined;
@@ -5821,7 +5862,11 @@
                     <div class="modal-head">
                         <div>
                             <div class="modal-title">Add Titles to ${escapeHtml(list.name)}</div>
-                            <div class="modal-sub">${displayItems.length} ${displayItems.length === 1 ? "title" : "titles"} shown · Search to find any show or movie on Cinemeta.</div>
+                            <div class="modal-sub">${
+                                q.length >= 2
+                                    ? `${displayItems.length} ${displayItems.length === 1 ? "result" : "results"} · Includes unwatched shows & movies`
+                                    : `${displayItems.length} watched ${displayItems.length === 1 ? "title" : "titles"} · Search to add any unwatched show or movie`
+                            }</div>
                         </div>
                         <button class="circle-btn" data-close-picker="1" title="Close">${ICONS.close}</button>
                     </div>
@@ -5865,7 +5910,7 @@
                                                 ${isSel ? `<span class="picker-check">${ICONS.check}</span>` : ""}
                                                 <div class="picker-meta">
                                                     <div class="picker-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
-                                                    <div class="picker-sub">${it.type === "movie" ? "Movie" : "TV"}${it.year ? ` · ${escapeHtml(it.year)}` : ""}</div>
+                                                    <div class="picker-sub">${it.type === "movie" ? "Movie" : "TV"}${it.year ? ` · ${escapeHtml(it.year)}` : ""}${it._isUnwatchedSearch ? " · Unwatched" : ""}</div>
                                                 </div>
                                             </div>
                                         `;

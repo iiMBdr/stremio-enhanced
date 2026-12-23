@@ -116,11 +116,12 @@ jobs:
             ### App & Plugin Manager
             - **Top-Bar Update Pill & Drawer**: When a new iMBerio update arrives, a sleek **Update** pill appears next to your Profile button — click it to open a dropdown drawer with **What's New** and an **Update Now** button.
             - **Background Download & Silent Auto-Restart**: Keep browsing while the update downloads in the background; once finished, iMBerio closes itself, silently installs the update, and reopens automatically (no more "app is still running" warnings).
-            - **Standalone `Plugins` Popup Modal**: Click **Plugins** directly above **Addons** in the top-right account menu to open a sleek standalone Plugins overlay over any page — click outside or press `Esc` to close.
-            - **Fixed Account Menu Shortcut**: Removed the duplicate `Plugins` label next to **Addons**.
+            - **Standalone `Plugins`, `Addons` & `Settings` Popup Modals**: All three now open as sleek floating overlays right over any page (click outside or press `Esc` to close), with **Addons** & **Settings** removed from the left sidebar for a cleaner UI.
+            - **Buttery-Smooth Plugins Modal**: Native Stremio dark-purple Shadow DOM UI with smooth tab switching (`All / Installed / Available`) and instant toggle updates.
             - **Manual In-App Plugin Updates**: Click **Refresh** in **Plugins** to check for updates, preview **What's New**, and click **Update & Reload** without closing iMBerio.
 
-            ### TVTime Calendar (`v2.9.8`)
+            ### TVTime Calendar (`v2.9.9`)
+            - **List Picker Global Search**: Browse your watched titles by default, or search to add **any** unwatched movie or series (via Cinemeta + Trakt search).
             - **Upcoming View Switcher**: Switch between **`By Episode`** and **`By Show`** (collapsible show cards with dynamic episode/show counters).
             - **Custom & Tier Lists**: Build `S / A / B / C` Tier Lists or custom named lists with green/purple/red status progress bars and color status filters.
             - **Reorderable Stats Layout**: Drag & drop or use `Top` / `▲` / `▼` in **Arrange Layout** to customize your Stats page order.

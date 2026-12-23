@@ -8,6 +8,7 @@ import logger from "../../utils/logger";
 import { STORAGE_KEYS, FILE_EXTENSIONS, TIMEOUTS } from "../../constants";
 import { modController } from "../ui/mod/modController";
 import { openPluginsModal } from "../ui/mod/pluginsModal";
+import { setupRouteModals } from "../ui/mod/routeModal";
 import { getPluginIcon } from "../../utils/icons";
 
 export function initializeUserSettings(): void {
@@ -83,6 +84,7 @@ export function loadEnabledPlugins(): void {
     // Install missing @default true plugins on first launch (never silently auto-update installed plugins)
     void syncHubPlugins();
     setupAccountMenuPluginsShortcut();
+    setupRouteModals();
 }
 
 let accountMenuObserverStarted = false;
