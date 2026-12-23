@@ -166,7 +166,7 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
                 await showRichAlert(
                     "info",
                     "Managed by Flatpak",
-                    `<div>You're running Stremio Enhanced <strong>v${escapeHtml(currentVersion)}</strong> as a Flatpak.</div><div style="margin-top:8px;color:rgba(255,255,255,0.75);">Updates are delivered through Flathub / your software center (or via: <code style="background:rgba(255,255,255,0.1);padding:1px 5px;border-radius:4px;">flatpak update io.github.revenge977.stremio-enhanced</code>).</div>`,
+                    `<div>You're running iMBerio <strong>v${escapeHtml(currentVersion)}</strong> as a Flatpak.</div><div style="margin-top:8px;color:rgba(255,255,255,0.75);">Updates are delivered through your software center.</div>`,
                     ["OK"]
                 );
             }

@@ -429,14 +429,14 @@ function createDeveloperFooter(attrName: string, groupClass?: string, labelClass
     label.appendChild(document.createTextNode("Developed by:"));
 
     const link = document.createElement("a");
-    link.href = "https://github.com/REVENGE977";
+    link.href = "https://github.com/iiMBdr";
     link.target = "_blank";
     link.rel = "noreferrer";
     link.className = "enhanced-nav-footer-link";
-    link.textContent = "REVENGE977";
+    link.textContent = "iiMBdr";
     link.addEventListener("click", (e) => {
         e.preventDefault();
-        shell.openExternal("https://github.com/REVENGE977").catch(() => {});
+        shell.openExternal("https://github.com/iiMBdr").catch(() => {});
     });
 
     label.appendChild(link);
