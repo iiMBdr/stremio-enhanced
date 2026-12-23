@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.9
+ * @version 2.9.10
  * @author iiMBdr
  * @default true
- * @changelog Search any unwatched movie or series inside List Picker (only when searching; browsing stays watched-only); Trakt + Cinemeta dual search fallback.
+ * @changelog Resized List Picker modal to match the unified 84% popup size (same as Plugins, Settings & Addons) with larger poster grid and sticky footer.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -4787,14 +4787,34 @@
             border-color: #fff;
             transform: scale(1.1);
         }
+        .modal.picker-modal {
+            width: min(1520px, 84vw);
+            max-width: min(1520px, 84vw);
+            height: min(900px, 84vh);
+            max-height: 86vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            border-radius: 20px;
+            background:
+                radial-gradient(680px 240px at 0% 0%, rgba(123, 91, 245, 0.14), transparent 70%),
+                #110f1f;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            box-shadow:
+                0 32px 96px rgba(0, 0, 0, 0.8),
+                0 0 0 1px rgba(123, 91, 245, 0.12) inset;
+            padding: 24px 28px;
+        }
         .picker-grid {
+            flex: 1 1 auto;
+            min-height: 0;
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-            gap: 10px;
-            max-height: 46vh;
+            grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+            align-content: start;
+            gap: 14px;
             overflow-y: auto;
-            margin-top: 12px;
-            padding-right: 4px;
+            margin-top: 14px;
+            padding-right: 6px;
         }
         .picker-card {
             border-radius: 9px;
@@ -5858,8 +5878,8 @@
 
         return `
             <div class="modal-backdrop" data-close-picker="1">
-                <div class="modal" style="max-width:760px;width:95vw;">
-                    <div class="modal-head">
+                <div class="modal picker-modal">
+                    <div class="modal-head" style="flex:0 0 auto;">
                         <div>
                             <div class="modal-title">Add Titles to ${escapeHtml(list.name)}</div>
                             <div class="modal-sub">${
@@ -5917,9 +5937,9 @@
                                     })
                                     .join("")}
                             </div>`
-                            : `<div class="empty" style="margin-top:14px;padding:28px 16px;"><h3>No matching titles</h3><p>Type at least 2 characters to search all shows and movies.</p></div>`
+                            : `<div class="empty" style="flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;margin-top:14px;padding:28px 16px;"><h3>No matching titles</h3><p>Type at least 2 characters to search all shows and movies.</p></div>`
                     }
-                    <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+                    <div style="flex:0 0 auto;display:flex;justify-content:flex-end;margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.07);">
                         <button type="button" class="btn btn-solid" data-close-picker="1" data-picker-done-btn="1">Done (${list.items.length})</button>
                     </div>
                 </div>
