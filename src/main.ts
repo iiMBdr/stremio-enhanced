@@ -374,47 +374,48 @@ ipcMain.handle("install-client-update", async (_event, installerPath: string) =>
         throw new Error("Installer file not found");
     }
     if (process.platform === "win32" && installerPath.toLowerCase().endsWith(".exe")) {
-        const scriptPath = join(tmpdir(), `imberio-apply-update-${Date.now()}.ps1`);
-        const psScript = [
-            "param([int]$ParentPid, [string]$Installer, [string]$AppExe)",
-            "for ($i = 0; $i -lt 48; $i++) {",
-            "    if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }",
-            "    Start-Sleep -Milliseconds 250",
-            "}",
-            "Get-Process -Name 'iMBerio' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
-            "Start-Sleep -Milliseconds 600",
-            "Start-Process -FilePath $Installer -ArgumentList '/S' -Wait",
-            "Start-Sleep -Milliseconds 500",
-            "if ($AppExe -and (Test-Path $AppExe)) { Start-Process -FilePath $AppExe }",
-            "Remove-Item -Path $Installer -Force -ErrorAction SilentlyContinue",
-            "Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
+        const stamp = Date.now();
+        const cmdPath = join(tmpdir(), `imberio-apply-update-${stamp}.cmd`);
+        const vbsPath = join(tmpdir(), `imberio-launch-update-${stamp}.vbs`);
+        const cmdScript = [
+            "@echo off",
+            "setlocal",
+            'set "LOG=%TEMP%\\imberio-updater.log"',
+            'echo [%DATE% %TIME%] Updater started > "%LOG%"',
+            "timeout /t 2 /nobreak >nul",
+            'taskkill /F /IM "iMBerio.exe" >nul 2>&1',
+            "timeout /t 1 /nobreak >nul",
+            'echo [%DATE% %TIME%] Running silent installer: "%~1" >> "%LOG%"',
+            '"%~1" /S',
+            'echo [%DATE% %TIME%] Installer finished with exit=%ERRORLEVEL% >> "%LOG%"',
+            "timeout /t 1 /nobreak >nul",
+            'if exist "%~2" (',
+            '    echo [%DATE% %TIME%] Relaunching "%~2" >> "%LOG%"',
+            '    start "" "%~2"',
+            ")",
+            'del /f /q "%~1" >nul 2>&1',
+            'del /f /q "%~3" >nul 2>&1',
+            '(goto) 2>nul & del /f /q "%~f0"',
         ].join("\r\n");
-        writeFileSync(scriptPath, psScript, "utf-8");
-        const child = spawn(
-            "powershell.exe",
-            [
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-WindowStyle",
-                "Hidden",
-                "-File",
-                scriptPath,
-                "-ParentPid",
-                String(process.pid),
-                "-Installer",
-                installerPath,
-                "-AppExe",
-                process.execPath,
-            ],
-            { detached: true, stdio: "ignore", windowsHide: true }
-        );
+        writeFileSync(cmdPath, cmdScript, "utf-8");
+
+        const escVbs = (s: string) => s.replace(/"/g, '""');
+        const cmdLine = `"${escVbs(cmdPath)}" "${escVbs(installerPath)}" "${escVbs(process.execPath)}" "${escVbs(vbsPath)}"`;
+        const vbsScript = `CreateObject("WScript.Shell").Run "${cmdLine.replace(/"/g, '""')}", 0, False\r\n`;
+        writeFileSync(vbsPath, vbsScript, "utf-8");
+
+        const wscriptExe = join(process.env.SystemRoot || "C:\\Windows", "System32", "wscript.exe");
+        const child = spawn(wscriptExe, ["//B", "//Nologo", vbsPath], {
+            detached: true,
+            stdio: "ignore",
+            windowsHide: true,
+        });
         child.unref();
-        logger.info(`Spawned silent updater for ${installerPath}; quitting iMBerio to install and relaunch.`);
+        logger.info(`Launched detached silent updater (${cmdPath}); quitting iMBerio in 500ms.`);
         trayController.markQuitting();
         setTimeout(() => {
             app.quit();
-        }, 120);
+        }, 500);
         return { started: true };
     }
     return { started: false };
