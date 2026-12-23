@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.6
+ * @version 2.9.7
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -4806,12 +4806,67 @@
         }
         .picker-card:hover { border-color: rgba(139, 92, 246, 0.5); transform: translateY(-1px); }
         .picker-card.selected { border-color: var(--emerald); background: rgba(52, 211, 153, 0.09); }
-        .picker-poster {
+        .picker-poster-wrap {
+            position: relative;
             width: 100%;
             aspect-ratio: 2 / 3;
+            overflow: hidden;
+            background: rgba(0, 0, 0, 0.35);
+        }
+        .picker-poster {
+            width: 100%;
+            height: 100%;
             object-fit: cover;
             display: block;
-            background: rgba(0, 0, 0, 0.35);
+        }
+        .picker-status-bar {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 8px;
+            flex-wrap: wrap;
+        }
+        .picker-status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 99px;
+            border: 1px solid var(--line);
+            background: rgba(255, 255, 255, 0.03);
+            color: var(--text-3);
+            font-size: 11.5px;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            transition: background 0.14s, color 0.14s, border-color 0.14s;
+        }
+        .picker-status-pill:hover { color: var(--text); border-color: var(--line-strong); }
+        .picker-status-pill.active {
+            color: #fff;
+            background: rgba(139, 92, 246, 0.2);
+            border-color: rgba(139, 92, 246, 0.55);
+        }
+        .picker-status-pill.is-done.active {
+            background: rgba(16, 185, 129, 0.2);
+            border-color: rgba(52, 211, 153, 0.6);
+            color: #a7f3d0;
+        }
+        .picker-status-pill.is-watching.active {
+            background: rgba(139, 92, 246, 0.22);
+            border-color: rgba(167, 139, 250, 0.6);
+            color: #ede9fe;
+        }
+        .picker-status-pill.is-dropped.active {
+            background: rgba(244, 63, 94, 0.2);
+            border-color: rgba(251, 113, 133, 0.6);
+            color: #fecdd3;
+        }
+        .picker-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            flex-shrink: 0;
         }
         .picker-check {
             position: absolute;
@@ -5717,19 +5772,44 @@
         if (!list) return "";
 
         const selectedSet = new Set(list.items.map((it) => `${it.type}:${it.imdb}`));
+        const showsByImdb = new Map(state.shows.map((s) => [s.imdb, s]));
+        const statusFilter = pm.statusFilter || "all";
         const q = pm.query.trim().toLowerCase();
         const combined = [];
         const seen = new Set();
+
+        const getPickerStatus = (item) => {
+            if (item.type === "movie") {
+                if (state.watchedMoviesSet.has(item.imdb)) {
+                    return { status: "done", pct: 100, cls: "is-done", tip: "Watched · 100%" };
+                }
+                return { status: "none", pct: 0, cls: "", tip: "" };
+            }
+            const s = showsByImdb.get(item.imdb);
+            const isDropped = Boolean(s?.dropped || droppedShows.has(item.imdb));
+            const watched = Number(s?.watchedEpisodes || 0);
+            const aired = Number(s?.airedEpisodes || 0);
+            const isDone = !isDropped && aired > 0 && watched >= aired;
+            if (isDropped) return { status: "dropped", pct: 100, cls: "is-dropped", tip: "Dropped" };
+            if (isDone) return { status: "done", pct: 100, cls: "is-done", tip: `Completed · ${watched}/${aired}` };
+            if (watched > 0) {
+                const pct = aired > 0 ? Math.max(8, Math.min(99, Math.round((watched / aired) * 100))) : 25;
+                return { status: "watching", pct, cls: "is-watching", tip: aired > 0 ? `${watched}/${aired} · ${pct}%` : `${watched} eps` };
+            }
+            return { status: "none", pct: 0, cls: "", tip: "" };
+        };
 
         for (const item of [...state.watchedCatalog, ...(pm.remoteResults || [])]) {
             if (pm.typeFilter !== "all" && item.type !== pm.typeFilter) continue;
             if (q && !item.title.toLowerCase().includes(q) && !item.imdb.toLowerCase().includes(q)) {
                 if (!(pm.remoteResults || []).includes(item)) continue;
             }
+            const stInfo = getPickerStatus(item);
+            if (statusFilter !== "all" && stInfo.status !== statusFilter) continue;
             const k = `${item.type}:${item.imdb}`;
             if (seen.has(k)) continue;
             seen.add(k);
-            combined.push(item);
+            combined.push({ ...item, _st: stInfo });
         }
 
         const displayItems = combined;
@@ -5755,6 +5835,12 @@
                             <button type="button" class="view-seg-btn ${pm.typeFilter === "movie" ? "active" : ""}" data-picker-type="movie">Movies</button>
                         </div>
                     </div>
+                    <div class="picker-status-bar">
+                        <button type="button" class="picker-status-pill ${statusFilter === "all" ? "active" : ""}" data-picker-status="all">All Status</button>
+                        <button type="button" class="picker-status-pill is-done ${statusFilter === "done" ? "active" : ""}" data-picker-status="done"><span class="picker-dot" style="background:#34d399"></span>Completed (100%)</button>
+                        <button type="button" class="picker-status-pill is-watching ${statusFilter === "watching" ? "active" : ""}" data-picker-status="watching"><span class="picker-dot" style="background:#a78bfa"></span>Watching</button>
+                        <button type="button" class="picker-status-pill is-dropped ${statusFilter === "dropped" ? "active" : ""}" data-picker-status="dropped"><span class="picker-dot" style="background:#fb7185"></span>Dropped</button>
+                    </div>
                     ${pm.searching ? `<div style="margin-top:8px;font-size:12px;color:var(--text-3);">Searching Cinemeta…</div>` : ""}
                     ${
                         displayItems.length
@@ -5762,10 +5848,19 @@
                                 ${displayItems
                                     .map((it) => {
                                         const isSel = selectedSet.has(`${it.type}:${it.imdb}`);
-                                        const payload = escapeHtml(JSON.stringify(it));
+                                        const st = it._st;
+                                        const cleanItem = { imdb: it.imdb, type: it.type, title: it.title, year: it.year, poster: it.poster };
+                                        const payload = escapeHtml(JSON.stringify(cleanItem));
                                         return `
                                             <div class="picker-card ${isSel ? "selected" : ""}" data-toggle-picker-item="${payload}">
-                                                <img class="picker-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                                                <div class="picker-poster-wrap">
+                                                    <img class="picker-poster" src="${escapeHtml(it.poster)}" loading="lazy" alt="" />
+                                                    ${
+                                                        st && st.pct > 0
+                                                            ? `<div class="clist-prog-track" title="${escapeHtml(st.tip)}"><div class="clist-prog-fill ${st.cls}" style="width:${st.pct}%"></div></div>`
+                                                            : ""
+                                                    }
+                                                </div>
                                                 ${isSel ? `<span class="picker-check">${ICONS.check}</span>` : ""}
                                                 <div class="picker-meta">
                                                     <div class="picker-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
@@ -6961,7 +7056,7 @@
             if (openPickerBtn) {
                 e.stopPropagation();
                 const listId = openPickerBtn.getAttribute("data-open-picker");
-                state.pickerModal = { listId, query: "", typeFilter: "all", remoteResults: [], searching: false };
+                state.pickerModal = { listId, query: "", typeFilter: "all", statusFilter: "all", remoteResults: [], searching: false };
                 render();
                 return;
             }
@@ -6980,6 +7075,14 @@
             if (pickerTypeBtn && state.pickerModal) {
                 const t = pickerTypeBtn.getAttribute("data-picker-type");
                 state.pickerModal.typeFilter = t === "series" || t === "movie" ? t : "all";
+                render();
+                return;
+            }
+
+            const pickerStatusBtn = target.closest("[data-picker-status]");
+            if (pickerStatusBtn && state.pickerModal) {
+                const st = pickerStatusBtn.getAttribute("data-picker-status");
+                state.pickerModal.statusFilter = ["done", "watching", "dropped"].includes(st) ? st : "all";
                 render();
                 return;
             }
