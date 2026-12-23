@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.0.3
+ * @version 3.0.4
  * @author iiMBdr
  * @default true
- * @changelog Fixed List Picker global search so typing any movie or series name in Stremio (even unwatched) returns full Cinemeta + Trakt results immediately.
+ * @changelog Added watched & watchlisted Movies to My Shows with All / Series / Movies filter, search, and 1-click Watched/Unwatch Trakt sync.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -236,6 +236,8 @@
         countdownTimer: null,
         friendView: null, // Read-only snapshot received from a StremioSync friend
         watchedCatalog: [], // Combined deduplicated series + movies for list picker
+        movies: [], // Watched & watchlisted movies from Trakt for My Shows tab
+        showsTypeFilter: "all", // "all" | "series" | "movie"
         watchlistSet: new Set(), // "series:tt..." | "movie:tt..." synced with Trakt Watchlist
         editingStatsLayout: false,
         listModal: null,
@@ -1808,6 +1810,12 @@
         });
         if (markWatched) state.watchedMoviesSet.add(imdb);
         else state.watchedMoviesSet.delete(imdb);
+        const existingMv = state.movies.find((m) => m.imdb === imdb);
+        if (existingMv) {
+            existingMv.watched = Boolean(markWatched);
+            existingMv.plays = markWatched ? Math.max(1, Number(existingMv.plays || 0)) : 0;
+            if (markWatched) existingMv.lastWatchedAt = new Date().toISOString();
+        }
         const prev = detailLiveStatusCache.get(imdb) || {};
         detailLiveStatusCache.set(imdb, {
             ...prev,
@@ -1816,6 +1824,7 @@
         });
         render();
         syncDetailStatusButton();
+        scheduleSoftRefresh(2500);
         return true;
     }
 
@@ -2569,9 +2578,10 @@
             state.episodes = allEpisodes;
             state.shows = allShows;
 
-            // Build deduplicated catalog of genuinely watched shows + movies for the custom list picker
+            // Build deduplicated catalog of genuinely watched shows + movies for the custom list picker + My Shows movies
             const catMap = new Map();
             const watchedMoviesSet = new Set();
+            const moviesMap = new Map();
             for (const s of allShows) {
                 if (!s?.imdb) continue;
                 if (isTraktConnected() && Number(s.watchedEpisodes || 0) < 1) continue;
@@ -2588,8 +2598,24 @@
                     const mv = entry?.movie;
                     const imdb = mv?.ids?.imdb;
                     if (!imdb) continue;
-                    if (Number(entry.plays || 0) > 0) watchedMoviesSet.add(imdb);
-                    if (isTraktConnected() && Number(entry.plays || 0) <= 0) continue;
+                    const plays = Number(entry.plays || 0);
+                    const isWatched = plays > 0;
+                    const inWl = state.watchlistSet.has(`movie:${imdb}`);
+                    if (isWatched) watchedMoviesSet.add(imdb);
+                    const prevMv = moviesMap.get(imdb);
+                    moviesMap.set(imdb, {
+                        imdb,
+                        type: "movie",
+                        name: mv.title || prevMv?.name || imdb,
+                        year: mv.year ? String(mv.year) : prevMv?.year || "",
+                        poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                        watched: Boolean(prevMv?.watched || isWatched),
+                        inWatchlist: Boolean(prevMv?.inWatchlist || inWl),
+                        plays: Math.max(Number(prevMv?.plays || 0), plays),
+                        lastWatchedAt: entry.last_watched_at || prevMv?.lastWatchedAt || "",
+                        firstWatchedAt: entry.last_watched_at || prevMv?.firstWatchedAt || "",
+                    });
+                    if (isTraktConnected() && plays <= 0) continue;
                     catMap.set(`movie:${imdb}`, {
                         imdb,
                         type: "movie",
@@ -2599,6 +2625,7 @@
                     });
                 }
             }
+            state.movies = Array.from(moviesMap.values());
             const libRecent = readJSON("library_recent", null);
             const libItems = Array.isArray(libRecent?.items)
                 ? libRecent.items
@@ -6018,20 +6045,78 @@
 
     function renderShowsTab(shows = state.shows, readOnly = false, query = state.searchQuery) {
         const q = query.trim().toLowerCase();
-        const filtered = shows.filter((s) => !q || s.name.toLowerCase().includes(q));
-        const visibleShows = sortShows(readOnly ? filtered : filtered.filter((s) => !hiddenShows.has(s.imdb)));
-        const hiddenList = readOnly ? [] : sortShows(filtered.filter((s) => hiddenShows.has(s.imdb)));
+        const typeFilter = readOnly ? "series" : (state.showsTypeFilter || "all");
+        const movies = readOnly ? [] : (Array.isArray(state.movies) ? state.movies : []);
 
-        if (!visibleShows.length && !hiddenList.length) {
+        const filteredSeries = shows.filter((s) => !q || String(s.name || "").toLowerCase().includes(q));
+        const filteredMovies = movies.filter((m) => !q || String(m.name || "").toLowerCase().includes(q));
+
+        const combined =
+            typeFilter === "series"
+                ? filteredSeries
+                : typeFilter === "movie"
+                  ? filteredMovies
+                  : [...filteredSeries, ...filteredMovies];
+
+        const visibleItems = sortShows(readOnly ? combined : combined.filter((s) => !hiddenShows.has(s.imdb)));
+        const hiddenList = readOnly ? [] : sortShows(combined.filter((s) => hiddenShows.has(s.imdb)));
+
+        const filterBarHtml = !readOnly && movies.length > 0
+            ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">
+                <div class="view-seg">
+                    <button type="button" class="view-seg-btn ${typeFilter === "all" ? "active" : ""}" data-shows-type="all">All (${filteredSeries.length + filteredMovies.length})</button>
+                    <button type="button" class="view-seg-btn ${typeFilter === "series" ? "active" : ""}" data-shows-type="series">Series (${filteredSeries.length})</button>
+                    <button type="button" class="view-seg-btn ${typeFilter === "movie" ? "active" : ""}" data-shows-type="movie">Movies (${filteredMovies.length})</button>
+                </div>
+            </div>`
+            : "";
+
+        if (!visibleItems.length && !hiddenList.length) {
             return `
+                ${filterBarHtml}
                 <div class="empty">
-                    <h3>No tracked shows yet</h3>
-                    <p>Add ongoing series to your Stremio Library or connect Trakt to track every upcoming episode.</p>
+                    <h3>${q ? "No matching titles" : "No tracked shows yet"}</h3>
+                    <p>${q ? "Try another search term or switch between All, Series, and Movies." : "Add ongoing series to your Stremio Library or connect Trakt to track every upcoming episode."}</p>
                 </div>
             `;
         }
 
         const renderCard = (s, isHidden) => {
+            if (s.type === "movie") {
+                const isWatched = Boolean(s.watched || state.watchedMoviesSet.has(s.imdb));
+                const isWl = Boolean(s.inWatchlist || state.watchlistSet.has(`movie:${s.imdb}`));
+                const statusCls = isWatched ? "is-done" : "is-watching";
+                const cardStatusCls = isWatched ? "status-done" : "status-watching";
+                const pct = isWatched ? 100 : isWl ? 35 : 0;
+                const statLabel = isWatched ? "Watched · 100%" : isWl ? "Watchlist" : "";
+                return `
+                    <div class="show-card ${cardStatusCls} ${isHidden ? "hidden-card" : ""}" data-open-link="#/detail/movie/${escapeHtml(s.imdb)}">
+                        <div class="show-poster-wrap">
+                            <img class="show-poster" src="${escapeHtml(s.poster)}" loading="lazy" alt="" />
+                            <div class="show-next">MOVIE${s.year ? ` · ${escapeHtml(s.year)}` : ""}</div>
+                        </div>
+                        <div class="show-prog-track" title="${escapeHtml(statLabel || "Movie")}">
+                            <div class="show-prog-fill ${statusCls}" style="width:${pct}%"></div>
+                        </div>
+                        <div class="show-body">
+                            <div class="show-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
+                            <div class="show-sub">${escapeHtml(s.year || "Movie")}</div>
+                            <div class="show-foot">
+                                <span class="show-stat-text ${statusCls}">${escapeHtml(statLabel)}</span>
+                                ${
+                                    readOnly
+                                        ? ""
+                                        : `<span class="show-foot-acts">
+                                            <button class="mini-link" data-toggle-movie-watched="${escapeHtml(s.imdb)}" title="${isWatched ? "Remove from Trakt watched history" : "Mark movie watched on Trakt"}">${isWatched ? "Unwatch" : "Watched"}</button>
+                                            <button class="mini-link" data-toggle-hide-show="${escapeHtml(s.imdb)}">${isHidden ? "Restore" : "Hide"}</button>
+                                        </span>`
+                                }
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }
+
             const next = s.nextEpisode;
             const nextIsToday = next && diffLocalDays(next.airDate, new Date()) === 0;
             const watched = Number(s.watchedEpisodes || 0);
@@ -6092,8 +6177,9 @@
         };
 
         return `
+            ${filterBarHtml}
             <div class="shows-grid">
-                ${visibleShows.map((s) => renderCard(s, false)).join("")}
+                ${visibleItems.map((s) => renderCard(s, false)).join("")}
             </div>
             ${
                 hiddenList.length
@@ -8000,6 +8086,36 @@
                         render();
                         showToast(`Trakt sync error: ${err.message}`, "error");
                     }
+                }
+                return;
+            }
+
+            const showsTypeBtn = target.closest("[data-shows-type]");
+            if (showsTypeBtn) {
+                e.stopPropagation();
+                const tf = showsTypeBtn.getAttribute("data-shows-type");
+                if (tf === "all" || tf === "series" || tf === "movie") {
+                    state.showsTypeFilter = tf;
+                    render();
+                }
+                return;
+            }
+
+            const mvWatchBtn = target.closest("[data-toggle-movie-watched]");
+            if (mvWatchBtn) {
+                e.stopPropagation();
+                const imdb = mvWatchBtn.getAttribute("data-toggle-movie-watched");
+                if (!imdb) return;
+                if (!isTraktConnected()) {
+                    showToast("Connect Trakt first", "error");
+                    return;
+                }
+                const wasWatched = state.watchedMoviesSet.has(imdb);
+                try {
+                    await traktToggleMovieWatched(imdb, !wasWatched);
+                    showToast(!wasWatched ? "Marked movie watched on Trakt" : "Removed movie from Trakt history", "success");
+                } catch (err) {
+                    showToast(`Trakt error: ${err?.message || "Could not update movie"}`, "error");
                 }
                 return;
             }
