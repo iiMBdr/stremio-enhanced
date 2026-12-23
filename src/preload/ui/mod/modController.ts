@@ -98,6 +98,7 @@ export const modController = {
                 mpv: window.StremioEnhancedAPI.mpv,
                 shell: window.StremioEnhancedAPI.shell,
                 player: _scopedPlayer,
+                captureBackdrop: window.StremioEnhancedAPI.captureBackdrop,
                 showPrompt: (title, message, defaultValue) => window.StremioEnhancedAPI.showPrompt(${pluginBaseJson}, title, message, defaultValue)
             };
 

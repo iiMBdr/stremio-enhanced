@@ -12,8 +12,8 @@
     {
       "name": "Popup Panels",
       "author": "iiMBdr",
-      "description": "Opens Settings, Addons, and Plugins as sleek standalone popup overlays (click outside or press Esc to close) and hides Addons & Settings from the left sidebar.",
-      "version": "1.0.0",
+      "description": "Opens Settings, Addons, and Plugins as sleek standalone popup overlays with a live blurred page backdrop (click outside or press Esc to close) and hides Addons & Settings from the left sidebar.",
+      "version": "1.1.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/PopupPanels.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/PopupPanels.plugin.js",
       "default": false

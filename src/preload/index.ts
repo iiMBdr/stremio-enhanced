@@ -55,6 +55,7 @@ export const stremioEnhancedAPI = {
     ...applyThemeAPI,
     ...pluginPlayerAPI,
     ...downloadsAPI,
+    captureBackdrop: (): Promise<string> => ipcRenderer.invoke("imberio-capture-backdrop"),
 };
 
 // Patch the history methods to trigger a hashchange event when they are called
