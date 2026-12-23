@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 2.9.0
+ * @version 2.9.1
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -1155,7 +1155,10 @@
         return {
             episodes,
             shows: Array.from(showsMap.values()),
-            watchedMovies: Array.isArray(watchedMoviesRaw) ? watchedMoviesRaw : [],
+            watchedMovies: [
+                ...(Array.isArray(watchedMoviesRaw) ? watchedMoviesRaw : []),
+                ...(Array.isArray(watchlistMoviesRaw) ? watchlistMoviesRaw : []),
+            ],
             watchedSet,
             statsData,
         };
@@ -2057,6 +2060,27 @@
                         poster: `https://images.metahub.space/poster/small/${imdb}/img`,
                     });
                 }
+            }
+            const libRecent = readJSON("library_recent", null);
+            const libItems = Array.isArray(libRecent?.items)
+                ? libRecent.items
+                : libRecent?.items && typeof libRecent.items === "object"
+                  ? Object.values(libRecent.items)
+                  : [];
+            for (const it of libItems) {
+                const imdb = it?._id;
+                if (!imdb || !/^tt\d+$/i.test(imdb)) continue;
+                const type = it.type === "movie" ? "movie" : it.type === "series" ? "series" : "";
+                if (!type) continue;
+                const k = `${type}:${imdb}`;
+                if (catMap.has(k)) continue;
+                catMap.set(k, {
+                    imdb,
+                    type,
+                    title: it.name || imdb,
+                    year: it.year ? String(it.year) : "",
+                    poster: it.poster || `https://images.metahub.space/poster/small/${imdb}/img`,
+                });
             }
             state.watchedCatalog = Array.from(catMap.values()).sort((a, b) => a.title.localeCompare(b.title));
 
@@ -4330,27 +4354,51 @@
         .stats-sec-wrap .stats-hero { margin-bottom: 0; }
         .stats-sec-wrap .kpi-grid { margin-bottom: 0; }
         .stats-sec-wrap.is-arranging {
-            padding: 10px;
-            border: 1px dashed rgba(139, 92, 246, 0.55);
-            background: rgba(139, 92, 246, 0.05);
+            padding: 12px 14px;
+            margin-bottom: 10px;
+            border: 1px solid rgba(139, 92, 246, 0.35);
+            background: rgba(139, 92, 246, 0.08);
+            user-select: none;
+            touch-action: none;
+        }
+        .stats-sec-wrap.is-arranging:hover {
+            border-color: rgba(167, 139, 250, 0.65);
+            background: rgba(139, 92, 246, 0.13);
         }
         .stats-sec-wrap.is-dragging {
-            opacity: 0.45;
+            opacity: 0.92;
+            border-color: #a78bfa;
+            background: rgba(139, 92, 246, 0.24);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+            transform: scale(1.01);
         }
         .stats-sec-wrap.drag-over {
             border-style: solid;
-            border-color: #a78bfa;
-            background: rgba(139, 92, 246, 0.12);
+            border-color: #c4b5fd;
+            background: rgba(139, 92, 246, 0.16);
         }
         .stats-sec-bar {
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 10px;
-            padding: 4px 6px 10px;
+            padding: 2px 4px;
             cursor: grab;
         }
         .stats-sec-bar:active { cursor: grabbing; }
+        .stats-sec-rank {
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            background: rgba(139, 92, 246, 0.25);
+            color: #e9d5ff;
+            font-size: 11px;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-variant-numeric: tabular-nums;
+        }
         .stats-sec-label {
             display: inline-flex;
             align-items: center;
@@ -5424,15 +5472,15 @@
             combined.push(item);
         }
 
-        const displayItems = combined.slice(0, 60);
+        const displayItems = combined;
 
         return `
             <div class="modal-backdrop" data-close-picker="1">
-                <div class="modal" style="max-width:720px;width:95vw;">
+                <div class="modal" style="max-width:760px;width:95vw;">
                     <div class="modal-head">
                         <div>
                             <div class="modal-title">Add Titles to ${escapeHtml(list.name)}</div>
-                            <div class="modal-sub">Pick from your watched shows &amp; movies or search Cinemeta.</div>
+                            <div class="modal-sub">${displayItems.length} ${displayItems.length === 1 ? "title" : "titles"} shown · Search to find any show or movie on Cinemeta.</div>
                         </div>
                         <button class="circle-btn" data-close-picker="1" title="Close">${ICONS.close}</button>
                     </div>
@@ -5861,16 +5909,19 @@
 
         const body = activeOrder
             .map((id, idx) => {
-                const bar = arranging
-                    ? `<div class="stats-sec-bar">
-                        <span class="stats-sec-label">${ICONS.grip}<span>${escapeHtml(STATS_SECTION_LABELS[id] || id)}</span></span>
-                        <div class="stats-sec-btns">
-                            <button type="button" class="icon-sq" data-move-stat-sec="${id}:up" title="Move up" ${idx === 0 ? "disabled" : ""}>${ICONS.arrowUp}</button>
-                            <button type="button" class="icon-sq" data-move-stat-sec="${id}:down" title="Move down" ${idx === activeOrder.length - 1 ? "disabled" : ""}>${ICONS.arrowDown}</button>
+                if (arranging) {
+                    return `<section class="stats-sec-wrap is-arranging ${state.dragStatId === id ? "is-dragging" : ""}" data-stat-sec="${id}">
+                        <div class="stats-sec-bar">
+                            <span class="stats-sec-label">${ICONS.grip}<span class="stats-sec-rank">${idx + 1}</span><span>${escapeHtml(STATS_SECTION_LABELS[id] || id)}</span></span>
+                            <div class="stats-sec-btns">
+                                <button type="button" class="btn" style="padding:3px 9px;font-size:11px;" data-move-stat-sec="${id}:top" title="Move to top" ${idx === 0 ? "disabled" : ""}>Top</button>
+                                <button type="button" class="icon-sq" data-move-stat-sec="${id}:up" title="Move up" ${idx === 0 ? "disabled" : ""}>${ICONS.arrowUp}</button>
+                                <button type="button" class="icon-sq" data-move-stat-sec="${id}:down" title="Move down" ${idx === activeOrder.length - 1 ? "disabled" : ""}>${ICONS.arrowDown}</button>
+                            </div>
                         </div>
-                    </div>`
-                    : "";
-                return `<section class="stats-sec-wrap ${arranging ? "is-arranging" : ""}" data-stat-sec="${id}" ${arranging ? 'draggable="true"' : ""}>${bar}${sections[id]}</section>`;
+                    </section>`;
+                }
+                return `<section class="stats-sec-wrap" data-stat-sec="${id}">${sections[id]}</section>`;
             })
             .join("");
 
@@ -6276,63 +6327,83 @@
             }
         });
 
-        shadowRoot.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" && e.target && e.target.id === "tvtc-friend-trakt-input" && state.friendView) {
-                startPublicTraktLoad(state.friendView.pub, e.target.value);
+        const stopInputKeyBubble = (e) => {
+            const el = e.target;
+            if (el instanceof Element && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) {
+                if (e.key === "Escape") {
+                    if (state.pickerModal) {
+                        state.pickerModal = null;
+                        render();
+                    } else if (state.listModal) {
+                        state.listModal = null;
+                        render();
+                    }
+                    e.stopPropagation();
+                    return;
+                }
+                // Prevent Stremio's global hotkeys (e.g., Backspace -> history.back) from firing while typing in Shadow DOM inputs
+                e.stopPropagation();
+                if (e.type === "keydown" && e.key === "Enter") {
+                    if (el.id === "tvtc-friend-trakt-input" && state.friendView) {
+                        startPublicTraktLoad(state.friendView.pub, el.value);
+                    } else if (el.id === "tvtc-list-name" && state.listModal) {
+                        shadowRoot.querySelector("[data-save-list-modal]")?.click();
+                    }
+                }
             }
-        });
+        };
+        shadowRoot.addEventListener("keydown", stopInputKeyBubble);
+        shadowRoot.addEventListener("keyup", stopInputKeyBubble);
+        shadowRoot.addEventListener("keypress", stopInputKeyBubble);
 
-        shadowRoot.addEventListener("dragstart", (e) => {
-            const sec = e.target instanceof Element ? e.target.closest(".stats-sec-wrap.is-arranging") : null;
+        // Smooth pointer-based drag-and-drop for compact Stats Arrange rows
+        shadowRoot.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0 || !state.editingStatsLayout) return;
+            const target = e.target instanceof Element ? e.target : null;
+            if (!target || target.closest("button")) return;
+            const sec = target.closest(".stats-sec-wrap.is-arranging");
             if (!sec) return;
-            const id = sec.getAttribute("data-stat-sec");
-            if (!id) return;
-            state.dragStatId = id;
+            const dragId = sec.getAttribute("data-stat-sec");
+            if (!dragId) return;
+            e.preventDefault();
+            state.dragStatId = dragId;
             sec.classList.add("is-dragging");
-            if (e.dataTransfer) {
-                e.dataTransfer.effectAllowed = "move";
-                e.dataTransfer.setData("text/plain", id);
-            }
-        });
 
-        shadowRoot.addEventListener("dragend", () => {
-            state.dragStatId = null;
-            shadowRoot.querySelectorAll(".stats-sec-wrap").forEach((el) => el.classList.remove("is-dragging", "drag-over"));
-        });
-
-        shadowRoot.addEventListener("dragover", (e) => {
-            if (!state.dragStatId) return;
-            const sec = e.target instanceof Element ? e.target.closest(".stats-sec-wrap.is-arranging") : null;
-            if (!sec) return;
-            e.preventDefault();
-            shadowRoot.querySelectorAll(".stats-sec-wrap.drag-over").forEach((el) => {
-                if (el !== sec) el.classList.remove("drag-over");
-            });
-            sec.classList.add("drag-over");
-        });
-
-        shadowRoot.addEventListener("drop", (e) => {
-            if (!state.dragStatId) return;
-            const sec = e.target instanceof Element ? e.target.closest(".stats-sec-wrap.is-arranging") : null;
-            if (!sec) return;
-            e.preventDefault();
-            const targetId = sec.getAttribute("data-stat-sec");
-            const sourceId = state.dragStatId;
-            state.dragStatId = null;
-            if (!targetId || targetId === sourceId) {
+            const onMove = (ev) => {
+                if (!state.dragStatId) return;
+                const rows = Array.from(shadowRoot.querySelectorAll(".stats-sec-wrap.is-arranging"));
+                const targetRow = rows.find((row) => {
+                    const r = row.getBoundingClientRect();
+                    return ev.clientY >= r.top && ev.clientY <= r.bottom;
+                });
+                if (!targetRow) return;
+                const overId = targetRow.getAttribute("data-stat-sec");
+                if (!overId || overId === state.dragStatId) return;
+                const next = normalizeStatsOrder(prefs.statsOrder);
+                const fromIdx = next.indexOf(state.dragStatId);
+                const toIdx = next.indexOf(overId);
+                if (fromIdx === -1 || toIdx === -1) return;
+                next.splice(fromIdx, 1);
+                next.splice(toIdx, 0, state.dragStatId);
+                prefs.statsOrder = next;
+                savePrefs();
                 render();
-                return;
-            }
-            const next = normalizeStatsOrder(prefs.statsOrder);
-            const fromIdx = next.indexOf(sourceId);
-            const toIdx = next.indexOf(targetId);
-            if (fromIdx === -1 || toIdx === -1) return;
-            next.splice(fromIdx, 1);
-            next.splice(toIdx, 0, sourceId);
-            prefs.statsOrder = next;
-            savePrefs();
-            notifySnapshotUpdated();
-            render();
+            };
+
+            const onUp = () => {
+                window.removeEventListener("pointermove", onMove);
+                window.removeEventListener("pointerup", onUp);
+                window.removeEventListener("pointercancel", onUp);
+                if (state.dragStatId) {
+                    state.dragStatId = null;
+                    notifySnapshotUpdated();
+                    render();
+                }
+            };
+
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+            window.addEventListener("pointercancel", onUp);
         });
 
         shadowRoot.addEventListener("change", (e) => {
@@ -6420,6 +6491,18 @@
                 e.stopPropagation();
                 const [secId, dir] = String(moveStatBtn.getAttribute("data-move-stat-sec") || "").split(":");
                 const order = normalizeStatsOrder(prefs.statsOrder);
+                if (dir === "top") {
+                    const idx = order.indexOf(secId);
+                    if (idx > 0) {
+                        order.splice(idx, 1);
+                        order.unshift(secId);
+                        prefs.statsOrder = order;
+                        savePrefs();
+                        notifySnapshotUpdated();
+                        render();
+                    }
+                    return;
+                }
                 const visibleIds = Array.from(shadowRoot.querySelectorAll(".stats-sec-wrap")).map((el) => el.getAttribute("data-stat-sec")).filter(Boolean);
                 const vIdx = visibleIds.indexOf(secId);
                 const swapId = dir === "up" ? visibleIds[vIdx - 1] : visibleIds[vIdx + 1];
