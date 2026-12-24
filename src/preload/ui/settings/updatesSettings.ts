@@ -1,13 +1,12 @@
 import { shell } from "electron";
 import { Marked } from "marked";
-import Updater, { LatestClientRelease, UpdateRuntimeInfo, UpdateStage } from "../../../core/Updater";
+import Updater, { LatestClientRelease, UpdateStage } from "../../../core/Updater";
 import { BUILD_META, CHANNEL, CLASSES, STORAGE_KEYS, URLS } from "../../../constants";
 import Helpers from "../../../utils/Helpers";
 import { getLogger } from "../../../utils/logger";
 import { showRichAlert } from "../../../components/alert-modal/alertModal";
 import {
     applyPendingPluginUpdatesToDisk,
-    applyPluginUpdatesAndReload,
     checkInstalledPluginUpdates,
     getPendingPluginUpdates,
     onPendingPluginUpdatesChanged,
@@ -199,9 +198,8 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
         }
 
         const checkApp = isManual || localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) !== "false";
-        const [remote, runtimeInfo, pluginUpdates] = await Promise.all([
+        const [remote, pluginUpdates] = await Promise.all([
             checkApp ? Updater.fetchLatestClientRelease() : Promise.resolve(null),
-            checkApp ? Updater.getRuntimeInfo() : Promise.resolve(null),
             checkInstalledPluginUpdates(isManual),
         ]);
 
@@ -243,7 +241,7 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
             return true;
         }
 
-        mountNavbarUpdateBadge(remote, currentVersion, runtimeInfo, isManual);
+        mountNavbarUpdateBadge(remote, currentVersion, isManual);
         return true;
     } catch (err) {
         logger.error(`Error checking for client updates: ${(err as Error).message}`);
@@ -268,7 +266,6 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
 interface NavbarUpdateState {
     release: LatestClientRelease;
     currentVersion: string;
-    runtimeInfo: UpdateRuntimeInfo | null;
     drawerOpen: boolean;
     stage: "idle" | UpdateStage | "error";
     pct: number;
@@ -478,17 +475,6 @@ function getUpdateDrawerShadowStyles(): string {
             font-size: 11.5px;
             font-weight: 700;
         }
-        .fast-chip {
-            display: inline-flex;
-            align-items: center;
-            padding: 2px 8px;
-            border-radius: 99px;
-            background: rgba(34, 197, 94, 0.14);
-            border: 1px solid rgba(52, 211, 153, 0.35);
-            color: #6ee7b7;
-            font-size: 10.5px;
-            font-weight: 700;
-        }
         .close {
             width: 32px;
             height: 32px;
@@ -674,21 +660,6 @@ function getUpdateDrawerShadowStyles(): string {
             opacity: 0.6;
             cursor: default;
         }
-        .btn.ghost {
-            flex: 0 0 auto;
-            padding: 0 16px;
-            background: rgba(255, 255, 255, 0.06);
-            border-color: rgba(255, 255, 255, 0.12);
-            color: rgba(255, 255, 255, 0.86);
-            font-size: 12.5px;
-            font-weight: 600;
-            box-shadow: none;
-        }
-        .btn.ghost:hover:not(:disabled) {
-            background: rgba(255, 255, 255, 0.12);
-            border-color: rgba(255, 255, 255, 0.22);
-            color: #ffffff;
-        }
     `;
 }
 
@@ -753,14 +724,6 @@ function renderNavbarUpdateUI(): void {
         return;
     }
 
-    const isFast = Updater.canUseFastAsarUpdate(st.release, st.runtimeInfo);
-    const fastSizeText = st.release.asar
-        ? st.release.asar.size < 1024 * 1024
-            ? `${Math.max(1, Math.round(st.release.asar.size / 1024))} KB`
-            : `${(st.release.asar.size / 1024 / 1024).toFixed(1)} MB`
-        : "";
-    const fastLabel = isFast && fastSizeText ? `⚡ Fast Update · ${fastSizeText}` : "";
-
     const btnLabel =
         st.stage === "finding"
             ? "Preparing update…"
@@ -774,9 +737,7 @@ function renderNavbarUpdateUI(): void {
                     ? "Restarting…"
                     : st.stage === "error"
                       ? "Retry Update"
-                      : pluginCount > 0
-                        ? `Update All (+${pluginCount} ${pluginCount === 1 ? "Plugin" : "Plugins"}) & Restart`
-                        : "Update & Restart";
+                      : "Update & Restart";
 
     let host = oldHost;
     const isNewHost = !host;
@@ -788,7 +749,7 @@ function renderNavbarUpdateUI(): void {
     const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
     const prevScroll = shadow.querySelector<HTMLElement>(".notes")?.scrollTop ?? 0;
 
-    const renderKey = `${st.release.version}|${st.release.tagName || ""}|${fastLabel}|${pendingPlugins.map((p) => `${p.fileName}@${p.newVersion}`).join(",")}`;
+    const renderKey = `${st.release.version}|${st.release.tagName || ""}|${pendingPlugins.map((p) => `${p.fileName}@${p.newVersion}`).join(",")}`;
     if (isNewHost || !shadow.querySelector(".drawer") || st.renderedKey !== renderKey) {
         st.renderedKey = renderKey;
         const pluginsSectionHtml = pluginCount > 0
@@ -828,7 +789,6 @@ function renderNavbarUpdateUI(): void {
                                 <span>v${escapeHtml(st.currentVersion)}</span>
                                 <span>→</span>
                                 <span class="ver-pill">v${escapeHtml(st.release.version)}</span>
-                                ${fastLabel ? `<span class="fast-chip">${escapeHtml(fastLabel)}</span>` : ""}
                             </div>
                         </div>
                     </div>
@@ -841,8 +801,6 @@ function renderNavbarUpdateUI(): void {
                 <div class="notes">${st.release.body ? renderPatchNotesMarkdown(st.release.body) : `<p>A new version of ${escapeHtml(CHANNEL.appName)} is ready to install.</p>`}</div>
                 <div class="foot">
                     <button type="button" class="btn" id="upd-start-btn" data-upd-start="1"></button>
-                    ${pluginCount > 0 ? `<button type="button" class="btn ghost" id="upd-plugins-only-btn" data-upd-plugins-only="1">Plugins Only</button>` : ""}
-                    <button type="button" class="btn ghost" data-upd-open="1">Release</button>
                 </div>
             </div>
         `;
@@ -852,18 +810,9 @@ function renderNavbarUpdateUI(): void {
             navUpdateState.drawerOpen = false;
             renderNavbarUpdateUI();
         });
-        shadow.querySelector("[data-upd-open]")?.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (navUpdateState) openExternalUrl(navUpdateState.release.releaseUrl);
-        });
         shadow.querySelector("[data-upd-start]")?.addEventListener("click", (e) => {
             e.stopPropagation();
             void startBackgroundClientUpdate();
-        });
-        shadow.querySelector("[data-upd-plugins-only]")?.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (navUpdateState && isBusyStage(navUpdateState.stage)) return;
-            void applyPluginUpdatesAndReload();
         });
     }
 
@@ -888,10 +837,6 @@ function renderNavbarUpdateUI(): void {
     if (startBtn) {
         startBtn.disabled = busy;
         startBtn.textContent = btnLabel;
-    }
-    const pluginsOnlyBtn = shadow.getElementById("upd-plugins-only-btn") as HTMLButtonElement | null;
-    if (pluginsOnlyBtn) {
-        pluginsOnlyBtn.disabled = busy;
     }
     const notesEl = shadow.querySelector<HTMLElement>(".notes");
     if (notesEl) notesEl.scrollTop = prevScroll;
@@ -941,7 +886,6 @@ async function startBackgroundClientUpdate(): Promise<void> {
 function mountNavbarUpdateBadge(
     release: LatestClientRelease,
     currentVersion: string,
-    runtimeInfo: UpdateRuntimeInfo | null,
     openDrawerNow: boolean
 ): void {
     const prevStage = navUpdateState?.stage || "idle";
@@ -949,7 +893,6 @@ function mountNavbarUpdateBadge(
     navUpdateState = {
         release,
         currentVersion,
-        runtimeInfo,
         drawerOpen: openDrawerNow || Boolean(navUpdateState?.drawerOpen),
         stage: keepProgress ? prevStage : "idle",
         pct: keepProgress ? navUpdateState?.pct || 0 : 0,

@@ -627,7 +627,7 @@ class Updater {
         };
 
         try {
-            onProgress?.(0, "finding", "Checking fastest update path…");
+            onProgress?.(0, "finding", "Preparing update…");
             const runtimeInfo = await this.getRuntimeInfo();
             const currentVersion = this.getCurrentVersion();
             const stamp = Date.now();
@@ -639,12 +639,12 @@ class Updater {
                 cleanupFiles.push(gzPath, stagedPath);
 
                 try {
-                    const sizeMb = (release.asar.size / 1024 / 1024).toFixed(1);
-                    this.logger.info(`Downloading fast delta app.asar (${sizeMb} MB) from ${release.asar.url}`);
-                    onProgress?.(0, "downloading", `Fast update (${sizeMb} MB)…`);
+                    const sizeKb = Math.max(1, Math.round(release.asar.size / 1024));
+                    this.logger.info(`Downloading app.asar (${sizeKb} KB) from ${release.asar.url}`);
+                    onProgress?.(0, "downloading", "Downloading update…");
 
                     const dl = await this.streamDownloadToFile(release.asar.url, gzPath, (pct) => {
-                        onProgress?.(Math.min(82, Math.round(pct * 0.82)), "downloading", `Fast update (${sizeMb} MB)…`);
+                        onProgress?.(Math.min(82, Math.round(pct * 0.82)), "downloading", "Downloading update…");
                     });
                     if (dl.sha256.toLowerCase() !== release.asar.sha256.toLowerCase()) {
                         throw new Error("Compressed app.asar checksum mismatch");
