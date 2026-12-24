@@ -1,5 +1,5 @@
 import { dirname, join } from "path";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { spawn } from "child_process";
@@ -269,7 +269,7 @@ async function createWindow() {
 }
 
 async function clearCacheIfBuildChanged(dataPath: string): Promise<void> {
-    const markerPath = join(dataPath, "last-launched-build.txt");
+    const markerPath = join(dataPath, `last-launched-build${CHANNEL.channelSuffix}.txt`);
     const currentKey = `${BUILD_META.channel}|${BUILD_META.version}|${BUILD_META.tag}|${BUILD_META.commitSha}`;
     try {
         const previousKey = existsSync(markerPath) ? readFileSync(markerPath, "utf8").trim() : "";
@@ -361,6 +361,25 @@ app.on("ready", async () => {
         }
         if (!existsSync(Properties.pluginsPath)) {
             mkdirSync(Properties.pluginsPath, { recursive: true });
+            // On first beta launch, seed plugins-beta from existing stable plugins & plugin settings
+            if (CHANNEL.isBeta) {
+                const stablePluginsDir = join(basePath, "plugins");
+                if (existsSync(stablePluginsDir)) {
+                    for (const file of readdirSync(stablePluginsDir)) {
+                        if (!file.endsWith(".plugin.js") && !file.endsWith(".plugin.json")) continue;
+                        const src = join(stablePluginsDir, file);
+                        const dst = join(Properties.pluginsPath, file);
+                        try {
+                            if (statSync(src).isFile() && !existsSync(dst)) {
+                                copyFileSync(src, dst);
+                            }
+                        } catch {
+                            // ignore individual copy error
+                        }
+                    }
+                    logger.info("Seeded beta plugins folder from existing stable plugins.");
+                }
+            }
         }
     } catch (err) {
         logger.error("Failed to create necessary directories: " + err);
@@ -674,7 +693,7 @@ function launchWindowsUpdateJob(payload: ApplyUpdatePayload): { started: boolean
         targetAsarPath,
         stagedFilePath: filePath,
         expectedSize: payload.expectedSize || stat.size,
-        resultPath: join(userDataPath, "update-result.json"),
+        resultPath: join(userDataPath, `update-result${CHANNEL.channelSuffix}.json`),
         logPath: join(tmpdir(), "imberio-updater.log"),
         vbsPath,
         fromVersion: payload.fromVersion || BUILD_META.version,
@@ -730,7 +749,7 @@ ipcMain.handle(IPC_CHANNELS.UPDATE_GET_RUNTIME_INFO, () => {
 });
 
 ipcMain.handle(IPC_CHANNELS.UPDATE_GET_LAST_RESULT, () => {
-    const resultPath = join(userDataPath, "update-result.json");
+    const resultPath = join(userDataPath, `update-result${CHANNEL.channelSuffix}.json`);
     if (!existsSync(resultPath)) return null;
     try {
         const raw = readFileSync(resultPath, "utf8").replace(/^\uFEFF/, "");

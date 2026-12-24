@@ -18,6 +18,8 @@ export interface ChannelConfig {
     isBeta: boolean;
     appName: string;
     userDataName: string;
+    pluginsDirName: string;
+    channelSuffix: string;
     branch: string;
     repoSlug: string;
     manifestUrl: string;
@@ -101,7 +103,11 @@ export const CHANNEL: ChannelConfig = {
     id: BUILD_META.channel,
     isBeta,
     appName: isBeta ? "iMBerio Beta" : "iMBerio",
-    userDataName: isBeta ? "stremio-enhanced-beta" : "stremio-enhanced",
+    // Share the Chromium userData profile with stable so Stremio login, Trakt, Watch Together
+    // friends, themes, and streaming server carry over with zero re-login; beta plugins stay isolated.
+    userDataName: "stremio-enhanced",
+    pluginsDirName: isBeta ? "plugins-beta" : "plugins",
+    channelSuffix: isBeta ? "-beta" : "",
     branch,
     repoSlug: REPO_SLUG,
     manifestUrl: isBeta
