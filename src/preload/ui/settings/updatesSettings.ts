@@ -1,14 +1,29 @@
 import { shell } from "electron";
 import { Marked } from "marked";
-import Updater, { LatestClientRelease } from "../../../core/Updater";
-import { CLASSES, STORAGE_KEYS, URLS } from "../../../constants";
+import Updater, { LatestClientRelease, UpdateRuntimeInfo, UpdateStage } from "../../../core/Updater";
+import { BUILD_META, CHANNEL, CLASSES, STORAGE_KEYS, URLS } from "../../../constants";
 import Helpers from "../../../utils/Helpers";
 import { getLogger } from "../../../utils/logger";
 import { showRichAlert } from "../../../components/alert-modal/alertModal";
+import {
+    applyPendingPluginUpdatesToDisk,
+    applyPluginUpdatesAndReload,
+    checkInstalledPluginUpdates,
+    getPendingPluginUpdates,
+    onPendingPluginUpdatesChanged,
+    setUnifiedAppUpdateActive,
+} from "../mod/pluginUpdateBadge";
+import { syncMissingDefaultHubPlugins } from "../../setup/initialization";
+import { findVisibleNavbarAnchor, isMountedInAnchor, onNavbarChange } from "../updates/navbarAnchor";
 
 const logger = getLogger("UpdatesSettings");
 
+const PERIODIC_CHECK_MS = 10 * 60 * 1000;
+const FOCUS_RECHECK_MIN_MS = 5 * 60 * 1000;
+
 let clientUpdateCheckInProgress = false;
+let autoLoopStarted = false;
+let lastUnifiedCheckAt = 0;
 
 function escapeHtml(text: string): string {
     return text
@@ -31,9 +46,9 @@ function openExternalUrl(url: string): void {
     }
 }
 
-function showToast(id: string, title: string, message: string, status: "success" | "fail" | "info"): void {
+function showToast(id: string, title: string, message: string, status: "success" | "fail" | "info", timeoutMs = 4500): void {
     document.getElementById(id)?.remove();
-    void Helpers.createToast(id, title, message, status, 4000);
+    void Helpers.createToast(id, title, message, status, timeoutMs);
 }
 
 function sanitizeUrl(raw?: string | null): string | null {
@@ -83,18 +98,26 @@ function renderClientVersionInfo(): void {
     if (!clientVersionInfo) return;
 
     const currentVer = Updater.getCurrentVersion();
+    const channelTag = CHANNEL.isBeta
+        ? `<span style="padding:2px 7px;border-radius:999px;background:rgba(245,158,11,0.18);border:1px solid rgba(251,191,36,0.42);color:#fcd34d;font-size:0.74rem;font-weight:700;margin-left:6px;">BETA</span>`
+        : "";
+    const buildSuffix = BUILD_META.buildNumber > 0 ? ` <span style="opacity:0.65;">(build #${BUILD_META.buildNumber})</span>` : "";
     const latest = Updater.getLatestClientRelease();
     if (!latest) {
-        clientVersionInfo.innerHTML = `<span style="color: #ddd; font-weight: 600;">Installed Version:</span> v${escapeHtml(currentVer)}`;
+        clientVersionInfo.innerHTML = `<span style="color: #ddd; font-weight: 600;">Installed Version:</span> v${escapeHtml(currentVer)}${buildSuffix}${channelTag}`;
         if (patchNotesContainer) patchNotesContainer.style.display = "none";
         return;
     }
 
-    const hasUpdate = Helpers.isNewerVersion(latest.version, currentVer);
+    const hasUpdate = Updater.isReleaseNewer(latest);
+    const pendingPlugins = getPendingPluginUpdates();
+    const pluginSuffix = pendingPlugins.length > 0
+        ? ` &bull; <span style="color:#6ee7b7;font-weight:600;">${pendingPlugins.length} plugin ${pendingPlugins.length === 1 ? "update" : "updates"}</span>`
+        : "";
     const badge = hasUpdate
         ? `<span style="color: #fcc419; font-weight: 600;">● Update available: v${escapeHtml(latest.version)}</span>`
         : `<span style="color: #51cf66;">● Up to date (v${escapeHtml(latest.version)})</span>`;
-    clientVersionInfo.innerHTML = `<span style="color: #ddd; font-weight: 600;">Installed Version:</span> v${escapeHtml(currentVer)} &bull; ${badge}`;
+    clientVersionInfo.innerHTML = `<span style="color: #ddd; font-weight: 600;">Installed Version:</span> v${escapeHtml(currentVer)}${buildSuffix}${channelTag} &bull; ${badge}${pluginSuffix}`;
 
     if (patchNotesContainer) {
         if (latest.body && latest.body.trim()) {
@@ -146,11 +169,12 @@ export async function showPatchNotesModal(release?: LatestClientRelease | null):
 }
 
 /**
- * Check if a newer version of Stremio Enhanced is available on GitHub.
+ * Checks BOTH client release and installed plugin updates in parallel.
  */
 export async function checkClientUpdate(isManual = false): Promise<boolean> {
     if (clientUpdateCheckInProgress) return false;
     clientUpdateCheckInProgress = true;
+    lastUnifiedCheckAt = Date.now();
 
     const checkBtn = document.getElementById("checkclientupdatesBtn");
     if (checkBtn) {
@@ -162,20 +186,30 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
         const currentVersion = Updater.getCurrentVersion();
 
         if (process.env.FLATPAK_ID) {
+            await checkInstalledPluginUpdates(isManual);
             if (isManual) {
                 await showRichAlert(
                     "info",
                     "Managed by Flatpak",
-                    `<div>You're running iMBerio <strong>v${escapeHtml(currentVersion)}</strong> as a Flatpak.</div><div style="margin-top:8px;color:rgba(255,255,255,0.75);">Updates are delivered through your software center.</div>`,
+                    `<div>You're running ${escapeHtml(CHANNEL.appName)} <strong>v${escapeHtml(currentVersion)}</strong> as a Flatpak.</div><div style="margin-top:8px;color:rgba(255,255,255,0.75);">Updates are delivered through your software center.</div>`,
                     ["OK"]
                 );
             }
             return false;
         }
 
-        const skippedVersion = localStorage.getItem(STORAGE_KEYS.SKIPPED_CLIENT_VERSION);
-        const remote = await Updater.fetchLatestClientRelease();
+        const checkApp = isManual || localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) !== "false";
+        const [remote, runtimeInfo, pluginUpdates] = await Promise.all([
+            checkApp ? Updater.fetchLatestClientRelease() : Promise.resolve(null),
+            checkApp ? Updater.getRuntimeInfo() : Promise.resolve(null),
+            checkInstalledPluginUpdates(isManual),
+        ]);
+
         renderClientVersionInfo();
+
+        if (!checkApp) {
+            return pluginUpdates.length > 0;
+        }
 
         if (!remote) {
             if (isManual) {
@@ -186,28 +220,30 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
                     "fail"
                 );
             }
-            return false;
+            return pluginUpdates.length > 0;
         }
 
-        const hasUpdate = Helpers.isNewerVersion(remote.version, currentVersion);
+        const hasUpdate = Updater.isReleaseNewer(remote);
         if (!hasUpdate) {
-            if (isManual) {
-                showToast(
-                    "client-up-to-date",
-                    "Client Up to Date",
-                    `You are running the latest version (v${currentVersion}).`,
-                    "info"
-                );
+            if (navUpdateState && !isBusyStage(navUpdateState.stage)) {
+                clearNavbarUpdateBadge();
             }
-            return false;
+            if (isManual) {
+                const msg = pluginUpdates.length > 0
+                    ? `App is up to date (v${currentVersion}), and ${pluginUpdates.length} plugin ${pluginUpdates.length === 1 ? "update is" : "updates are"} ready.`
+                    : `You are running the latest ${CHANNEL.id} version (v${currentVersion}) and all plugins are up to date.`;
+                showToast("client-up-to-date", "Up to Date", msg, "info");
+            }
+            return pluginUpdates.length > 0;
         }
 
+        const skippedVersion = localStorage.getItem(STORAGE_KEYS.SKIPPED_CLIENT_VERSION);
         if (!isManual && skippedVersion === remote.version) {
             logger.info(`Skipping v${remote.version} (marked as skipped by user).`);
             return true;
         }
 
-        mountNavbarUpdateBadge(remote, currentVersion, isManual);
+        mountNavbarUpdateBadge(remote, currentVersion, runtimeInfo, isManual);
         return true;
     } catch (err) {
         logger.error(`Error checking for client updates: ${(err as Error).message}`);
@@ -224,7 +260,7 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
         clientUpdateCheckInProgress = false;
         if (checkBtn) {
             checkBtn.style.pointerEvents = "";
-            checkBtn.textContent = "Check for Client Updates";
+            checkBtn.textContent = "Check for Updates";
         }
     }
 }
@@ -232,16 +268,31 @@ export async function checkClientUpdate(isManual = false): Promise<boolean> {
 interface NavbarUpdateState {
     release: LatestClientRelease;
     currentVersion: string;
+    runtimeInfo: UpdateRuntimeInfo | null;
     drawerOpen: boolean;
-    stage: "idle" | "finding" | "downloading" | "installing" | "error";
+    stage: "idle" | UpdateStage | "error";
     pct: number;
+    detail: string;
     errorMsg: string;
+    renderedKey: string;
+}
+
+function isBusyStage(stage: NavbarUpdateState["stage"]): boolean {
+    return stage === "finding" || stage === "downloading" || stage === "verifying" || stage === "plugins" || stage === "installing";
 }
 
 let navUpdateState: NavbarUpdateState | null = null;
 let navUpdateObserverStarted = false;
 
 const UPD_DRAWER_HOST_ID = "imberio-update-drawer-host";
+const UPD_PILL_WRAP_ID = "imberio-update-pill-wrap";
+
+function clearNavbarUpdateBadge(): void {
+    navUpdateState = null;
+    document.getElementById(UPD_PILL_WRAP_ID)?.remove();
+    document.getElementById(UPD_DRAWER_HOST_ID)?.remove();
+    setUnifiedAppUpdateActive(false);
+}
 
 function ensureNavbarUpdateStyles(): void {
     if (document.getElementById("imberio-update-drawer-css")) return;
@@ -306,6 +357,16 @@ function ensureNavbarUpdateStyles(): void {
             box-shadow: 0 0 6px rgba(52, 211, 153, 0.8);
             flex: none;
         }
+        .imberio-upd-extra {
+            padding: 2px 6px;
+            border-radius: 99px;
+            background: rgba(34, 197, 94, 0.22);
+            border: 1px solid rgba(52, 211, 153, 0.45);
+            color: #6ee7b7;
+            font-size: 10.5px;
+            font-weight: 800;
+            line-height: 1.1;
+        }
     `;
     document.head.appendChild(style);
 }
@@ -330,8 +391,8 @@ function getUpdateDrawerShadowStyles(): string {
             to { opacity: 1; transform: translateY(0) scale(1); }
         }
         .drawer {
-            width: min(440px, calc(100vw - 32px));
-            max-height: min(74vh, 560px);
+            width: min(450px, calc(100vw - 32px));
+            max-height: min(76vh, 600px);
             display: flex;
             flex-direction: column;
             border-radius: 18px;
@@ -374,6 +435,12 @@ function getUpdateDrawerShadowStyles(): string {
             justify-content: center;
             flex: 0 0 auto;
         }
+        .title-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
         .title {
             font-size: 15.5px;
             font-weight: 700;
@@ -381,10 +448,21 @@ function getUpdateDrawerShadowStyles(): string {
             letter-spacing: -0.015em;
             line-height: 1.25;
         }
+        .ch-chip {
+            padding: 2px 7px;
+            border-radius: 99px;
+            background: rgba(245, 158, 11, 0.16);
+            border: 1px solid rgba(251, 191, 36, 0.42);
+            color: #fcd34d;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.05em;
+        }
         .ver-row {
             margin-top: 5px;
             display: flex;
             align-items: center;
+            flex-wrap: wrap;
             gap: 7px;
             font-size: 12px;
             color: rgba(255, 255, 255, 0.55);
@@ -398,6 +476,17 @@ function getUpdateDrawerShadowStyles(): string {
             border: 1px solid rgba(123, 91, 245, 0.4);
             color: #ddd6fe;
             font-size: 11.5px;
+            font-weight: 700;
+        }
+        .fast-chip {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 8px;
+            border-radius: 99px;
+            background: rgba(34, 197, 94, 0.14);
+            border: 1px solid rgba(52, 211, 153, 0.35);
+            color: #6ee7b7;
+            font-size: 10.5px;
             font-weight: 700;
         }
         .close {
@@ -455,11 +544,50 @@ function getUpdateDrawerShadowStyles(): string {
             font-size: 12.5px;
             line-height: 1.45;
         }
+        .plugins-box {
+            margin: 14px 22px 0;
+            padding: 12px 14px;
+            border-radius: 12px;
+            background: rgba(34, 197, 94, 0.08);
+            border: 1px solid rgba(52, 211, 153, 0.26);
+        }
+        .plugins-box-hd {
+            font-size: 11px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.07em;
+            color: #6ee7b7;
+            margin-bottom: 8px;
+        }
+        .plugin-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 12.5px;
+            padding: 4px 0;
+        }
+        .plugin-row-name {
+            color: #ffffff;
+            font-weight: 600;
+        }
+        .plugin-row-ver {
+            color: #a7f3d0;
+            font-size: 11.5px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+        .plugin-row-note {
+            font-size: 11.5px;
+            color: rgba(226, 224, 240, 0.72);
+            margin: 2px 0 6px;
+            line-height: 1.4;
+        }
         .notes {
             flex: 1 1 auto;
             min-height: 0;
             overflow-y: auto;
-            padding: 18px 22px 20px;
+            padding: 16px 22px 20px;
             font-size: 13px;
             line-height: 1.6;
             color: rgba(235, 234, 244, 0.82);
@@ -548,15 +676,15 @@ function getUpdateDrawerShadowStyles(): string {
         }
         .btn.ghost {
             flex: 0 0 auto;
-            padding: 0 18px;
+            padding: 0 16px;
             background: rgba(255, 255, 255, 0.06);
             border-color: rgba(255, 255, 255, 0.12);
             color: rgba(255, 255, 255, 0.86);
-            font-size: 13px;
+            font-size: 12.5px;
             font-weight: 600;
             box-shadow: none;
         }
-        .btn.ghost:hover {
+        .btn.ghost:hover:not(:disabled) {
             background: rgba(255, 255, 255, 0.12);
             border-color: rgba(255, 255, 255, 0.22);
             color: #ffffff;
@@ -569,40 +697,46 @@ function renderNavbarUpdateUI(): void {
     ensureNavbarUpdateStyles();
 
     const st = navUpdateState;
+    const pendingPlugins = getPendingPluginUpdates();
+    const pluginCount = pendingPlugins.length;
+    const busy = isBusyStage(st.stage);
+
     const pillText =
         st.stage === "finding"
             ? "Preparing…"
             : st.stage === "downloading"
               ? `Updating ${st.pct}%`
-              : st.stage === "installing"
-                ? "Restarting…"
-                : `Update v${st.release.version}`;
+              : st.stage === "verifying"
+                ? "Verifying…"
+                : st.stage === "plugins"
+                  ? "Updating plugins…"
+                  : st.stage === "installing"
+                    ? "Restarting…"
+                    : `Update v${st.release.version}`;
 
-    // Find top-right navbar button anchor (account/profile menu button)
-    let pillWrap = document.getElementById("imberio-update-pill-wrap");
-    if (!pillWrap || !pillWrap.isConnected) {
-        const anchor =
-            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"] [class*="buttons-container"]') ||
-            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"] [class*="menu-button-container"]')?.parentElement ||
-            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"]');
-        if (anchor) {
+    const anchor = findVisibleNavbarAnchor();
+    let pillWrap = document.getElementById(UPD_PILL_WRAP_ID);
+    if (anchor) {
+        if (!pillWrap) {
             pillWrap = document.createElement("div");
-            pillWrap.id = "imberio-update-pill-wrap";
+            pillWrap.id = UPD_PILL_WRAP_ID;
             pillWrap.className = "imberio-upd-wrap";
-            const firstRightBtn = anchor.firstElementChild;
-            if (firstRightBtn) anchor.insertBefore(pillWrap, firstRightBtn);
+        }
+        if (!isMountedInAnchor(pillWrap, anchor)) {
+            if (anchor.firstElementChild) anchor.insertBefore(pillWrap, anchor.firstElementChild);
             else anchor.appendChild(pillWrap);
         }
     }
 
     if (pillWrap) {
-        const fillWidth = st.stage === "downloading" ? st.pct : st.stage === "installing" ? 100 : 0;
+        const fillWidth = busy ? Math.max(st.pct, st.stage === "installing" ? 100 : 6) : 0;
         pillWrap.innerHTML = `
             <button type="button" id="imberio-update-pill" class="imberio-upd-pill">
                 <div class="imberio-upd-pill-fill" style="width:${fillWidth}%"></div>
                 <span class="imberio-upd-dot"></span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 <span>${escapeHtml(pillText)}</span>
+                ${pluginCount > 0 && !busy ? `<span class="imberio-upd-extra">+${pluginCount}</span>` : ""}
             </button>
         `;
         pillWrap.querySelector("#imberio-update-pill")?.addEventListener("click", (e) => {
@@ -619,17 +753,27 @@ function renderNavbarUpdateUI(): void {
         return;
     }
 
-    const busy = st.stage === "finding" || st.stage === "downloading" || st.stage === "installing";
+    const isFast = Updater.canUseFastAsarUpdate(st.release, st.runtimeInfo);
+    const fastLabel = isFast && st.release.asar
+        ? `⚡ Fast Update · ${(st.release.asar.size / 1024 / 1024).toFixed(1)} MB`
+        : "";
+
     const btnLabel =
         st.stage === "finding"
             ? "Preparing update…"
             : st.stage === "downloading"
               ? `Downloading (${st.pct}%)`
-              : st.stage === "installing"
-                ? "Installing & restarting…"
-                : st.stage === "error"
-                  ? "Retry Update"
-                  : "Update Now";
+              : st.stage === "verifying"
+                ? "Verifying checksum…"
+                : st.stage === "plugins"
+                  ? "Updating plugins…"
+                  : st.stage === "installing"
+                    ? "Restarting…"
+                    : st.stage === "error"
+                      ? "Retry Update"
+                      : pluginCount > 0
+                        ? `Update All (+${pluginCount} ${pluginCount === 1 ? "Plugin" : "Plugins"}) & Restart`
+                        : "Update & Restart";
 
     let host = oldHost;
     const isNewHost = !host;
@@ -641,7 +785,29 @@ function renderNavbarUpdateUI(): void {
     const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
     const prevScroll = shadow.querySelector<HTMLElement>(".notes")?.scrollTop ?? 0;
 
-    if (isNewHost || !shadow.querySelector(".drawer")) {
+    const renderKey = `${st.release.version}|${st.release.tagName || ""}|${fastLabel}|${pendingPlugins.map((p) => `${p.fileName}@${p.newVersion}`).join(",")}`;
+    if (isNewHost || !shadow.querySelector(".drawer") || st.renderedKey !== renderKey) {
+        st.renderedKey = renderKey;
+        const pluginsSectionHtml = pluginCount > 0
+            ? `
+                <div class="plugins-box">
+                    <div class="plugins-box-hd">Included Plugin ${pluginCount === 1 ? "Update" : "Updates"} (${pluginCount})</div>
+                    ${pendingPlugins
+                        .map((p) => {
+                            const note = (p.changelog || "").split(/\s*;\s*/).map((s) => s.trim()).filter(Boolean)[0] || "";
+                            return `
+                                <div class="plugin-row">
+                                    <span class="plugin-row-name">${escapeHtml(p.name)}</span>
+                                    <span class="plugin-row-ver">v${escapeHtml(p.currentVersion)} → v${escapeHtml(p.newVersion)}</span>
+                                </div>
+                                ${note ? `<div class="plugin-row-note">${escapeHtml(note)}</div>` : ""}
+                            `;
+                        })
+                        .join("")}
+                </div>
+            `
+            : "";
+
         shadow.innerHTML = `
             <style>${getUpdateDrawerShadowStyles()}</style>
             <div class="drawer">
@@ -651,11 +817,15 @@ function renderNavbarUpdateUI(): void {
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                         </div>
                         <div>
-                            <div class="title">iMBerio Update Available</div>
+                            <div class="title-row">
+                                <span class="title">${escapeHtml(CHANNEL.appName)} Update</span>
+                                ${CHANNEL.isBeta ? `<span class="ch-chip">BETA</span>` : ""}
+                            </div>
                             <div class="ver-row">
                                 <span>v${escapeHtml(st.currentVersion)}</span>
                                 <span>→</span>
                                 <span class="ver-pill">v${escapeHtml(st.release.version)}</span>
+                                ${fastLabel ? `<span class="fast-chip">${escapeHtml(fastLabel)}</span>` : ""}
                             </div>
                         </div>
                     </div>
@@ -664,9 +834,11 @@ function renderNavbarUpdateUI(): void {
                     </button>
                 </div>
                 <div id="upd-status-slot"></div>
-                <div class="notes">${st.release.body ? renderPatchNotesMarkdown(st.release.body) : "<p>A new version of iMBerio is ready to install.</p>"}</div>
+                ${pluginsSectionHtml}
+                <div class="notes">${st.release.body ? renderPatchNotesMarkdown(st.release.body) : `<p>A new version of ${escapeHtml(CHANNEL.appName)} is ready to install.</p>`}</div>
                 <div class="foot">
                     <button type="button" class="btn" id="upd-start-btn" data-upd-start="1"></button>
+                    ${pluginCount > 0 ? `<button type="button" class="btn ghost" id="upd-plugins-only-btn" data-upd-plugins-only="1">Plugins Only</button>` : ""}
                     <button type="button" class="btn ghost" data-upd-open="1">Release</button>
                 </div>
             </div>
@@ -679,11 +851,16 @@ function renderNavbarUpdateUI(): void {
         });
         shadow.querySelector("[data-upd-open]")?.addEventListener("click", (e) => {
             e.stopPropagation();
-            openExternalUrl(st.release.releaseUrl);
+            if (navUpdateState) openExternalUrl(navUpdateState.release.releaseUrl);
         });
         shadow.querySelector("[data-upd-start]")?.addEventListener("click", (e) => {
             e.stopPropagation();
             void startBackgroundClientUpdate();
+        });
+        shadow.querySelector("[data-upd-plugins-only]")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (navUpdateState && isBusyStage(navUpdateState.stage)) return;
+            void applyPluginUpdatesAndReload();
         });
     }
 
@@ -695,7 +872,7 @@ function renderNavbarUpdateUI(): void {
                     ? `<div class="prog">
                         <div class="prog-track"><div class="prog-bar" style="width:${st.stage === "installing" ? 100 : st.pct}%"></div></div>
                         <div class="prog-lbl">
-                            <span>${st.stage === "installing" ? "Closing & installing update…" : "Downloading… you can keep browsing"}</span>
+                            <span>${escapeHtml(st.detail || (st.stage === "installing" ? "Applying & restarting…" : "Downloading… you can keep browsing"))}</span>
                             <span>${st.stage === "installing" ? "100%" : `${st.pct}%`}</span>
                         </div>
                     </div>`
@@ -709,24 +886,46 @@ function renderNavbarUpdateUI(): void {
         startBtn.disabled = busy;
         startBtn.textContent = btnLabel;
     }
+    const pluginsOnlyBtn = shadow.getElementById("upd-plugins-only-btn") as HTMLButtonElement | null;
+    if (pluginsOnlyBtn) {
+        pluginsOnlyBtn.disabled = busy;
+    }
     const notesEl = shadow.querySelector<HTMLElement>(".notes");
     if (notesEl) notesEl.scrollTop = prevScroll;
 }
 
 async function startBackgroundClientUpdate(): Promise<void> {
     if (!navUpdateState) return;
-    if (navUpdateState.stage === "finding" || navUpdateState.stage === "downloading" || navUpdateState.stage === "installing") return;
+    if (isBusyStage(navUpdateState.stage)) return;
     navUpdateState.stage = "finding";
     navUpdateState.pct = 0;
+    navUpdateState.detail = "Checking update payload…";
     navUpdateState.errorMsg = "";
     renderNavbarUpdateUI();
 
+    // Refresh plugin updates in parallel while the app payload downloads so any
+    // newly pushed plugin updates ship in the exact same single restart.
+    const latestPluginsPromise = checkInstalledPluginUpdates(true).catch(() => getPendingPluginUpdates());
+
     try {
-        await Updater.downloadAndAutoInstall(navUpdateState.release.assets, (pct, stage) => {
-            if (!navUpdateState) return;
-            navUpdateState.pct = pct;
-            navUpdateState.stage = stage;
-            renderNavbarUpdateUI();
+        await Updater.downloadAndApplyUnifiedUpdate(navUpdateState.release, {
+            beforeApply: async () => {
+                const updatedLabels: string[] = [];
+                const freshPlugins = await latestPluginsPromise;
+                if (freshPlugins.length > 0) {
+                    updatedLabels.push(...applyPendingPluginUpdatesToDisk(freshPlugins));
+                }
+                const installedDefaults = await syncMissingDefaultHubPlugins(false).catch(() => []);
+                updatedLabels.push(...installedDefaults);
+                return updatedLabels;
+            },
+            onProgress: (pct, stage, detail) => {
+                if (!navUpdateState) return;
+                navUpdateState.pct = pct;
+                navUpdateState.stage = stage;
+                navUpdateState.detail = detail || "";
+                renderNavbarUpdateUI();
+            },
         });
     } catch (err) {
         if (!navUpdateState) return;
@@ -736,15 +935,26 @@ async function startBackgroundClientUpdate(): Promise<void> {
     }
 }
 
-function mountNavbarUpdateBadge(release: LatestClientRelease, currentVersion: string, openDrawerNow: boolean): void {
+function mountNavbarUpdateBadge(
+    release: LatestClientRelease,
+    currentVersion: string,
+    runtimeInfo: UpdateRuntimeInfo | null,
+    openDrawerNow: boolean
+): void {
+    const prevStage = navUpdateState?.stage || "idle";
+    const keepProgress = isBusyStage(prevStage);
     navUpdateState = {
         release,
         currentVersion,
+        runtimeInfo,
         drawerOpen: openDrawerNow || Boolean(navUpdateState?.drawerOpen),
-        stage: navUpdateState?.stage || "idle",
-        pct: navUpdateState?.pct || 0,
+        stage: keepProgress ? prevStage : "idle",
+        pct: keepProgress ? navUpdateState?.pct || 0 : 0,
+        detail: keepProgress ? navUpdateState?.detail || "" : "",
         errorMsg: "",
+        renderedKey: navUpdateState?.renderedKey || "",
     };
+    setUnifiedAppUpdateActive(true);
     renderNavbarUpdateUI();
 
     if (!navUpdateObserverStarted) {
@@ -753,20 +963,82 @@ function mountNavbarUpdateBadge(release: LatestClientRelease, currentVersion: st
             if (!navUpdateState?.drawerOpen) return;
             const path = typeof e.composedPath === "function" ? e.composedPath() : [];
             const drawerHost = document.getElementById(UPD_DRAWER_HOST_ID);
-            const pillWrapEl = document.getElementById("imberio-update-pill-wrap");
+            const pillWrapEl = document.getElementById(UPD_PILL_WRAP_ID);
             if ((drawerHost && path.includes(drawerHost)) || (pillWrapEl && path.includes(pillWrapEl))) return;
             const t = e.target as HTMLElement | null;
-            if (t?.closest(`#${UPD_DRAWER_HOST_ID}`) || t?.closest("#imberio-update-pill-wrap")) return;
+            if (t?.closest(`#${UPD_DRAWER_HOST_ID}`) || t?.closest(`#${UPD_PILL_WRAP_ID}`)) return;
             navUpdateState.drawerOpen = false;
             renderNavbarUpdateUI();
         });
-        const obs = new MutationObserver(() => {
-            if (navUpdateState && !document.getElementById("imberio-update-pill-wrap")?.isConnected) {
+        window.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && navUpdateState?.drawerOpen) {
+                navUpdateState.drawerOpen = false;
                 renderNavbarUpdateUI();
             }
         });
-        if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+        onNavbarChange(() => {
+            if (!navUpdateState) return;
+            const wrap = document.getElementById(UPD_PILL_WRAP_ID);
+            const anchor = findVisibleNavbarAnchor();
+            if (anchor && !isMountedInAnchor(wrap, anchor)) {
+                renderNavbarUpdateUI();
+            }
+        });
+        onPendingPluginUpdatesChanged(() => {
+            renderClientVersionInfo();
+            if (navUpdateState) renderNavbarUpdateUI();
+        });
     }
+}
+
+async function showLastUpdateResultToast(): Promise<void> {
+    const result = await Updater.getLastUpdateResult();
+    if (!result) return;
+    const secText = typeof result.durationMs === "number" && result.durationMs > 0
+        ? ` in ${(result.durationMs / 1000).toFixed(1)}s`
+        : "";
+    const pluginsCount = Array.isArray(result.updatedPlugins) ? result.updatedPlugins.length : 0;
+    const pluginNote = pluginsCount > 0 ? ` + ${pluginsCount} ${pluginsCount === 1 ? "plugin" : "plugins"}` : "";
+
+    if (result.status === "success") {
+        const ver = result.toVersion || Updater.getCurrentVersion();
+        showToast(
+            "imberio-update-result",
+            `${CHANNEL.appName} Updated`,
+            `Updated to v${ver}${pluginNote}${secText}.`,
+            "success",
+            5500
+        );
+    } else {
+        showToast(
+            "imberio-update-result",
+            "Update Rolled Back",
+            result.error || "Previous update could not be applied; restored previous version.",
+            "fail",
+            8000
+        );
+    }
+}
+
+export function initUnifiedUpdateLoop(): void {
+    if (autoLoopStarted) return;
+    autoLoopStarted = true;
+
+    // Brief settle so Stremio's toast container & navbar exist, then check app + plugins together.
+    setTimeout(() => {
+        void showLastUpdateResultToast();
+        void checkClientUpdate(false);
+    }, 500);
+
+    setInterval(() => {
+        void checkClientUpdate(false);
+    }, PERIODIC_CHECK_MS);
+
+    window.addEventListener("focus", () => {
+        if (Date.now() - lastUnifiedCheckAt >= FOCUS_RECHECK_MIN_MS) {
+            void checkClientUpdate(false);
+        }
+    });
 }
 
 function createOptionButton(id: string, text: string, title?: string): HTMLElement {
@@ -793,7 +1065,7 @@ export function buildUpdatesCategoryContent(category: HTMLElement): void {
     contentDiv.className = CLASSES.CONTENT;
     contentDiv.style.flexWrap = "wrap";
 
-    const checkClientUpdatesBtn = createOptionButton("checkclientupdatesBtn", "Check for Client Updates");
+    const checkClientUpdatesBtn = createOptionButton("checkclientupdatesBtn", "Check for Updates");
     const viewPatchNotesBtn = createOptionButton("viewpatchnotesBtn", "View Patch Notes");
     const openClientReleasesBtn = createOptionButton("openclientreleasesBtn", "View Releases", "View Releases on GitHub");
 
@@ -822,18 +1094,17 @@ export function buildUpdatesCategoryContent(category: HTMLElement): void {
     patchNotesContainer.className = "enhanced-patch-notes";
     patchNotesContainer.style.display = "none";
 
-    // Preserve the existing startup update check preference in the new Client Updates section
-    const checkOnStartup = localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) === "true";
+    const checkOnStartup = localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) !== "false";
     const startupOption = document.createElement("div");
     startupOption.className = CLASSES.OPTION;
     startupOption.style.marginTop = "0.75rem";
     startupOption.innerHTML = `
         <div class="enhanced-option-heading">
-            <div class="enhanced-option-label">Check for updates on startup</div>
-            <div class="enhanced-option-description">Automatically check GitHub for newer releases when Stremio Enhanced launches.</div>
+            <div class="enhanced-option-label">Check for updates automatically</div>
+            <div class="enhanced-option-description">Automatically check the ${escapeHtml(CHANNEL.id)} channel for app and plugin updates on launch and in the background.</div>
         </div>
         <div class="enhanced-option-content">
-            <div tabindex="0" role="switch" title="Check for updates on startup"
+            <div tabindex="0" role="switch" title="Check for updates automatically"
                 class="toggle-container-lZfHP button-container-zVLH6${checkOnStartup ? ` ${CLASSES.CHECKED}` : ""}"
                 aria-checked="${checkOnStartup ? "true" : "false"}"
                 id="checkForUpdatesOnStartup"
@@ -848,7 +1119,7 @@ export function buildUpdatesCategoryContent(category: HTMLElement): void {
         startupToggle.classList.toggle(CLASSES.CHECKED);
         const isChecked = startupToggle.classList.contains(CLASSES.CHECKED);
         startupToggle.setAttribute("aria-checked", isChecked ? "true" : "false");
-        logger.info(`Check for updates on startup toggled ${isChecked ? "ON" : "OFF"}`);
+        logger.info(`Check for updates automatically toggled ${isChecked ? "ON" : "OFF"}`);
         localStorage.setItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP, isChecked ? "true" : "false");
     };
     startupToggle?.addEventListener("click", toggleStartup);

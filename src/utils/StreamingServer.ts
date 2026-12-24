@@ -32,6 +32,15 @@ class StreamingServer {
     private static serverProcess: ChildProcess | null = null;
     private static serverLogStream: ReturnType<typeof createWriteStream> | null = null;
     private static pendingServerJsVersion: string | null = null;
+    private static cachedFFmpegPath: string | null = null;
+    private static cachedFFprobePath: string | null = null;
+    private static readonly SERVER_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
+
+    public static getManagedPid(): number | null {
+        return this.serverProcess && !this.serverProcess.killed && typeof this.serverProcess.pid === "number"
+            ? this.serverProcess.pid
+            : null;
+    }
 
     private static getFFmpegUrl(): string {
         const platform =
@@ -71,9 +80,9 @@ class StreamingServer {
         return this.serverProcess !== null && !this.serverProcess.killed;
     }
 
-    public static async isOnline(): Promise<boolean> {
+    public static async isOnline(timeoutMs = 1500): Promise<boolean> {
         return new Promise((resolve) => {
-            const req = http.get("http://127.0.0.1:11470/settings", { timeout: 1500 }, (res) => {
+            const req = http.get("http://127.0.0.1:11470/settings", { timeout: timeoutMs }, (res) => {
                 res.resume();
                 resolve((res.statusCode ?? 0) > 0 && (res.statusCode ?? 0) < 500);
             });
@@ -212,33 +221,43 @@ class StreamingServer {
         return null;
     }
 
-    // Get the best available ffmpeg path (prefer system, fallback to downloaded)
+    // Get the best available ffmpeg path (prefer local/known before spawning shell lookup)
     private static getFFmpegPath(): string {
-        // First, try system ffmpeg
-        const systemFFmpeg = this.getSystemBinaryPath("ffmpeg");
-        if (systemFFmpeg) {
-            return systemFFmpeg;
+        if (this.cachedFFmpegPath && existsSync(this.cachedFFmpegPath)) {
+            return this.cachedFFmpegPath;
         }
-
-        // Fall back to downloaded version
         const downloadedPath = process.platform == "win32"
             ? join(this.streamingServerDir, "ffmpeg.exe")
             : join(this.streamingServerDir, "ffmpeg");
+        if (existsSync(downloadedPath)) {
+            this.cachedFFmpegPath = downloadedPath;
+            return downloadedPath;
+        }
+        const systemFFmpeg = this.getSystemBinaryPath("ffmpeg");
+        if (systemFFmpeg) {
+            this.cachedFFmpegPath = systemFFmpeg;
+            return systemFFmpeg;
+        }
         return downloadedPath;
     }
 
-    // Get the best available ffprobe path (prefer system, fallback to downloaded)
+    // Get the best available ffprobe path (prefer local/known before spawning shell lookup)
     private static getFFprobePath(): string {
-        // First, try system ffprobe
-        const systemFFprobe = this.getSystemBinaryPath("ffprobe");
-        if (systemFFprobe) {
-            return systemFFprobe;
+        if (this.cachedFFprobePath && existsSync(this.cachedFFprobePath)) {
+            return this.cachedFFprobePath;
         }
-
-        // Fall back to downloaded version
         const downloadedPath = process.platform == "win32"
             ? join(this.streamingServerDir, "ffprobe.exe")
             : join(this.streamingServerDir, "ffprobe");
+        if (existsSync(downloadedPath)) {
+            this.cachedFFprobePath = downloadedPath;
+            return downloadedPath;
+        }
+        const systemFFprobe = this.getSystemBinaryPath("ffprobe");
+        if (systemFFprobe) {
+            this.cachedFFprobePath = systemFFprobe;
+            return systemFFprobe;
+        }
         return downloadedPath;
     }
 
@@ -401,6 +420,24 @@ class StreamingServer {
                 mkdirSync(this.streamingServerDir, { recursive: true });
             }
 
+            // Apply any staged server.js update left by a previous background check before booting.
+            const pendingScript = join(this.streamingServerDir, "server.js.pending");
+            const pendingVerFile = join(this.streamingServerDir, "version.pending.txt");
+            if (existsSync(pendingScript) && statSync(pendingScript).size > 50000) {
+                try {
+                    if (existsSync(this.serverScriptPath)) unlinkSync(this.serverScriptPath);
+                    renameSync(pendingScript, this.serverScriptPath);
+                    if (existsSync(pendingVerFile)) {
+                        const pendingVer = readFileSync(pendingVerFile, "utf8").trim();
+                        if (pendingVer) writeFileSync(join(this.streamingServerDir, "version.txt"), pendingVer, "utf8");
+                        unlinkSync(pendingVerFile);
+                    }
+                    this.logger.info("Applied staged embedded server.js update.");
+                } catch (err) {
+                    this.logger.warn(`Failed to apply staged server.js update: ${err}`);
+                }
+            }
+
             // Check if server.js exists (user must download manually)
             if (!existsSync(this.serverScriptPath)) {
                 this.logger.warn("server.js not found. User needs to download it manually.");
@@ -408,29 +445,17 @@ class StreamingServer {
             }
 
             // Check if we need to download ffmpeg/ffprobe
-            // Only download if system versions are not available
-            const systemFFmpeg = this.getSystemBinaryPath("ffmpeg");
-            const systemFFprobe = this.getSystemBinaryPath("ffprobe");
-
-            if (systemFFmpeg && systemFFprobe) {
-                this.logger.info("Using system ffmpeg and ffprobe.");
-            } else {
-                // Need to download ffmpeg binaries
-                const downloadedFFmpeg = process.platform == "win32"
-                    ? join(this.streamingServerDir, "ffmpeg.exe")
-                    : join(this.streamingServerDir, "ffmpeg");
-                const downloadedFFprobe = process.platform == "win32"
-                    ? join(this.streamingServerDir, "ffprobe.exe")
-                    : join(this.streamingServerDir, "ffprobe");
-
-                if (!existsSync(downloadedFFmpeg) || !existsSync(downloadedFFprobe)) {
-                    this.logger.info("System ffmpeg/ffprobe not found. Downloading...");
-                    const success = await this.downloadAndExtractFFmpeg();
-                    if (!success) {
-                        this.logger.error("Failed to download FFmpeg binaries and system ffmpeg not available.");
-                        return "missing_ffmpeg";
-                    }
+            const ffmpegPath = this.getFFmpegPath();
+            const ffprobePath = this.getFFprobePath();
+            if (!existsSync(ffmpegPath) || !existsSync(ffprobePath)) {
+                this.logger.info("FFmpeg/ffprobe not found. Downloading...");
+                const success = await this.downloadAndExtractFFmpeg();
+                if (!success) {
+                    this.logger.error("Failed to download FFmpeg binaries and system ffmpeg not available.");
+                    return "missing_ffmpeg";
                 }
+                this.cachedFFmpegPath = null;
+                this.cachedFFprobePath = null;
             }
 
             this.logger.info("All streaming server files are ready.");
@@ -479,9 +504,22 @@ class StreamingServer {
         });
     }
 
-    public static async checkServerJsUpdate(): Promise<void> {
+    public static async checkServerJsUpdate(options?: { deferIfRunning?: boolean; force?: boolean }): Promise<void> {
         if (!existsSync(this.streamingServerDir)) {
             mkdirSync(this.streamingServerDir, { recursive: true });
+        }
+
+        const hasLocalServer = existsSync(this.serverScriptPath) && statSync(this.serverScriptPath).size > 50000;
+        const lastCheckPath = join(this.streamingServerDir, "last-server-check.txt");
+        if (hasLocalServer && !options?.force && existsSync(lastCheckPath)) {
+            try {
+                const lastTs = parseInt(readFileSync(lastCheckPath, "utf8").trim(), 10) || 0;
+                if (Date.now() - lastTs < this.SERVER_CHECK_INTERVAL_MS) {
+                    return;
+                }
+            } catch {
+                // ignore
+            }
         }
 
         const currentVersionPath = join(this.streamingServerDir, "version.txt");
@@ -505,23 +543,32 @@ class StreamingServer {
             } else {
                 this.logger.warn("Could not extract server.js version from Cargo.toml; using fallback URL.");
             }
+            try { writeFileSync(lastCheckPath, String(Date.now()), "utf8"); } catch { /* ignore */ }
         } catch (error) {
             this.logger.warn("Could not check latest server.js version online: " + error);
         }
 
-        const hasLocalServer = existsSync(this.serverScriptPath) && statSync(this.serverScriptPath).size > 50000;
         if (hasLocalServer && (!latestVersion || currentVersion === latestVersion)) {
             this.logger.info(`Embedded server.js is up to date (${currentVersion || "local"}).`);
             return;
         }
 
-        // Silently auto-download or auto-update embedded server.js (single-app mode, zero Stremio Service!)
         const tmpPath = join(this.streamingServerDir, "server.js.tmp");
         try {
             this.logger.info(`Downloading embedded server.js (${latestVersion || "fallback"}) from ${downloadUrl}...`);
             await this.downloadFile(downloadUrl, tmpPath);
             if (!existsSync(tmpPath) || statSync(tmpPath).size < 50000) {
                 throw new Error("Downloaded server.js is missing or too small");
+            }
+            if (options?.deferIfRunning && this.isManagedProcessRunning()) {
+                const pendingPath = join(this.streamingServerDir, "server.js.pending");
+                if (existsSync(pendingPath)) try { unlinkSync(pendingPath); } catch { /* ignore */ }
+                renameSync(tmpPath, pendingPath);
+                if (latestVersion) {
+                    writeFileSync(join(this.streamingServerDir, "version.pending.txt"), latestVersion, "utf8");
+                }
+                this.logger.info(`Staged embedded server.js (${latestVersion || "fallback"}) for next launch.`);
+                return;
             }
             if (existsSync(this.serverScriptPath)) {
                 try { unlinkSync(this.serverScriptPath); } catch { /* ignore */ }
@@ -640,13 +687,27 @@ class StreamingServer {
 
     public static stop(): void {
         if (this.serverProcess) {
+            const proc = this.serverProcess;
+            const pid = proc.pid;
+            this.serverProcess = null;
             this.logger.info("Shutting down streaming server...");
             try {
-                if (!this.serverProcess.killed) this.serverProcess.kill("SIGINT");
+                if (!proc.killed) {
+                    proc.kill(process.platform === "win32" ? undefined : "SIGTERM");
+                }
             } catch {
                 // Ignore kill errors
             }
-            this.serverProcess = null;
+            if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
+                try {
+                    execFileSync("taskkill", ["/F", "/T", "/PID", String(pid)], {
+                        stdio: "ignore",
+                        windowsHide: true,
+                    });
+                } catch {
+                    // Process already exited
+                }
+            }
         }
         if (this.serverLogStream) {
             try {

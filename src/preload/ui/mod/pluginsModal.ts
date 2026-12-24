@@ -6,7 +6,7 @@ import ExtractMetaData from "../../../utils/ExtractMetaData";
 import Helpers from "../../../utils/Helpers";
 import { FILE_EXTENSIONS, STORAGE_KEYS } from "../../../constants";
 import { modController } from "./modController";
-import { setPendingPluginUpdates } from "./pluginUpdateBadge";
+import { reloadAppClean, setPendingPluginUpdates } from "./pluginUpdateBadge";
 import { getPluginIcon } from "../../../utils/icons";
 import { getLogger } from "../../../utils/logger";
 import type { ModMetaData } from "../../../components/marketplace-item/marketplaceItem";
@@ -650,24 +650,21 @@ async function refreshModalData(checkUpdates: boolean): Promise<void> {
             });
         }
 
-        const [modsData, updateChecks] = await Promise.all([
+        const [modsData, batchUpdates] = await Promise.all([
             ModManager.fetchMods().catch(() => ({ plugins: [], themes: [] })),
-            Promise.all(
-                installedEntries.map((item) =>
-                    ModManager.checkUpdateData(item.fileName).catch(() => null)
-                )
-            ),
+            ModManager.checkAllInstalledPluginUpdates(checkUpdates).catch(() => []),
         ]);
 
+        const updateByFile = new Map(batchUpdates.map((u) => [u.fileName, u]));
         let updateCount = 0;
-        installedEntries.forEach((item, idx) => {
-            const u = updateChecks[idx];
-            if (u?.hasUpdate && u.newMetaData && u.newContent) {
+        installedEntries.forEach((item) => {
+            const u = updateByFile.get(item.fileName);
+            if (u) {
                 item.update = {
-                    newVersion: u.newMetaData.version,
+                    newVersion: u.newVersion,
                     newContent: u.newContent,
-                    newMetaData: u.newMetaData,
-                    changelog: u.changelog || u.newMetaData.changelog || "",
+                    newMetaData: { name: u.name, version: u.newVersion, changelog: u.changelog },
+                    changelog: u.changelog,
                     updateUrl: u.updateUrl,
                     registryVersion: u.registryVersion,
                 };
@@ -890,7 +887,7 @@ function ensureShell(): ShadowRoot {
             if (choice === 0) {
                 ModManager.saveModFile(fileName, "plugin", u.newContent);
                 closePluginsModal();
-                setTimeout(() => { location.reload(); }, 200);
+                void reloadAppClean();
             } else if (isNonRegistry && choice === 2 && u.updateUrl) {
                 shell.openExternal(u.updateUrl);
             }

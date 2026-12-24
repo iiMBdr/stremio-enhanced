@@ -14,7 +14,7 @@ import { settingsAPI } from './api/settings';
 import { initializeUserSettings, reloadServer, applyUserTheme, loadEnabledPlugins } from "./setup/initialization";
 import { addTitleBar, getTransparencyStatus } from "./ui/titleBar";
 import { checkSettings } from "./ui/settings/settingsInjector";
-import { checkClientUpdate } from "./ui/settings/updatesSettings";
+import { initUnifiedUpdateLoop } from "./ui/settings/updatesSettings";
 import { checkExternalPlayer, initExternalPlayerSync } from "./ui/externalPlayerInterceptor";
 import { applyThemeAPI } from "./api/applyTheme";
 import { mpvPlayerAPI } from "./api/mpvPlayer";
@@ -224,10 +224,8 @@ window.addEventListener("load", () => {
         }
     });
 
-    // Auto update check
-    if (localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) === "true") {
-        checkClientUpdate(false).catch(console.error);
-    }
+    // Unified auto update check (app + plugins in parallel, startup + periodic + focus)
+    initUnifiedUpdateLoop();
 
     // Discord RPC
     if (localStorage.getItem(STORAGE_KEYS.DISCORD_RPC) === "true") {

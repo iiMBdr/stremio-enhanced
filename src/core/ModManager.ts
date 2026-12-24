@@ -1,16 +1,44 @@
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
+import { readFileSync, writeFileSync, readdirSync, renameSync, statSync, existsSync, mkdirSync, unlinkSync } from "fs";
 import { shell } from "electron";
 import { basename, join } from "path";
 import Properties from "./Properties";
 import { MetaData } from "../interfaces/MetaData";
 import { getLogger } from "../utils/logger";
-import { FILE_EXTENSIONS, URLS } from "../constants";
+import { CHANNEL, FILE_EXTENSIONS, URLS } from "../constants";
 import ExtractMetaData from "../utils/ExtractMetaData";
 import RegistryMetaData from "../interfaces/RegistryMetaData";
 import Helpers from "../utils/Helpers";
+import Updater from "./Updater";
+
+export interface PluginUpdateCheckResult {
+    hasUpdate: boolean;
+    newContent?: string;
+    newMetaData?: MetaData;
+    installedMetaData?: MetaData;
+    registryVersion?: string | null;
+    changelog?: string;
+    updateUrl?: string;
+}
+
+export interface BatchPluginUpdateItem {
+    fileName: string;
+    name: string;
+    currentVersion: string;
+    newVersion: string;
+    newContent: string;
+    changelog: string;
+    updateUrl?: string;
+    registryVersion?: string | null;
+}
+
+const HUB_RAW_REGEX = /^https:\/\/raw\.githubusercontent\.com\/iiMBdr\/stremio-enhanced\/(?:refs\/heads\/)?(?:main|beta|[0-9a-f]{40})\/hub\/(.+?)(?:\?.*)?$/i;
 
 class ModManager {
     private static logger = getLogger("ModManager");
+    private static cachedCommitSha: string | null = null;
+    private static cachedCommitEtag: string | null = null;
+    private static lastCommitCheckAt = 0;
+    private static commitShaInFlight: Promise<string | null> | null = null;
 
     public static getPluginContent(pluginName: string): string | null {
         const pluginPath = join(Properties.pluginsPath, pluginName);
@@ -44,17 +72,96 @@ class ModManager {
         });
     }
 
-    public static async fetchCustomHubMods(): Promise<{ plugins: unknown[]; themes: unknown[] }> {
+    /**
+     * Resolves the latest commit SHA of the active channel branch (beta/main) using
+     * ETag conditional requests (304 Not Modified consumes zero GitHub API rate limit).
+     * Fetching raw.githubusercontent.com/<SHA>/... completely eliminates Fastly's 5-min branch cache!
+     */
+    public static async resolveHubCommitSha(forceRefresh = false): Promise<string | null> {
+        if (!forceRefresh && this.cachedCommitSha && Date.now() - this.lastCommitCheckAt < 15_000) {
+            return this.cachedCommitSha;
+        }
+        if (this.commitShaInFlight) {
+            return this.commitShaInFlight;
+        }
+
+        const task = (async (): Promise<string | null> => {
+            try {
+                const headers: Record<string, string> = {
+                    Accept: "application/vnd.github.sha",
+                    "User-Agent": "Stremio-Enhanced",
+                };
+                if (this.cachedCommitEtag) {
+                    headers["If-None-Match"] = this.cachedCommitEtag;
+                }
+                const res = await fetch(URLS.HUB_COMMITS_API, { headers, cache: "no-store" });
+                if (res.status === 304 && this.cachedCommitSha) {
+                    this.lastCommitCheckAt = Date.now();
+                    return this.cachedCommitSha;
+                }
+                if (res.ok) {
+                    const sha = (await res.text()).trim();
+                    if (/^[0-9a-f]{40}$/i.test(sha)) {
+                        this.cachedCommitSha = sha;
+                        const etag = res.headers.get("etag");
+                        if (etag) this.cachedCommitEtag = etag;
+                        this.lastCommitCheckAt = Date.now();
+                        return sha;
+                    }
+                }
+            } catch (err) {
+                this.logger.warn(`Commit SHA lookup failed: ${(err as Error).message}`);
+            }
+
+            const manifestSha = Updater.getLatestClientRelease()?.commitSha;
+            if (manifestSha && /^[0-9a-f]{40}$/i.test(manifestSha)) {
+                return manifestSha;
+            }
+            return this.cachedCommitSha;
+        })();
+
+        this.commitShaInFlight = task;
         try {
-            const cacheBust = `?_t=${Date.now()}`;
-            const response = await fetch(`${URLS.CUSTOM_HUB_REGISTRY}${cacheBust}`, { cache: "no-store" });
+            return await task;
+        } finally {
+            if (this.commitShaInFlight === task) {
+                this.commitShaInFlight = null;
+            }
+        }
+    }
+
+    /**
+     * Rewrites repo Hub raw URLs to the active channel's exact commit SHA so both
+     * beta/main channel isolation and zero-lag freshness work automatically.
+     */
+    public static rewriteHubRawUrl(rawUrl: string, commitSha: string | null): string {
+        const match = rawUrl.match(HUB_RAW_REGEX);
+        if (!match || !match[1]) return rawUrl;
+        const ref = commitSha || CHANNEL.branch;
+        return `https://raw.githubusercontent.com/${CHANNEL.repoSlug}/${ref}/hub/${match[1]}`;
+    }
+
+    public static async fetchCustomHubMods(commitSha?: string | null): Promise<{ plugins: unknown[]; themes: unknown[] }> {
+        try {
+            const sha = commitSha !== undefined ? commitSha : await this.resolveHubCommitSha(false);
+            const targetUrl = this.rewriteHubRawUrl(URLS.CUSTOM_HUB_REGISTRY, sha);
+            const sep = targetUrl.includes("?") ? "&" : "?";
+            const url = sha ? targetUrl : `${targetUrl}${sep}_t=${Date.now()}`;
+            const response = await fetch(url, { cache: "no-store" });
             if (!response.ok) return { plugins: [], themes: [] };
             const data = await response.json();
+            const rewriteEntry = (entry: Record<string, unknown>) => {
+                const copy: Record<string, unknown> = { ...entry, isHub: true };
+                if (typeof copy.download === "string") {
+                    copy.download = this.rewriteHubRawUrl(copy.download, sha);
+                }
+                return copy;
+            };
             const plugins = Array.isArray(data?.plugins)
-                ? data.plugins.map((p: Record<string, unknown>) => ({ ...p, isHub: true }))
+                ? data.plugins.map((p: Record<string, unknown>) => rewriteEntry(p))
                 : [];
             const themes = Array.isArray(data?.themes)
-                ? data.themes.map((t: Record<string, unknown>) => ({ ...t, isHub: true }))
+                ? data.themes.map((t: Record<string, unknown>) => rewriteEntry(t))
                 : [];
             return { plugins, themes };
         } catch (err) {
@@ -63,10 +170,10 @@ class ModManager {
         }
     }
 
-    public static async fetchMods(): Promise<{ plugins: unknown[]; themes: unknown[] }> {
+    public static async fetchMods(commitSha?: string | null): Promise<{ plugins: unknown[]; themes: unknown[] }> {
         const [hubResult, officialResult] = await Promise.allSettled([
-            this.fetchCustomHubMods(),
-            fetch(URLS.REGISTRY).then((r) => {
+            this.fetchCustomHubMods(commitSha),
+            fetch(URLS.REGISTRY, { cache: "no-store" }).then((r) => {
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 return r.json();
             }),
@@ -110,22 +217,33 @@ class ModManager {
         if (!this.isSafeHttpUrl(modLink)) {
             throw new Error(`Disallowed mod download URL protocol: ${modLink}`);
         }
-        this.logger.info(`Downloading ${type} from: ${modLink}`);
-        const response = await fetch(modLink);
+        const sha = HUB_RAW_REGEX.test(modLink) ? await this.resolveHubCommitSha(false) : null;
+        const resolvedUrl = this.rewriteHubRawUrl(modLink, sha);
+        this.logger.info(`Downloading ${type} from: ${resolvedUrl}`);
+        const response = await fetch(resolvedUrl, { cache: "no-store" });
         if (!response.ok) throw new Error(`Failed to download: ${response.status}`);
-        
+
         const saveDir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
         if (!existsSync(saveDir)) mkdirSync(saveDir, { recursive: true });
-        
+
         const expectedExt = type === "plugin" ? FILE_EXTENSIONS.PLUGIN : FILE_EXTENSIONS.THEME;
-        const filename = basename(new URL(modLink).pathname);
+        const filename = basename(new URL(resolvedUrl).pathname);
         if (!filename || filename.includes('..') || !filename.endsWith(expectedExt)) {
             throw new Error(`Invalid ${type} filename from URL: ${filename}`);
         }
         const filePath = join(saveDir, filename);
+        const tmpPath = `${filePath}.tmp-${Date.now()}`;
 
         const buffer = Buffer.from(await response.arrayBuffer());
-        writeFileSync(filePath, buffer);
+        try {
+            writeFileSync(tmpPath, buffer);
+            renameSync(tmpPath, filePath);
+        } catch (err) {
+            if (existsSync(tmpPath)) {
+                try { unlinkSync(tmpPath); } catch { /* ignore */ }
+            }
+            throw err;
+        }
 
         this.logger.info(`Downloaded ${type} saved to: ${filePath}`);
         return filePath;
@@ -140,50 +258,68 @@ class ModManager {
     }
 
     public static saveModFile(fileName: string, type: "plugin" | "theme", content: string): void {
-        const targetPath = join(type === "plugin" ? Properties.pluginsPath : Properties.themesPath, fileName);
-        writeFileSync(targetPath, content, 'utf-8');
+        const dir = type === "plugin" ? Properties.pluginsPath : Properties.themesPath;
+        if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+        const targetPath = join(dir, fileName);
+        const tmpPath = `${targetPath}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        try {
+            writeFileSync(tmpPath, content, 'utf-8');
+            renameSync(tmpPath, targetPath);
+        } catch (err) {
+            if (existsSync(tmpPath)) {
+                try { unlinkSync(tmpPath); } catch { /* ignore */ }
+            }
+            throw err;
+        }
     }
 
-    public static async checkUpdateData(itemFile: string): Promise<{
-        hasUpdate: boolean;
-        newContent?: string;
-        newMetaData?: MetaData;
-        installedMetaData?: MetaData;
-        registryVersion?: string | null;
-        changelog?: string;
-        updateUrl?: string;
-    } | null> {
+    private static async checkSingleItemUpdate(
+        itemFile: string,
+        commitSha: string | null,
+        registryPluginsMap?: Map<string, RegistryMetaData>
+    ): Promise<PluginUpdateCheckResult | null> {
         const type = itemFile.endsWith(FILE_EXTENSIONS.THEME) ? "theme" : "plugin";
         const itemPath = join(type === "theme" ? Properties.themesPath : Properties.pluginsPath, itemFile);
-        
+
         const installedMetaData = ExtractMetaData.extractMetadataFromFile(itemPath) as MetaData | null;
-        if (!installedMetaData?.updateUrl || installedMetaData.updateUrl === "none") return null;
-        if (!this.isSafeHttpUrl(installedMetaData.updateUrl)) {
-            this.logger.warn(`Blocked unsafe updateUrl protocol for ${itemFile}: ${installedMetaData.updateUrl}`);
+        if (!installedMetaData) return null;
+
+        const registryEntry = type === "plugin" ? registryPluginsMap?.get(itemFile.toLowerCase()) : undefined;
+        let rawUpdateUrl = installedMetaData.updateUrl;
+        if ((!rawUpdateUrl || rawUpdateUrl === "none") && registryEntry?.download) {
+            rawUpdateUrl = registryEntry.download;
+        }
+        if (!rawUpdateUrl || rawUpdateUrl === "none") return null;
+        if (!this.isSafeHttpUrl(rawUpdateUrl)) {
+            this.logger.warn(`Blocked unsafe updateUrl protocol for ${itemFile}: ${rawUpdateUrl}`);
             return null;
         }
 
+        const resolvedUrl = this.rewriteHubRawUrl(rawUpdateUrl, commitSha);
+        const fetchUrl = resolvedUrl !== rawUpdateUrl
+            ? resolvedUrl
+            : `${resolvedUrl}${resolvedUrl.includes("?") ? "&" : "?"}_t=${Date.now()}`;
+
         try {
-            const sep = installedMetaData.updateUrl.includes("?") ? "&" : "?";
-            const request = await fetch(`${installedMetaData.updateUrl}${sep}_t=${Date.now()}`, { cache: "no-store" });
+            const request = await fetch(fetchUrl, { cache: "no-store" });
             if (request.status !== 200) return null;
 
             const responseText = await request.text();
             const extractedMetaData = ExtractMetaData.extractMetadataFromText(responseText) as MetaData | null;
-            
+
             if (!extractedMetaData) {
                 this.logger.warn(`Failed to check for updates for the ${type} ${installedMetaData.name}. The provided updateUrl leads to content with invalid metadata.`);
                 return null;
             }
 
             if (Helpers.isNewerVersion(extractedMetaData.version, installedMetaData.version)) {
-                this.logger.info(`New update found for plugin ${installedMetaData.name} (v${installedMetaData.version} -> v${extractedMetaData.version})`)
+                this.logger.info(`New update found for ${type} ${installedMetaData.name} (v${installedMetaData.version} -> v${extractedMetaData.version})`);
 
-                let registryVersion = null;
+                let registryVersion: string | null = null;
                 if (type === "plugin") {
-                    registryVersion = await this.getRegistryPluginVersion(itemFile);
+                    registryVersion = registryEntry?.version ?? (registryPluginsMap ? null : await this.getRegistryPluginVersion(itemFile, commitSha));
                 }
-                
+
                 return {
                     hasUpdate: true,
                     newContent: responseText,
@@ -191,7 +327,7 @@ class ModManager {
                     installedMetaData,
                     registryVersion,
                     changelog: extractedMetaData.changelog || "",
-                    updateUrl: installedMetaData.updateUrl
+                    updateUrl: resolvedUrl,
                 };
             }
             return { hasUpdate: false, installedMetaData };
@@ -201,12 +337,60 @@ class ModManager {
         }
     }
 
-    private static async getRegistryPluginVersion(itemFile: string): Promise<string | null> {
-        let registryData = await this.fetchMods();
-        let registryPlugins = registryData.plugins as unknown[] || [];
-        const plugin = registryPlugins.find(p => (p as RegistryMetaData).download?.endsWith(itemFile)) as RegistryMetaData | undefined;
+    public static async checkUpdateData(itemFile: string): Promise<PluginUpdateCheckResult | null> {
+        const commitSha = await this.resolveHubCommitSha(false);
+        return this.checkSingleItemUpdate(itemFile, commitSha);
+    }
+
+    /**
+     * Batched, zero-stale-cache check for ALL installed plugins in parallel.
+     * Resolves branch commit SHA once and fetches the registry once.
+     */
+    public static async checkAllInstalledPluginUpdates(forceRefresh = false): Promise<BatchPluginUpdateItem[]> {
+        const installedFiles = this.getInstalledPlugins().filter((f) => f.endsWith(FILE_EXTENSIONS.PLUGIN));
+        if (installedFiles.length === 0) return [];
+
+        const commitSha = await this.resolveHubCommitSha(forceRefresh);
+        const registryData = await this.fetchMods(commitSha).catch(() => ({ plugins: [], themes: [] }));
+        const registryMap = new Map<string, RegistryMetaData>();
+        for (const item of (registryData.plugins || []) as RegistryMetaData[]) {
+            if (!item?.download) continue;
+            const key = Helpers.getFileNameFromUrl(item.download).toLowerCase();
+            if (key && !registryMap.has(key)) registryMap.set(key, item);
+        }
+
+        const results = await Promise.all(
+            installedFiles.map(async (fileName): Promise<BatchPluginUpdateItem | null> => {
+                try {
+                    const u = await this.checkSingleItemUpdate(fileName, commitSha, registryMap);
+                    if (u?.hasUpdate && u.newMetaData && u.newContent && u.installedMetaData) {
+                        return {
+                            fileName,
+                            name: u.installedMetaData.name || u.newMetaData.name || fileName,
+                            currentVersion: u.installedMetaData.version || "1.0.0",
+                            newVersion: u.newMetaData.version,
+                            newContent: u.newContent,
+                            changelog: u.changelog || u.newMetaData.changelog || "",
+                            updateUrl: u.updateUrl,
+                            registryVersion: u.registryVersion,
+                        };
+                    }
+                    return null;
+                } catch {
+                    return null;
+                }
+            })
+        );
+
+        return results.filter((x): x is BatchPluginUpdateItem => Boolean(x));
+    }
+
+    private static async getRegistryPluginVersion(itemFile: string, commitSha?: string | null): Promise<string | null> {
+        const registryData = await this.fetchMods(commitSha);
+        const registryPlugins = (registryData.plugins as unknown[]) || [];
+        const plugin = registryPlugins.find(p => (p as RegistryMetaData).download?.toLowerCase().endsWith(itemFile.toLowerCase())) as RegistryMetaData | undefined;
         return plugin ? plugin.version : null;
     }
 }
-    
+
 export default ModManager;

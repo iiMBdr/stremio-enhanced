@@ -1,14 +1,15 @@
-import { join } from "path";
-import { mkdirSync, existsSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { spawn } from "child_process";
 import Updater from "./core/Updater";
 import Properties from "./core/Properties";
 import logger from "./utils/logger";
-import { IPC_CHANNELS, URLS } from "./constants";
+import { BUILD_META, CHANNEL, IPC_CHANNELS, URLS } from "./constants";
 
 // Fix GTK 2/3 and GTK 4 conflict on Linux
-import { app } from 'electron';
+import { app, session } from 'electron';
 if (process.platform === 'linux') app.commandLine.appendSwitch('gtk-version', '3');
 
 import { BrowserWindow, ipcMain, Menu, MenuItemConstructorOptions } from "electron";
@@ -39,7 +40,7 @@ for (const stream of [process.stdout, process.stderr]) {
     });
 }
 
-app.setName("stremio-enhanced");
+app.setName(CHANNEL.userDataName);
 const userDataPath = app.getPath('userData');
 
 export let mainWindow: BrowserWindow | null;
@@ -181,7 +182,7 @@ async function createWindow() {
         fullscreenable: process.platform !== "darwin",
         simpleFullscreen: process.platform === "darwin",
         useContentSize: true,
-        title: "iMBerio",
+        title: CHANNEL.appName,
         icon: resolveAppIconPath(),
         frame: !transparencyEnabled,
         transparent: transparencyEnabled,
@@ -195,10 +196,10 @@ async function createWindow() {
     mpvPlayerController.attachWindow(mainWindow);
     subtitleProxyController.installWebRequestHook(mainWindow.webContents.session);
     mainWindow.setMenu(null);
-    mainWindow.setTitle("iMBerio");
+    mainWindow.setTitle(CHANNEL.appName);
     mainWindow.on('page-title-updated', (event) => {
         event.preventDefault();
-        mainWindow?.setTitle("iMBerio");
+        mainWindow?.setTitle(CHANNEL.appName);
     });
     mainWindow.loadURL(URLS.STREMIO_WEB);
 
@@ -267,9 +268,80 @@ async function createWindow() {
     });
 }
 
+async function clearCacheIfBuildChanged(dataPath: string): Promise<void> {
+    const markerPath = join(dataPath, "last-launched-build.txt");
+    const currentKey = `${BUILD_META.channel}|${BUILD_META.version}|${BUILD_META.tag}|${BUILD_META.commitSha}`;
+    try {
+        const previousKey = existsSync(markerPath) ? readFileSync(markerPath, "utf8").trim() : "";
+        if (previousKey && previousKey !== currentKey) {
+            logger.info(`Build changed (${previousKey} -> ${currentKey}); clearing Chromium HTTP cache.`);
+            await session.defaultSession.clearCache();
+        }
+        writeFileSync(markerPath, currentKey, "utf8");
+    } catch (err) {
+        logger.warn(`Post-update cache check skipped: ${(err as Error).message}`);
+    }
+}
+
+function cleanupStaleUpdateTempFiles(): void {
+    try {
+        const tempRoot = tmpdir();
+        const cutoff = Date.now() - 10 * 60 * 1000;
+        for (const name of readdirSync(tempRoot)) {
+            if (
+                !name.startsWith("imberio-update-") &&
+                !name.startsWith("imberio-apply-update-") &&
+                !name.startsWith("imberio-launch-update-")
+            ) {
+                continue;
+            }
+            const full = join(tempRoot, name);
+            try {
+                const st = statSync(full);
+                if (st.isFile() && st.mtimeMs < cutoff) {
+                    unlinkSync(full);
+                }
+            } catch {
+                // ignore locked temp file
+            }
+        }
+    } catch {
+        // ignore temp cleanup errors
+    }
+}
+
+async function bootStreamingServerInBackground(): Promise<void> {
+    if (process.argv.includes("--no-stremio-server")) {
+        logger.info("Launching without Stremio streaming server.");
+        return;
+    }
+    try {
+        if (await StreamingServer.isOnline(400)) {
+            logger.info("Streaming server is already online on 127.0.0.1:11470.");
+            return;
+        }
+        if (StreamingServer.serverJsExists()) {
+            const filesStatus = await StreamingServer.ensureStreamingServerFiles();
+            if (filesStatus === "ready") {
+                logger.info("Running embedded server.js directly (fast background boot)...");
+                StreamingServer.start();
+                void StreamingServer.checkServerJsUpdate({ deferIfRunning: true }).catch(() => {});
+                return;
+            }
+        }
+        if (!(await StremioService.isProcessRunning())) {
+            await useServerJS();
+        } else {
+            logger.info("Stremio Service is already running.");
+        }
+    } catch (err) {
+        logger.warn(`Background streaming server boot error: ${(err as Error).message}`);
+    }
+}
+
 app.on("ready", async () => {
     if (!gotLock) return;
-    logger.info("Enhanced version: v" + Updater.getCurrentVersion());
+    logger.info(`${CHANNEL.appName} version: v${Updater.getCurrentVersion()} (channel: ${CHANNEL.id}, build #${BUILD_META.buildNumber})`);
     logger.info("Running on NodeJS version: " + process.version);
     logger.info("Running on Electron version: v" + process.versions.electron);
     logger.info("Running on Chromium version: v" + process.versions.chrome);
@@ -294,21 +366,12 @@ app.on("ready", async () => {
         logger.error("Failed to create necessary directories: " + err);
     }
 
-    if (!process.argv.includes("--no-stremio-server")) {
-        if (!await StremioService.isProcessRunning()) {
-            // Single-app embedded mode: always run server.js directly inside iMBerio
-            // (never launches a separate StremioService app or second tray icon!)
-            await useServerJS();
-        } else {
-            logger.info("Stremio Service is already running.");
-        }
-    } else logger.info("Launching without Stremio streaming server.");
-
-    // Start local subtitle encoding proxy before creating the window or mpv commands.
-    await subtitleProxyController.start();
-
-    // Initialize embedded libmpv & IPC BEFORE creating the BrowserWindow so preload detects ShellVideo immediately.
-    await mpvPlayerController.init(userDataPath);
+    // Run local startup tasks in parallel (zero blocking network calls before showing window)
+    await Promise.all([
+        subtitleProxyController.start(),
+        mpvPlayerController.init(userDataPath),
+        clearCacheIfBuildChanged(userDataPath),
+    ]);
     mpvPlayerController.initIPC();
 
     setupPluginSettingsAPI();
@@ -327,6 +390,10 @@ app.on("ready", async () => {
     externalPlayerController.initIPC();
     downloadController.initIPC();
     gamepadController.initIPC(() => mainWindow);
+
+    // Boot embedded streaming server & prune stale updater files without delaying first paint
+    void bootStreamingServerInBackground();
+    setTimeout(cleanupStaleUpdateTempFiles, 5000);
 
     // macOS: protocol URLs are sent via 'open-url'
     app.on('open-url', (event, url) => {
@@ -368,55 +435,338 @@ async function useServerJS() {
 }
 
 let quitCleanupDone = false;
+let updatingQuit = false;
+
+interface ApplyUpdatePayload {
+    mode: "asar" | "installer";
+    filePath: string;
+    expectedSha256?: string;
+    expectedSize?: number;
+    fromVersion?: string;
+    toVersion?: string;
+    updatedPlugins?: string[];
+}
+
+function isDirWritable(dirPath: string): boolean {
+    if (!dirPath || !existsSync(dirPath)) return false;
+    const probe = join(dirPath, `.imberio-write-test-${process.pid}-${Date.now()}`);
+    try {
+        writeFileSync(probe, "ok", "utf8");
+        unlinkSync(probe);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function verifyAsarMagicHeader(filePath: string): boolean {
+    const fd = openSync(filePath, "r");
+    try {
+        const header = Buffer.alloc(4);
+        const bytesRead = readSync(fd, header, 0, 4, 0);
+        return bytesRead === 4 && header[0] === 0x04 && header[1] === 0x00 && header[2] === 0x00 && header[3] === 0x00;
+    } finally {
+        closeSync(fd);
+    }
+}
+
+function computeFileSha256(filePath: string): string {
+    const hash = createHash("sha256");
+    const fd = openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    try {
+        let bytesRead: number;
+        while ((bytesRead = readSync(fd, buf, 0, buf.length, null)) > 0) {
+            hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+        }
+    } finally {
+        closeSync(fd);
+    }
+    return hash.digest("hex");
+}
+
+function buildWindowsUpdaterPs1(): string {
+    return [
+        'param([Parameter(Mandatory=$true)][string]$JobPath)',
+        '$ErrorActionPreference = "Stop"',
+        '$sw = [System.Diagnostics.Stopwatch]::StartNew()',
+        '$job = Get-Content -LiteralPath $JobPath -Raw -Encoding UTF8 | ConvertFrom-Json',
+        '$logPath = $job.logPath',
+        'function Write-Log([string]$msg) {',
+        '    $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss.fff"',
+        '    try { Add-Content -LiteralPath $logPath -Value "[$ts] $msg" -Encoding UTF8 } catch {}',
+        '}',
+        'function Save-Result([string]$status, [string]$errMsg) {',
+        '    try {',
+        '        $payload = [ordered]@{',
+        '            status = $status',
+        '            mode = $job.mode',
+        '            fromVersion = $job.fromVersion',
+        '            toVersion = $job.toVersion',
+        '            updatedPlugins = @($job.updatedPlugins)',
+        '            durationMs = [int]$sw.ElapsedMilliseconds',
+        '            error = $errMsg',
+        '            finishedAt = (Get-Date).ToString("o")',
+        '        }',
+        '        $dir = Split-Path -Parent $job.resultPath',
+        '        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }',
+        '        $payload | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $job.resultPath -Encoding UTF8',
+        '    } catch {}',
+        '}',
+        'function Wait-PidExit([int]$targetPid, [int]$maxMs) {',
+        '    if ($targetPid -le 0) { return }',
+        '    $deadline = $sw.ElapsedMilliseconds + $maxMs',
+        '    while ($sw.ElapsedMilliseconds -lt $deadline) {',
+        '        $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue',
+        '        if (-not $p) { return }',
+        '        Start-Sleep -Milliseconds 50',
+        '    }',
+        '    Write-Log "PID $targetPid still alive after ${maxMs}ms; force-terminating tree"',
+        '    & taskkill.exe /F /T /PID $targetPid 2>$null | Out-Null',
+        '    Start-Sleep -Milliseconds 150',
+        '}',
+        'function Stop-InstallDirProcesses([string]$installDir) {',
+        '    if (-not $installDir) { return }',
+        '    $prefix = $installDir.TrimEnd("\\") + "\\"',
+        '    try {',
+        '        $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {',
+        '            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne $PID',
+        '        }',
+        '        foreach ($p in $procs) {',
+        '            Write-Log "Stopping lingering sibling process PID=$($p.ProcessId) ($($p.Name))"',
+        '            & taskkill.exe /F /T /PID $p.ProcessId 2>$null | Out-Null',
+        '        }',
+        '    } catch {}',
+        '}',
+        'try {',
+        '    Set-Content -LiteralPath $logPath -Value "" -Encoding UTF8 -ErrorAction SilentlyContinue',
+        '    Write-Log "Updater started (mode=$($job.mode), $($job.fromVersion) -> $($job.toVersion), parentPid=$($job.parentPid))"',
+        '    Wait-PidExit ([int]$job.parentPid) 6000',
+        '    if ($job.serverPid) { Wait-PidExit ([int]$job.serverPid) 2000 }',
+        '    Stop-InstallDirProcesses $job.installDir',
+        '    $status = "success"',
+        '    $errMsg = ""',
+        '    if ($job.mode -eq "asar") {',
+        '        $target = [string]$job.targetAsarPath',
+        '        $staged = [string]$job.stagedFilePath',
+        '        $backup = "$target.bak"',
+        '        $swapped = $false',
+        '        $lastErr = ""',
+        '        if (-not (Test-Path -LiteralPath $staged)) {',
+        '            $lastErr = "Staged app.asar file missing"',
+        '        } elseif ($job.expectedSize -gt 0 -and (Get-Item -LiteralPath $staged).Length -ne [long]$job.expectedSize) {',
+        '            $actualStagedLen = (Get-Item -LiteralPath $staged).Length',
+        '            $lastErr = "Size mismatch before swap ($actualStagedLen != $($job.expectedSize))"',
+        '        } else {',
+        '            for ($attempt = 1; $attempt -le 30; $attempt++) {',
+        '                try {',
+        '                    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }',
+        '                    if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination $backup -Force }',
+        '                    Move-Item -LiteralPath $staged -Destination $target -Force',
+        '                    $newLen = (Get-Item -LiteralPath $target).Length',
+        '                    if ($job.expectedSize -gt 0 -and $newLen -ne [long]$job.expectedSize) {',
+        '                        Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue',
+        '                        if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $target -Force }',
+        '                        $lastErr = "Size mismatch after swap ($newLen != $($job.expectedSize))"',
+        '                        break',
+        '                    }',
+        '                    $swapped = $true',
+        '                    break',
+        '                } catch {',
+        '                    $lastErr = $_.Exception.Message',
+        '                    if (Test-Path -LiteralPath $backup) {',
+        '                        try {',
+        '                            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }',
+        '                            Move-Item -LiteralPath $backup -Destination $target -Force',
+        '                        } catch {}',
+        '                    }',
+        '                    if ($attempt -eq 5 -or $attempt -eq 15) { Stop-InstallDirProcesses $job.installDir }',
+        '                    Start-Sleep -Milliseconds 100',
+        '                }',
+        '            }',
+        '        }',
+        '        if ($swapped) {',
+        '            if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }',
+        '            try {',
+        '                $uninstKeys = Get-ChildItem "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall" -ErrorAction SilentlyContinue',
+        '                foreach ($k in $uninstKeys) {',
+        '                    $props = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue',
+        '                    if ($props.InstallLocation -and $props.InstallLocation.TrimEnd("\\").Equals($job.installDir.TrimEnd("\\"), [System.StringComparison]::OrdinalIgnoreCase)) {',
+        '                        Set-ItemProperty -LiteralPath $k.PSPath -Name "DisplayVersion" -Value $job.toVersion -ErrorAction SilentlyContinue',
+        '                    }',
+        '                }',
+        '            } catch {}',
+        '            Write-Log "Atomic app.asar swap succeeded in $($sw.ElapsedMilliseconds)ms"',
+        '        } else {',
+        '            if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }',
+        '            $status = "failed"',
+        '            $errMsg = "Could not replace app.asar: $lastErr"',
+        '            Write-Log $errMsg',
+        '        }',
+        '    } else {',
+        '        Write-Log "Running silent installer: $($job.stagedFilePath)"',
+        '        $proc = Start-Process -FilePath $job.stagedFilePath -ArgumentList "/S" -PassThru -Wait',
+        '        Write-Log "Installer finished with exit=$($proc.ExitCode) in $($sw.ElapsedMilliseconds)ms"',
+        '        if ($proc.ExitCode -ne 0) {',
+        '            $status = "failed"',
+        '            $errMsg = "Installer exited with code $($proc.ExitCode)"',
+        '        }',
+        '        Remove-Item -LiteralPath $job.stagedFilePath -Force -ErrorAction SilentlyContinue',
+        '    }',
+        '    Save-Result $status $errMsg',
+        '    if (Test-Path -LiteralPath $job.execPath) {',
+        '        Write-Log "Relaunching $($job.execPath)"',
+        '        Start-Process -FilePath $job.execPath -WorkingDirectory $job.installDir',
+        '    }',
+        '} catch {',
+        '    $msg = $_.Exception.Message',
+        '    Write-Log "Updater fatal error: $msg"',
+        '    Save-Result "failed" $msg',
+        '    if ($job -and $job.execPath -and (Test-Path -LiteralPath $job.execPath)) {',
+        '        try { Start-Process -FilePath $job.execPath -WorkingDirectory $job.installDir } catch {}',
+        '    }',
+        '} finally {',
+        '    if ($job -and $job.vbsPath) { Remove-Item -LiteralPath $job.vbsPath -Force -ErrorAction SilentlyContinue }',
+        '    Remove-Item -LiteralPath $JobPath -Force -ErrorAction SilentlyContinue',
+        '    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
+        '}',
+    ].join("\r\n");
+}
+
+function launchWindowsUpdateJob(payload: ApplyUpdatePayload): { started: boolean } {
+    const filePath = payload.filePath;
+    if (typeof filePath !== "string" || !filePath || !existsSync(filePath)) {
+        throw new Error("Update file not found");
+    }
+    const stat = statSync(filePath);
+    if (stat.size < 100_000) {
+        throw new Error("Update file is incomplete");
+    }
+    if (payload.mode === "asar") {
+        if (!app.isPackaged || Boolean(process.env.PORTABLE_EXECUTABLE_FILE)) {
+            throw new Error("Fast app.asar swap is only supported on installed builds");
+        }
+        if (!verifyAsarMagicHeader(filePath)) {
+            throw new Error("Staged app.asar failed header integrity check");
+        }
+    }
+    if (payload.expectedSha256) {
+        const actualSha = computeFileSha256(filePath);
+        if (actualSha.toLowerCase() !== payload.expectedSha256.toLowerCase()) {
+            throw new Error(`Checksum mismatch (${actualSha.slice(0, 12)} != ${payload.expectedSha256.slice(0, 12)})`);
+        }
+    }
+
+    const stamp = Date.now();
+    const ps1Path = join(tmpdir(), `imberio-apply-update-${stamp}.ps1`);
+    const jobPath = join(tmpdir(), `imberio-update-job-${stamp}.json`);
+    const vbsPath = join(tmpdir(), `imberio-launch-update-${stamp}.vbs`);
+    const installDir = dirname(process.execPath);
+    const targetAsarPath = join(process.resourcesPath, "app.asar");
+    const serverPid = StreamingServer.getManagedPid();
+
+    const jobData = {
+        mode: payload.mode,
+        parentPid: process.pid,
+        serverPid: serverPid || 0,
+        execPath: process.execPath,
+        installDir,
+        targetAsarPath,
+        stagedFilePath: filePath,
+        expectedSize: payload.expectedSize || stat.size,
+        resultPath: join(userDataPath, "update-result.json"),
+        logPath: join(tmpdir(), "imberio-updater.log"),
+        vbsPath,
+        fromVersion: payload.fromVersion || BUILD_META.version,
+        toVersion: payload.toVersion || "",
+        updatedPlugins: Array.isArray(payload.updatedPlugins) ? payload.updatedPlugins : [],
+        startedAt: stamp,
+    };
+
+    writeFileSync(ps1Path, buildWindowsUpdaterPs1(), "utf8");
+    writeFileSync(jobPath, JSON.stringify(jobData, null, 2), "utf8");
+    const vbsScript = [
+        'Dim sh',
+        'Set sh = CreateObject("WScript.Shell")',
+        'sh.Run "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & WScript.Arguments(0) & """ """ & WScript.Arguments(1) & """", 0, False',
+    ].join("\r\n") + "\r\n";
+    writeFileSync(vbsPath, vbsScript, "utf8");
+
+    const wscriptExe = join(process.env.SystemRoot || "C:\\Windows", "System32", "wscript.exe");
+    const child = spawn(wscriptExe, ["//B", "//Nologo", vbsPath, ps1Path, jobPath], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+    });
+    child.unref();
+
+    logger.info(`Launched fast detached updater (${payload.mode}, ${jobPath}); exiting immediately.`);
+    updatingQuit = true;
+    trayController.markQuitting();
+    StreamingServer.stop();
+    app.releaseSingleInstanceLock();
+    setImmediate(() => {
+        app.quit();
+    });
+    setTimeout(() => {
+        app.exit(0);
+    }, 1500).unref();
+    return { started: true };
+}
+
+ipcMain.handle(IPC_CHANNELS.UPDATE_GET_RUNTIME_INFO, () => {
+    const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+    const resourcesWritable = app.isPackaged && !isPortable && isDirWritable(process.resourcesPath);
+    return {
+        isPackaged: app.isPackaged,
+        isPortable,
+        platform: process.platform,
+        arch: process.arch,
+        execPath: process.execPath,
+        appAsarPath: app.isPackaged ? join(process.resourcesPath, "app.asar") : "",
+        resourcesWritable,
+        buildMeta: BUILD_META,
+    };
+});
+
+ipcMain.handle(IPC_CHANNELS.UPDATE_GET_LAST_RESULT, () => {
+    const resultPath = join(userDataPath, "update-result.json");
+    if (!existsSync(resultPath)) return null;
+    try {
+        const raw = readFileSync(resultPath, "utf8").replace(/^\uFEFF/, "");
+        unlinkSync(resultPath);
+        return JSON.parse(raw);
+    } catch {
+        try { unlinkSync(resultPath); } catch { /* ignore */ }
+        return null;
+    }
+});
+
+ipcMain.handle(IPC_CHANNELS.RELOAD_APP_CLEAN, async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    try {
+        await mainWindow.webContents.session.clearCache();
+    } catch {
+        // ignore cache clear error
+    }
+    mainWindow.webContents.reloadIgnoringCache();
+    return true;
+});
+
+ipcMain.handle(IPC_CHANNELS.UPDATE_APPLY, async (_event, payload: ApplyUpdatePayload) => {
+    if (process.platform === "win32") {
+        return launchWindowsUpdateJob(payload);
+    }
+    return { started: false };
+});
 
 ipcMain.handle("install-client-update", async (_event, installerPath: string) => {
-    if (typeof installerPath !== "string" || !installerPath || !existsSync(installerPath)) {
-        throw new Error("Installer file not found");
-    }
-    if (process.platform === "win32" && installerPath.toLowerCase().endsWith(".exe")) {
-        const stamp = Date.now();
-        const cmdPath = join(tmpdir(), `imberio-apply-update-${stamp}.cmd`);
-        const vbsPath = join(tmpdir(), `imberio-launch-update-${stamp}.vbs`);
-        const cmdScript = [
-            "@echo off",
-            "setlocal",
-            'set "LOG=%TEMP%\\imberio-updater.log"',
-            'echo [%DATE% %TIME%] Updater started > "%LOG%"',
-            "timeout /t 2 /nobreak >nul",
-            'taskkill /F /IM "iMBerio.exe" >nul 2>&1',
-            "timeout /t 1 /nobreak >nul",
-            'echo [%DATE% %TIME%] Running silent installer: "%~1" >> "%LOG%"',
-            '"%~1" /S',
-            'echo [%DATE% %TIME%] Installer finished with exit=%ERRORLEVEL% >> "%LOG%"',
-            "timeout /t 1 /nobreak >nul",
-            'if exist "%~2" (',
-            '    echo [%DATE% %TIME%] Relaunching "%~2" >> "%LOG%"',
-            '    start "" "%~2"',
-            ")",
-            'del /f /q "%~1" >nul 2>&1',
-            'del /f /q "%~3" >nul 2>&1',
-            '(goto) 2>nul & del /f /q "%~f0"',
-        ].join("\r\n");
-        writeFileSync(cmdPath, cmdScript, "utf-8");
-
-        const escVbs = (s: string) => s.replace(/"/g, '""');
-        const cmdLine = `"${escVbs(cmdPath)}" "${escVbs(installerPath)}" "${escVbs(process.execPath)}" "${escVbs(vbsPath)}"`;
-        const vbsScript = `CreateObject("WScript.Shell").Run "${cmdLine.replace(/"/g, '""')}", 0, False\r\n`;
-        writeFileSync(vbsPath, vbsScript, "utf-8");
-
-        const wscriptExe = join(process.env.SystemRoot || "C:\\Windows", "System32", "wscript.exe");
-        const child = spawn(wscriptExe, ["//B", "//Nologo", vbsPath], {
-            detached: true,
-            stdio: "ignore",
-            windowsHide: true,
+    if (process.platform === "win32" && typeof installerPath === "string" && installerPath.toLowerCase().endsWith(".exe")) {
+        return launchWindowsUpdateJob({
+            mode: "installer",
+            filePath: installerPath,
+            fromVersion: BUILD_META.version,
         });
-        child.unref();
-        logger.info(`Launched detached silent updater (${cmdPath}); quitting iMBerio in 500ms.`);
-        trayController.markQuitting();
-        setTimeout(() => {
-            app.quit();
-        }, 500);
-        return { started: true };
     }
     return { started: false };
 });
@@ -435,7 +785,7 @@ app.on("before-quit", (event) => {
     StreamingServer.stop();
     DownloadLibrary.stop();
 
-    if (!quitCleanupDone && isAutokillServiceEnabled()) {
+    if (!updatingQuit && !quitCleanupDone && isAutokillServiceEnabled()) {
         event.preventDefault();
         quitCleanupDone = true;
         Promise.resolve(terminateStremioServiceIfEnabled()).finally(() => {
