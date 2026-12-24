@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.1.4
+ * @version 3.1.5
  * @author iiMBdr
  * @default true
- * @changelog External browser Trakt sign-in with optional collapsed custom Client ID fallback for non-whitelisted testers while Production approval is pending.
+ * @changelog Switch to approved public Production Trakt Client ID so all users can sign in directly in one click.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -72,7 +72,7 @@
 
     const TRAKT_API = "https://api.trakt.tv";
     const TRAKT_AUTH = "https://auth.trakt.tv";
-    const DEFAULT_TRAKT_CLIENT_ID = "VL9tCk5eRt1AUxmoAO52eurijy64uz2MQn1zO1LX3Ns";
+    const DEFAULT_TRAKT_CLIENT_ID = "XkIXTZ9J4UJqvTpLnXYMneW57CFrHFFmqsSz_MuAr8U";
     const DEFAULT_REDIRECT_URI = "https://web.stremio.com/";
     const CINEMETA_BASE = "https://v3-cinemeta.strem.io";
     const STREMIO_API = "https://api.strem.io/api";
@@ -204,7 +204,13 @@
         readJSON(STORAGE_KEYS.TRAKT, {})
     );
     if (!traktConfig.redirectUri) traktConfig.redirectUri = DEFAULT_REDIRECT_URI;
-    if (!traktConfig.clientId && DEFAULT_TRAKT_CLIENT_ID) traktConfig.clientId = DEFAULT_TRAKT_CLIENT_ID;
+    if (
+        (!traktConfig.clientId ||
+            (!traktConfig.accessToken && traktConfig.clientId === "VL9tCk5eRt1AUxmoAO52eurijy64uz2MQn1zO1LX3Ns")) &&
+        DEFAULT_TRAKT_CLIENT_ID
+    ) {
+        traktConfig.clientId = DEFAULT_TRAKT_CLIENT_ID;
+    }
 
     let hiddenShows = new Set(readJSON(STORAGE_KEYS.HIDDEN_SHOWS, []));
     let droppedShows = new Set(readJSON(STORAGE_KEYS.DROPPED_SHOWS, []));
@@ -3035,9 +3041,9 @@
         return isTraktConnected();
     }
 
-    async function startTraktDeviceAuth(onConnected, customClientId) {
+    async function startTraktDeviceAuth(onConnected) {
         clearPkceFlow();
-        const cid = String(customClientId || DEFAULT_TRAKT_CLIENT_ID).trim();
+        const cid = String(DEFAULT_TRAKT_CLIENT_ID).trim();
         state.showTraktModal = true;
         if (!isCalendarRoute()) location.hash = "#/calendar";
         state.traktAuthFlow = {
@@ -7551,13 +7557,6 @@
                                           <div class="step-title">Connect your Trakt account</div>
                                           <div class="step-hint">Opens Trakt in your default browser using your existing browser login, and saves encrypted to your Stremio account.</div>
                                           <button class="btn btn-solid" style="width:100%;margin-top:12px;" data-start-trakt-auth="1">Sign in with Trakt ${ICONS.external}</button>
-                                          <details style="margin-top:10px;">
-                                              <summary style="cursor:pointer;font-size:11.5px;color:var(--text-3);">Seeing "app is in development"? Use your own Client ID</summary>
-                                              <div class="field" style="margin-top:8px;">
-                                                  <input id="tvtc-custom-cid" type="text" placeholder="Optional Trakt Client ID" />
-                                              </div>
-                                              <button class="btn" style="width:100%;" data-start-custom-device="1">Sign in with Custom Client ID ${ICONS.external}</button>
-                                          </details>
                                       </div>
                                       `
                             }
@@ -8498,18 +8497,6 @@
             if (target.closest("[data-start-trakt-auth]")) {
                 e.stopPropagation();
                 void startTraktDeviceAuth();
-                return;
-            }
-
-            if (target.closest("[data-start-custom-device]")) {
-                e.stopPropagation();
-                const customCid = shadowRoot.getElementById("tvtc-custom-cid")?.value?.trim() || "";
-                if (!customCid) {
-                    state.traktAuthFlow = { error: "Paste a Trakt Client ID first." };
-                    render();
-                    return;
-                }
-                void startTraktDeviceAuth(undefined, customCid);
                 return;
             }
 
