@@ -754,9 +754,12 @@ function renderNavbarUpdateUI(): void {
     }
 
     const isFast = Updater.canUseFastAsarUpdate(st.release, st.runtimeInfo);
-    const fastLabel = isFast && st.release.asar
-        ? `⚡ Fast Update · ${(st.release.asar.size / 1024 / 1024).toFixed(1)} MB`
+    const fastSizeText = st.release.asar
+        ? st.release.asar.size < 1024 * 1024
+            ? `${Math.max(1, Math.round(st.release.asar.size / 1024))} KB`
+            : `${(st.release.asar.size / 1024 / 1024).toFixed(1)} MB`
         : "";
+    const fastLabel = isFast && fastSizeText ? `⚡ Fast Update · ${fastSizeText}` : "";
 
     const btnLabel =
         st.stage === "finding"

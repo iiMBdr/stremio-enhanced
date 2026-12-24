@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.1.3
+ * @version 3.1.4
  * @author iiMBdr
  * @default true
- * @changelog Opens Trakt directly in your default browser (using your existing browser login) with auto-copied activation code, auto-connect polling, and encrypted Stremio cloud backup.
+ * @changelog External browser Trakt sign-in with optional collapsed custom Client ID fallback for non-whitelisted testers while Production approval is pending.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -3035,9 +3035,9 @@
         return isTraktConnected();
     }
 
-    async function startTraktDeviceAuth(onConnected) {
+    async function startTraktDeviceAuth(onConnected, customClientId) {
         clearPkceFlow();
-        const cid = DEFAULT_TRAKT_CLIENT_ID;
+        const cid = String(customClientId || DEFAULT_TRAKT_CLIENT_ID).trim();
         state.showTraktModal = true;
         if (!isCalendarRoute()) location.hash = "#/calendar";
         state.traktAuthFlow = {
@@ -7551,6 +7551,13 @@
                                           <div class="step-title">Connect your Trakt account</div>
                                           <div class="step-hint">Opens Trakt in your default browser using your existing browser login, and saves encrypted to your Stremio account.</div>
                                           <button class="btn btn-solid" style="width:100%;margin-top:12px;" data-start-trakt-auth="1">Sign in with Trakt ${ICONS.external}</button>
+                                          <details style="margin-top:10px;">
+                                              <summary style="cursor:pointer;font-size:11.5px;color:var(--text-3);">Seeing "app is in development"? Use your own Client ID</summary>
+                                              <div class="field" style="margin-top:8px;">
+                                                  <input id="tvtc-custom-cid" type="text" placeholder="Optional Trakt Client ID" />
+                                              </div>
+                                              <button class="btn" style="width:100%;" data-start-custom-device="1">Sign in with Custom Client ID ${ICONS.external}</button>
+                                          </details>
                                       </div>
                                       `
                             }
@@ -8491,6 +8498,18 @@
             if (target.closest("[data-start-trakt-auth]")) {
                 e.stopPropagation();
                 void startTraktDeviceAuth();
+                return;
+            }
+
+            if (target.closest("[data-start-custom-device]")) {
+                e.stopPropagation();
+                const customCid = shadowRoot.getElementById("tvtc-custom-cid")?.value?.trim() || "";
+                if (!customCid) {
+                    state.traktAuthFlow = { error: "Paste a Trakt Client ID first." };
+                    render();
+                    return;
+                }
+                void startTraktDeviceAuth(undefined, customCid);
                 return;
             }
 
