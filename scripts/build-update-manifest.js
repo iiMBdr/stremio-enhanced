@@ -91,14 +91,17 @@ function computeRuntimeInputsHash() {
 	hash.update(JSON.stringify(payload) + '\n');
 
 	const watchedFiles = [
-		'scripts/bundle-libmpv.js',
-		'images/icon.ico',
-		'images/icon.png',
+		{ rel: 'scripts/bundle-libmpv.js', text: true },
+		{ rel: 'images/icon.ico', text: false },
+		{ rel: 'images/icon.png', text: false },
 	];
-	for (const rel of watchedFiles) {
+	for (const { rel, text } of watchedFiles) {
 		const full = path.join(ROOT, rel);
 		if (fs.existsSync(full)) {
-			hash.update(`${rel}:${sha256File(full)}\n`);
+			const fileHash = text
+				? crypto.createHash('sha256').update(fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n')).digest('hex')
+				: sha256File(full);
+			hash.update(`${rel}:${fileHash}\n`);
 		}
 	}
 	return hash.digest('hex').slice(0, 24);

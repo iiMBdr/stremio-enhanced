@@ -438,9 +438,16 @@ function createDeveloperFooter(attrName: string, groupClass?: string, labelClass
         shell.openExternal("https://github.com/iiMBdr").catch(() => {});
     });
 
-    const second = document.createElement("span");
-    second.className = "enhanced-nav-footer-name";
+    const second = document.createElement("a");
+    second.href = "https://github.com/iMAboud";
+    second.target = "_blank";
+    second.rel = "noreferrer";
+    second.className = "enhanced-nav-footer-link";
     second.textContent = "iMAboud";
+    second.addEventListener("click", (e) => {
+        e.preventDefault();
+        shell.openExternal("https://github.com/iMAboud").catch(() => {});
+    });
 
     label.appendChild(link);
     label.appendChild(second);
