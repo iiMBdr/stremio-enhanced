@@ -1,0 +1,46 @@
+name: Update Beta Plugin & Theme Hub Registry
+
+on:
+  push:
+    branches:
+      - beta
+    paths:
+      - 'hub/plugins/**'
+      - 'hub/themes/**'
+      - 'scripts/generate-hub-registry.js'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-registry-beta:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout beta branch
+        uses: actions/checkout@v4
+        with:
+          ref: beta
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Generate hub/registry.json for beta branch
+        env:
+          HUB_BRANCH: beta
+        run: node scripts/generate-hub-registry.js
+
+      - name: Commit updated hub/registry.json if changed
+        run: |
+          if git diff --quiet hub/registry.json; then
+            echo "hub/registry.json is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add hub/registry.json
+          git commit -m "Auto-update beta hub/registry.json"
+          git push origin beta

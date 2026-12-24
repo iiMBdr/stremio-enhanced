@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { IPC_CHANNELS } from '../constants';
+import { CHANNEL, IPC_CHANNELS } from '../constants';
 import { getLogger } from '../utils/logger';
 
 const logger = getLogger('TrayController');
@@ -102,7 +102,7 @@ export const trayController = {
             }
 
             tray = new Tray(icon);
-            tray.setToolTip('iMBerio');
+            tray.setToolTip(CHANNEL.appName);
 
             const showWindow = () => {
                 const win = getMainWindow();
@@ -117,7 +117,7 @@ export const trayController = {
 
             const contextMenu = Menu.buildFromTemplate([
                 {
-                    label: 'Show iMBerio',
+                    label: `Show ${CHANNEL.appName}`,
                     click: showWindow,
                 },
                 { type: 'separator' },

@@ -39,3 +39,19 @@ const srcDir = 'src/components';
 const destDir = 'dist/components';
 
 copyFiles(srcDir, destDir);
+
+const buildMetaDest = path.join(__dirname, 'dist', 'build-meta.json');
+if (!fs.existsSync(buildMetaDest)) {
+    const ver = fs.existsSync(versionFileSrc) ? fs.readFileSync(versionFileSrc, 'utf8').trim() : '0.0.0';
+    const isBeta = ver.toLowerCase().includes('-beta');
+    const fallbackMeta = {
+        channel: isBeta ? 'beta' : 'stable',
+        version: ver,
+        tag: `v${ver}`,
+        buildNumber: 0,
+        commitSha: '',
+        runtimeHash: '',
+        builtAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(buildMetaDest, JSON.stringify(fallbackMeta, null, 2) + '\n', 'utf8');
+}
