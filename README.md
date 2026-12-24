@@ -252,4 +252,4 @@ If you are interested in this project, check out my Rust forks of [stremio-linux
 
 - **This project** is licensed under the MIT License.
 
-<p align="center">💻 Developed with ❤️ by <a href="https://github.com/REVENGE977">REVENGE977</a> | 📜 Licensed under MIT</p>
+<p align="center">💻 iMA uses Trakt but is not endorsed or certified by Trakt | 📜 Licensed under MIT</p>
