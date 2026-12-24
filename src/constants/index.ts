@@ -170,6 +170,7 @@ export const IPC_CHANNELS = {
     UPDATE_GET_LAST_RESULT: 'update-get-last-result',
     UPDATE_APPLY: 'update-apply',
     RELOAD_APP_CLEAN: 'reload-app-clean',
+    OAUTH_AUTHORIZE: 'oauth-authorize',
 } as const;
 
 // File extensions for mods

@@ -753,6 +753,114 @@ ipcMain.handle(IPC_CHANNELS.RELOAD_APP_CLEAN, async () => {
     return true;
 });
 
+const ALLOWED_OAUTH_HOSTS = new Set(["auth.trakt.tv", "trakt.tv"]);
+
+ipcMain.handle(
+    IPC_CHANNELS.OAUTH_AUTHORIZE,
+    async (_event, payload: { authorizeUrl?: string; redirectUri?: string; title?: string }) => {
+        const authorizeUrl = String(payload?.authorizeUrl || "").trim();
+        const redirectUri = String(payload?.redirectUri || "").trim();
+        let parsedAuth: URL;
+        let parsedRedirect: URL;
+        try {
+            parsedAuth = new URL(authorizeUrl);
+            parsedRedirect = new URL(redirectUri);
+        } catch {
+            return { ok: false, error: "Invalid OAuth URL" };
+        }
+        if (parsedAuth.protocol !== "https:" || !ALLOWED_OAUTH_HOSTS.has(parsedAuth.hostname.toLowerCase())) {
+            return { ok: false, error: "Disallowed OAuth provider host" };
+        }
+        if (parsedRedirect.protocol !== "https:" && parsedRedirect.hostname !== "localhost" && parsedRedirect.hostname !== "127.0.0.1") {
+            return { ok: false, error: "Invalid OAuth redirect URI" };
+        }
+
+        const expectedOrigin = parsedRedirect.origin.toLowerCase();
+        const expectedPath = parsedRedirect.pathname.replace(/\/+$/, "");
+
+        return new Promise<{ ok: boolean; code?: string; callbackUrl?: string; error?: string; cancelled?: boolean }>((resolve) => {
+            let settled = false;
+            const authWin = new BrowserWindow({
+                parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+                width: 520,
+                height: 700,
+                resizable: true,
+                minimizable: false,
+                maximizable: false,
+                autoHideMenuBar: true,
+                title: payload?.title || "Sign in with Trakt",
+                icon: resolveAppIconPath(),
+                backgroundColor: "#0c0b11",
+                webPreferences: {
+                    nodeIntegration: false,
+                    contextIsolation: true,
+                    sandbox: true,
+                    partition: "persist:imberio-oauth",
+                },
+            });
+            authWin.setMenu(null);
+
+            const finish = (res: { ok: boolean; code?: string; callbackUrl?: string; error?: string; cancelled?: boolean }) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeoutId);
+                if (!authWin.isDestroyed()) {
+                    authWin.close();
+                }
+                resolve(res);
+            };
+
+            const timeoutId = setTimeout(() => {
+                finish({ ok: false, error: "Sign-in timed out", cancelled: true });
+            }, 5 * 60 * 1000);
+
+            const checkCallbackUrl = (rawUrl: string, ev?: { preventDefault: () => void }): boolean => {
+                try {
+                    const u = new URL(rawUrl);
+                    const sameOrigin = u.origin.toLowerCase() === expectedOrigin;
+                    const normPath = u.pathname.replace(/\/+$/, "");
+                    const pathMatches = !expectedPath || normPath === expectedPath || normPath.startsWith(`${expectedPath}/`);
+                    if (!sameOrigin || !pathMatches) return false;
+
+                    const code = u.searchParams.get("code");
+                    const err = u.searchParams.get("error");
+                    if (code) {
+                        ev?.preventDefault();
+                        finish({ ok: true, code: code.trim(), callbackUrl: rawUrl });
+                        return true;
+                    }
+                    if (err) {
+                        ev?.preventDefault();
+                        const desc = u.searchParams.get("error_description") || err;
+                        finish({ ok: false, error: desc, cancelled: err === "access_denied" });
+                        return true;
+                    }
+                } catch {
+                    // ignore malformed URLs
+                }
+                return false;
+            };
+
+            authWin.webContents.on("will-redirect", (ev, url) => {
+                checkCallbackUrl(url, ev);
+            });
+            authWin.webContents.on("will-navigate", (ev, url) => {
+                checkCallbackUrl(url, ev);
+            });
+            authWin.webContents.on("did-navigate", (_ev, url) => {
+                checkCallbackUrl(url);
+            });
+            authWin.on("closed", () => {
+                finish({ ok: false, cancelled: true });
+            });
+
+            authWin.loadURL(authorizeUrl).catch((err: Error) => {
+                finish({ ok: false, error: err?.message || "Failed to load Trakt sign-in page" });
+            });
+        });
+    }
+);
+
 ipcMain.handle(IPC_CHANNELS.UPDATE_APPLY, async (_event, payload: ApplyUpdatePayload) => {
     if (process.platform === "win32") {
         return launchWindowsUpdateJob(payload);

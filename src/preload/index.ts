@@ -56,6 +56,8 @@ export const stremioEnhancedAPI = {
     ...pluginPlayerAPI,
     ...downloadsAPI,
     captureBackdrop: (): Promise<string> => ipcRenderer.invoke("imberio-capture-backdrop"),
+    oauthAuthorize: (opts: { authorizeUrl: string; redirectUri: string; title?: string }): Promise<{ ok: boolean; code?: string; callbackUrl?: string; error?: string; cancelled?: boolean }> =>
+        ipcRenderer.invoke(IPC_CHANNELS.OAUTH_AUTHORIZE, opts),
 };
 
 // Patch the history methods to trigger a hashchange event when they are called

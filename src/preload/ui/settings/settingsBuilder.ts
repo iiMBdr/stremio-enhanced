@@ -440,6 +440,7 @@ function createDeveloperFooter(attrName: string, groupClass?: string, labelClass
     });
 
     label.appendChild(link);
+    label.appendChild(document.createTextNode(" & iMAboud"));
     group.appendChild(label);
     return group;
 }

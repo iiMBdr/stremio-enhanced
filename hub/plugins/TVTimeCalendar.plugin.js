@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.0.6
+ * @version 3.1.0
  * @author iiMBdr
  * @default true
- * @changelog Dropped shows now show their exact red progress bar & episode count where you stopped (e.g. Dropped · 12/52 · 23%) across My Shows, Lists, Picker, and Stats KPIs.
+ * @changelog Encrypted Trakt cloud sync tied to your Stremio account (auto-restores across installs, formats & Beta while preserving existing logins), plus 1-click in-app Trakt sign-in popup without copying callback URLs.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -72,9 +72,14 @@
 
     const TRAKT_API = "https://api.trakt.tv";
     const TRAKT_AUTH = "https://auth.trakt.tv";
+    // Optional shared public PKCE Client ID (no secret required by Trakt PKCE).
+    // Leave empty to prompt for a user-provided Client ID; existing users' saved clientId is always preserved.
+    const DEFAULT_TRAKT_CLIENT_ID = "";
     const DEFAULT_REDIRECT_URI = "https://web.stremio.com/";
     const CINEMETA_BASE = "https://v3-cinemeta.strem.io";
     const STREMIO_API = "https://api.strem.io/api";
+    const STREMIO_TRAKT_VAULT_ID = "imberio:trakt:vault:v1";
+    const STREMIO_TRAKT_VAULT_PREFIX = "imberio_trakt_v1:";
 
     // Fetch 180 days (~6 months) of upcoming Trakt releases in 30-day slices + all future Cinemeta dates
     const TRAKT_UPCOMING_DAYS = 180;
@@ -196,10 +201,12 @@
             username: "",
             slug: "",
             name: "",
+            updatedAt: 0,
         },
         readJSON(STORAGE_KEYS.TRAKT, {})
     );
     if (!traktConfig.redirectUri) traktConfig.redirectUri = DEFAULT_REDIRECT_URI;
+    if (!traktConfig.clientId && DEFAULT_TRAKT_CLIENT_ID) traktConfig.clientId = DEFAULT_TRAKT_CLIENT_ID;
 
     let hiddenShows = new Set(readJSON(STORAGE_KEYS.HIDDEN_SHOWS, []));
     let droppedShows = new Set(readJSON(STORAGE_KEYS.DROPPED_SHOWS, []));
@@ -231,6 +238,8 @@
         lightboxUrl: "",
         showTraktModal: false,
         traktAuthFlow: null,
+        traktCloudStatus: "idle", // "idle" | "syncing" | "synced" | "error"
+        traktCloudError: "",
         toast: null,
         toastTimer: null,
         countdownTimer: null,
@@ -302,8 +311,254 @@
         return `${days}d ago`;
     }
 
-    function saveTrakt() {
+    function saveTrakt(syncCloud = true) {
+        traktConfig.updatedAt = Date.now();
         writeJSON(STORAGE_KEYS.TRAKT, traktConfig);
+        if (syncCloud && isTraktConnected()) {
+            void saveTraktToStremioCloud(false);
+        }
+    }
+
+    // -------------------- Encrypted Stremio Account Trakt Cloud Vault --------------------
+    // Stores AES-256-GCM encrypted Trakt credentials inside an invisible soft-deleted
+    // Stremio libraryItem (removed: true, temp: true) so Trakt automatically restores
+    // across reinstalls, PC formats, devices, and Stable <-> Beta while staying invisible in Stremio UI.
+    let cloudVaultSyncInFlight = null;
+    let lastCloudSyncedUserId = "";
+
+    function getStremioAuthContext() {
+        const profile = getStremioProfile();
+        const authKey = profile?.auth?.key;
+        const userId = profile?.auth?.user?._id;
+        const dateRegistered = profile?.auth?.user?.dateRegistered || "";
+        if (!authKey || !userId) return null;
+        return { authKey: String(authKey), userId: String(userId), dateRegistered: String(dateRegistered) };
+    }
+
+    function base64UrlDecodeToBytes(str) {
+        const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+        const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + pad;
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes;
+    }
+
+    async function deriveStremioVaultKey(userId, dateRegistered) {
+        const enc = new TextEncoder();
+        const keyMaterial = await crypto.subtle.importKey(
+            "raw",
+            enc.encode(`imberio-trakt-vault:${userId}:${dateRegistered}`),
+            { name: "PBKDF2" },
+            false,
+            ["deriveKey"]
+        );
+        return crypto.subtle.deriveKey(
+            {
+                name: "PBKDF2",
+                salt: enc.encode(`stremio-enhanced-vault-v1:${userId}`),
+                iterations: 100000,
+                hash: "SHA-256",
+            },
+            keyMaterial,
+            { name: "AES-GCM", length: 256 },
+            false,
+            ["encrypt", "decrypt"]
+        );
+    }
+
+    async function encryptTraktVaultPayload(payload, userId, dateRegistered) {
+        const key = await deriveStremioVaultKey(userId, dateRegistered);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const plain = new TextEncoder().encode(JSON.stringify(payload));
+        const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain);
+        const combined = new Uint8Array(iv.length + cipherBuf.byteLength);
+        combined.set(iv, 0);
+        combined.set(new Uint8Array(cipherBuf), iv.length);
+        return `${STREMIO_TRAKT_VAULT_PREFIX}${base64UrlEncode(combined)}`;
+    }
+
+    async function decryptTraktVaultPayload(encoded, userId, dateRegistered) {
+        if (typeof encoded !== "string" || !encoded.startsWith(STREMIO_TRAKT_VAULT_PREFIX)) return null;
+        try {
+            const raw = base64UrlDecodeToBytes(encoded.slice(STREMIO_TRAKT_VAULT_PREFIX.length));
+            if (raw.length < 28) return null;
+            const iv = raw.slice(0, 12);
+            const cipher = raw.slice(12);
+            const key = await deriveStremioVaultKey(userId, dateRegistered);
+            const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipher);
+            const parsed = JSON.parse(new TextDecoder().decode(plainBuf));
+            return parsed && typeof parsed === "object" ? parsed : null;
+        } catch {
+            return null;
+        }
+    }
+
+    async function saveTraktToStremioCloud(clear = false) {
+        const ctx = getStremioAuthContext();
+        if (!ctx) return false;
+        state.traktCloudStatus = "syncing";
+        state.traktCloudError = "";
+        try {
+            let watchedField = "";
+            if (!clear && isTraktConnected()) {
+                watchedField = await encryptTraktVaultPayload(
+                    {
+                        v: 1,
+                        clientId: traktConfig.clientId,
+                        redirectUri: traktConfig.redirectUri || DEFAULT_REDIRECT_URI,
+                        accessToken: traktConfig.accessToken,
+                        refreshToken: traktConfig.refreshToken || "",
+                        expiresAt: Number(traktConfig.expiresAt) || 0,
+                        username: traktConfig.username || "",
+                        slug: traktConfig.slug || "",
+                        name: traktConfig.name || "",
+                        updatedAt: Number(traktConfig.updatedAt) || Date.now(),
+                    },
+                    ctx.userId,
+                    ctx.dateRegistered
+                );
+            }
+            const nowIso = new Date().toISOString();
+            const item = {
+                _id: STREMIO_TRAKT_VAULT_ID,
+                name: "",
+                type: "other",
+                poster: "",
+                posterShape: "poster",
+                removed: true,
+                temp: true,
+                _ctime: "2026-01-01T00:00:00.000Z",
+                _mtime: nowIso,
+                state: {
+                    lastWatched: nowIso,
+                    timeWatched: 0,
+                    timeOffset: 0,
+                    overallTimeWatched: 0,
+                    timesWatched: 0,
+                    flaggedWatched: 0,
+                    duration: 0,
+                    video_id: "",
+                    watched: watchedField,
+                    noNotif: true,
+                },
+            };
+            const resp = await fetch(`${STREMIO_API}/datastorePut`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    authKey: ctx.authKey,
+                    collection: "libraryItem",
+                    changes: [item],
+                }),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const data = await resp.json().catch(() => null);
+            if (data?.error) throw new Error(data.error.message || "Stremio datastorePut rejected");
+            state.traktCloudStatus = clear ? "idle" : "synced";
+            if (state.showTraktModal) render();
+            return true;
+        } catch (err) {
+            state.traktCloudStatus = "error";
+            state.traktCloudError = err?.message || "Could not sync to Stremio account";
+            console.warn("[TVTimeCalendar] Trakt cloud vault save failed:", err);
+            if (state.showTraktModal) render();
+            return false;
+        }
+    }
+
+    async function loadTraktFromStremioCloud() {
+        const ctx = getStremioAuthContext();
+        if (!ctx) return null;
+        try {
+            const resp = await fetch(`${STREMIO_API}/datastoreGet`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    authKey: ctx.authKey,
+                    collection: "libraryItem",
+                    ids: [STREMIO_TRAKT_VAULT_ID],
+                }),
+            });
+            if (!resp.ok) return null;
+            const data = await resp.json().catch(() => null);
+            const items = Array.isArray(data?.result) ? data.result : [];
+            const hit = items.find((it) => it && (it._id === STREMIO_TRAKT_VAULT_ID || it.id === STREMIO_TRAKT_VAULT_ID));
+            const encoded = hit?.state?.watched;
+            if (!encoded) return null;
+            return await decryptTraktVaultPayload(encoded, ctx.userId, ctx.dateRegistered);
+        } catch (err) {
+            console.warn("[TVTimeCalendar] Trakt cloud vault read failed:", err);
+            return null;
+        }
+    }
+
+    async function syncTraktCloudVault(force = false) {
+        const ctx = getStremioAuthContext();
+        if (!ctx) return false;
+        if (!force && lastCloudSyncedUserId === ctx.userId) return false;
+        if (cloudVaultSyncInFlight) return cloudVaultSyncInFlight;
+
+        cloudVaultSyncInFlight = (async () => {
+            try {
+                const cloud = await loadTraktFromStremioCloud();
+                lastCloudSyncedUserId = ctx.userId;
+
+                const cloudValid = Boolean(cloud && cloud.clientId && (cloud.accessToken || cloud.refreshToken));
+                const localConnected = isTraktConnected();
+
+                if (!localConnected && cloudValid) {
+                    traktConfig = {
+                        clientId: String(cloud.clientId),
+                        redirectUri: String(cloud.redirectUri || DEFAULT_REDIRECT_URI),
+                        accessToken: String(cloud.accessToken || ""),
+                        refreshToken: String(cloud.refreshToken || ""),
+                        expiresAt: Number(cloud.expiresAt) || 0,
+                        username: String(cloud.username || ""),
+                        slug: String(cloud.slug || ""),
+                        name: String(cloud.name || ""),
+                        updatedAt: Number(cloud.updatedAt) || Date.now(),
+                    };
+                    writeJSON(STORAGE_KEYS.TRAKT, traktConfig);
+                    state.traktCloudStatus = "synced";
+                    if (traktConfig.refreshToken && (!traktConfig.accessToken || !traktConfig.expiresAt || Date.now() >= traktConfig.expiresAt - 3600 * 1000)) {
+                        await refreshTraktTokenIfNeeded(true).catch(() => {});
+                    }
+                    if (!traktConfig.username) {
+                        await fetchTraktProfile().catch(() => {});
+                    }
+                    showToast(`Restored Trakt (@${traktConfig.username || "connected"}) from Stremio account`, "success");
+                    if (state.showTraktModal || isCalendarRoute()) render();
+                    return true;
+                }
+
+                if (localConnected) {
+                    const localUpdated = Number(traktConfig.updatedAt) || 0;
+                    const cloudUpdated = Number(cloud?.updatedAt) || 0;
+                    if (cloudValid && cloudUpdated > localUpdated + 60_000 && cloud.clientId === traktConfig.clientId) {
+                        traktConfig.accessToken = String(cloud.accessToken || traktConfig.accessToken);
+                        if (cloud.refreshToken) traktConfig.refreshToken = String(cloud.refreshToken);
+                        if (cloud.expiresAt) traktConfig.expiresAt = Number(cloud.expiresAt);
+                        if (cloud.username) traktConfig.username = String(cloud.username);
+                        if (cloud.slug) traktConfig.slug = String(cloud.slug);
+                        if (cloud.name) traktConfig.name = String(cloud.name);
+                        traktConfig.updatedAt = cloudUpdated;
+                        writeJSON(STORAGE_KEYS.TRAKT, traktConfig);
+                        state.traktCloudStatus = "synced";
+                    } else if (!cloudValid || localUpdated > cloudUpdated + 60_000) {
+                        // Silently back up existing local Trakt login into the user's Stremio account
+                        await saveTraktToStremioCloud(false);
+                    } else {
+                        state.traktCloudStatus = "synced";
+                    }
+                }
+                return false;
+            } finally {
+                cloudVaultSyncInFlight = null;
+            }
+        })();
+
+        return cloudVaultSyncInFlight;
     }
 
     function saveHiddenShows() {
@@ -2435,6 +2690,12 @@
         render();
 
         try {
+            // Ensure Stremio cloud vault restore runs BEFORE fetching Trakt data on fresh installs/Beta
+            if (!isTraktConnected()) {
+                await syncTraktCloudVault(false).catch(() => {});
+            } else {
+                void syncTraktCloudVault(false).catch(() => {});
+            }
             let traktErr = null;
             const [stremioRes, traktRes] = await Promise.all([
                 fetchStremioAllData(force).catch((err) => {
@@ -2754,18 +3015,18 @@
         state.traktAuthFlow = null;
     }
 
-    async function startTraktPkceAuth(clientId, redirectUri) {
-        const cid = String(clientId || "").trim();
-        const ruri = String(redirectUri || DEFAULT_REDIRECT_URI).trim();
+    async function startTraktPkceAuth(clientId, redirectUri, forceManual = false) {
+        const cid = String(clientId || traktConfig.clientId || DEFAULT_TRAKT_CLIENT_ID).trim();
+        const ruri = String(redirectUri || traktConfig.redirectUri || DEFAULT_REDIRECT_URI).trim();
         if (!cid || !ruri) {
-            state.traktAuthFlow = { error: "Enter both Client ID and Redirect URI." };
+            state.traktAuthFlow = { error: "Enter your Trakt Client ID first." };
             render();
             return;
         }
 
         traktConfig.clientId = cid;
         traktConfig.redirectUri = ruri;
-        saveTrakt();
+        saveTrakt(false);
 
         try {
             const { codeVerifier, codeChallenge } = await generatePkcePair();
@@ -2777,6 +3038,44 @@
                 code_challenge_method: "S256",
             });
             const authorizeUrl = `${TRAKT_AUTH}/oauth/authorize?${params.toString()}`;
+
+            const canUsePopup = !forceManual && typeof StremioEnhancedAPI?.oauthAuthorize === "function";
+            if (canUsePopup) {
+                state.traktAuthFlow = {
+                    step: "popup_open",
+                    codeVerifier,
+                    authorizeUrl,
+                    exchanging: false,
+                    error: "",
+                };
+                render();
+
+                const res = await StremioEnhancedAPI.oauthAuthorize({
+                    authorizeUrl,
+                    redirectUri: ruri,
+                    title: "Sign in with Trakt",
+                });
+                if (!state.traktAuthFlow || state.traktAuthFlow.codeVerifier !== codeVerifier) return;
+
+                if (res?.ok && res.code) {
+                    await completeTraktPkceAuth(res.code);
+                    return;
+                }
+                if (res?.cancelled) {
+                    clearPkceFlow();
+                    render();
+                    return;
+                }
+                state.traktAuthFlow = {
+                    step: "awaiting_code",
+                    codeVerifier,
+                    authorizeUrl,
+                    exchanging: false,
+                    error: res?.error || "Popup sign-in could not complete. You can sign in via browser instead.",
+                };
+                render();
+                return;
+            }
 
             state.traktAuthFlow = {
                 step: "awaiting_code",
@@ -2839,12 +3138,11 @@
             const createdSec = Number(tok.created_at) || Math.floor(Date.now() / 1000);
             const expiresSec = Number(tok.expires_in) || 7776000;
             traktConfig.expiresAt = (createdSec + expiresSec) * 1000;
-            saveTrakt();
-
             clearPkceFlow();
             await fetchTraktProfile().catch(() => {});
+            saveTrakt(true);
             state.showTraktModal = false;
-            showToast("Trakt connected", "success");
+            showToast(getStremioAuthContext() ? "Trakt connected & saved to Stremio account" : "Trakt connected", "success");
             loadCalendarData(true);
         } catch (err) {
             flow.exchanging = false;
@@ -2856,15 +3154,18 @@
     function disconnectTrakt() {
         clearPkceFlow();
         traktConfig = {
-            clientId: traktConfig.clientId || "",
+            clientId: traktConfig.clientId || DEFAULT_TRAKT_CLIENT_ID || "",
             redirectUri: traktConfig.redirectUri || DEFAULT_REDIRECT_URI,
             accessToken: "",
             refreshToken: "",
             expiresAt: 0,
             username: "",
+            slug: "",
             name: "",
+            updatedAt: Date.now(),
         };
-        saveTrakt();
+        saveTrakt(false);
+        void saveTraktToStremioCloud(true);
         state.stats = null;
         state.showTraktModal = false;
         loadCalendarData(true);
@@ -7030,9 +7331,22 @@
         const connected = isTraktConnected();
         const flow = state.traktAuthFlow;
         const profile = getStremioProfile();
+        const stremioSignedIn = Boolean(getStremioAuthContext());
         const nativeTrakt = profile?.auth?.user?.trakt;
         const nativeValid = Boolean(nativeTrakt && Date.now() / 1000 < nativeTrakt.created_at + nativeTrakt.expires_in);
         const stremioUserId = profile?.auth?.user?._id;
+        const hasBuiltInClient = Boolean(DEFAULT_TRAKT_CLIENT_ID);
+        const hasPopupAuth = typeof StremioEnhancedAPI?.oauthAuthorize === "function";
+
+        const cloudBadge = !stremioSignedIn
+            ? `<span style="font-size:11.5px;color:var(--text-3);">Sign in to Stremio to auto-sync across installs</span>`
+            : state.traktCloudStatus === "synced"
+              ? `<span style="font-size:11.5px;color:var(--emerald);font-weight:600;">● Encrypted backup synced to Stremio account</span>`
+              : state.traktCloudStatus === "syncing"
+                ? `<span style="font-size:11.5px;color:var(--accent-light);">Syncing backup to Stremio account…</span>`
+                : state.traktCloudStatus === "error"
+                  ? `<span style="font-size:11.5px;color:#fca5a5;">Backup retry needed (${escapeHtml(state.traktCloudError || "error")})</span>`
+                  : `<span style="font-size:11.5px;color:var(--text-3);">Stremio cloud backup ready</span>`;
 
         return `
             <div class="modal-backdrop" data-close-modal="1">
@@ -7040,7 +7354,7 @@
                     <div class="modal-head">
                         <div>
                             <div class="modal-title">Trakt.tv Sync</div>
-                            <div class="modal-sub">Live upcoming schedule, watch stats, and 1-click watched sync via PKCE.</div>
+                            <div class="modal-sub">Live upcoming schedule, watch stats, and encrypted Stremio-account sync.</div>
                         </div>
                         <button class="circle-btn" data-close-modal="1" title="Close">${ICONS.close}</button>
                     </div>
@@ -7053,8 +7367,10 @@
                                     <span class="status-dot"></span>
                                     <span>Connected as <strong>@${escapeHtml(traktConfig.username || "Trakt User")}</strong></span>
                                 </div>
+                                <div style="margin-top:6px;">${cloudBadge}</div>
                                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
                                     <button class="btn btn-solid" data-trakt-sync="1">${ICONS.refresh}<span>Sync Now</span></button>
+                                    ${stremioSignedIn ? `<button class="btn" data-trakt-cloud-backup="1">Save to Stremio Cloud</button>` : ""}
                                     <button class="btn btn-trakt-off" data-trakt-disconnect="1">Disconnect</button>
                                 </div>
                             </div>
@@ -7062,45 +7378,75 @@
                             : `
                             ${flow?.error ? `<div class="err-box">${escapeHtml(flow.error)}</div>` : ""}
                             ${
-                                flow?.step === "awaiting_code"
+                                flow?.step === "popup_open"
                                     ? `
                                     <div class="step-box">
-                                        <div class="step-title">Paste the redirected URL or code</div>
-                                        <div class="step-hint">After approving on Trakt, copy the full URL from your browser (?code=...) and paste it below:</div>
-                                        <div class="field">
-                                            <input id="tvtc-pkce-callback" type="text" placeholder="https://web.stremio.com/?code=..." />
-                                        </div>
-                                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
-                                            <button class="btn btn-solid" style="flex:1;" data-complete-pkce="1">${flow.exchanging ? "Connecting..." : "Complete Sign-In"}</button>
-                                            <button class="btn" data-open-ext="${escapeHtml(flow.authorizeUrl)}">Re-open ${ICONS.external}</button>
-                                            <button class="btn" data-cancel-auth="1">Back</button>
+                                        <div class="step-title">Waiting for Trakt sign-in…</div>
+                                        <div class="step-hint">Approve access in the Trakt sign-in window. It will close and connect automatically.</div>
+                                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+                                            <button class="btn" data-open-manual-trakt="1">Use browser link instead ${ICONS.external}</button>
+                                            <button class="btn" data-cancel-auth="1">Cancel</button>
                                         </div>
                                     </div>
                                     `
-                                    : `
-                                    <div class="step-box">
-                                        <div class="step-title">1. Add Redirect URI in your Trakt app Settings</div>
-                                        <div class="step-hint">In developer.trakt.tv → your app → Settings → Redirect URIs:</div>
-                                        <div class="code-copy-row" style="margin-bottom:10px;">
-                                            <span>${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}</span>
-                                            <button class="mini-link" style="color:var(--accent-light)" data-copy-text="${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}">Copy</button>
+                                    : flow?.step === "awaiting_code"
+                                      ? `
+                                      <div class="step-box">
+                                          <div class="step-title">Paste the redirected URL or code</div>
+                                          <div class="step-hint">After approving on Trakt, copy the full URL from your browser (?code=...) and paste it below:</div>
+                                          <div class="field">
+                                              <input id="tvtc-pkce-callback" type="text" placeholder="https://web.stremio.com/?code=..." />
+                                          </div>
+                                          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                                              <button class="btn btn-solid" style="flex:1;" data-complete-pkce="1">${flow.exchanging ? "Connecting..." : "Complete Sign-In"}</button>
+                                              <button class="btn" data-open-ext="${escapeHtml(flow.authorizeUrl)}">Re-open ${ICONS.external}</button>
+                                              <button class="btn" data-cancel-auth="1">Back</button>
+                                          </div>
+                                      </div>
+                                      `
+                                      : hasBuiltInClient
+                                        ? `
+                                        <div class="step-box">
+                                            <div class="step-title">One-Click Trakt Sign-In</div>
+                                            <div class="step-hint">${hasPopupAuth ? "Opens Trakt inside iMBerio and connects automatically — no copying links. Saved encrypted to your Stremio account." : "Sign in with Trakt and save encrypted to your Stremio account."}</div>
+                                            <button class="btn btn-solid" style="width:100%;margin-top:10px;" data-start-trakt-auth="1">Sign in with Trakt</button>
+                                            <details style="margin-top:12px;">
+                                                <summary style="cursor:pointer;font-size:12px;color:var(--text-3);">Advanced: Use custom Trakt Client ID</summary>
+                                                <div class="field" style="margin-top:10px;">
+                                                    <label>Custom Client ID (optional)</label>
+                                                    <input id="tvtc-client-id" type="text" value="${escapeHtml(traktConfig.clientId && traktConfig.clientId !== DEFAULT_TRAKT_CLIENT_ID ? traktConfig.clientId : "")}" placeholder="Leave blank to use built-in" />
+                                                </div>
+                                                <div class="field">
+                                                    <label>Redirect URI</label>
+                                                    <input id="tvtc-redirect-uri" type="text" value="${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}" placeholder="https://web.stremio.com/" />
+                                                </div>
+                                            </details>
                                         </div>
-                                        <button class="btn" data-open-ext="https://developer.trakt.tv/apps">Open Trakt Developer Portal ${ICONS.external}</button>
-                                    </div>
-
-                                    <div class="step-box">
-                                        <div class="step-title">2. Sign in with PKCE (Client ID only)</div>
-                                        <div class="field">
-                                            <label>Client ID</label>
-                                            <input id="tvtc-client-id" type="text" value="${escapeHtml(traktConfig.clientId || "")}" placeholder="Paste your Trakt Client ID" />
+                                        `
+                                        : `
+                                        <div class="step-box">
+                                            <div class="step-title">Sign in with Trakt</div>
+                                            <div class="step-hint">${hasPopupAuth ? "Paste your Trakt Client ID once — sign-in completes automatically inside iMBerio (no URL copy/paste) and backs up encrypted to your Stremio account." : "Paste your Trakt Client ID to connect and back up encrypted to your Stremio account."}</div>
+                                            <div class="field" style="margin-top:10px;">
+                                                <label>Trakt Client ID</label>
+                                                <input id="tvtc-client-id" type="text" value="${escapeHtml(traktConfig.clientId || "")}" placeholder="Paste your Trakt Client ID" />
+                                            </div>
+                                            <button class="btn btn-solid" style="width:100%;" data-start-trakt-auth="1">Sign in with Trakt</button>
+                                            <details style="margin-top:12px;">
+                                                <summary style="cursor:pointer;font-size:12px;color:var(--text-3);">Need a Client ID or custom Redirect URI?</summary>
+                                                <div class="step-hint" style="margin-top:8px;">In developer.trakt.tv → your app → Redirect URI:</div>
+                                                <div class="code-copy-row" style="margin:6px 0 10px;">
+                                                    <span>${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}</span>
+                                                    <button class="mini-link" style="color:var(--accent-light)" data-copy-text="${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}">Copy</button>
+                                                </div>
+                                                <div class="field">
+                                                    <label>Redirect URI</label>
+                                                    <input id="tvtc-redirect-uri" type="text" value="${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}" placeholder="https://web.stremio.com/" />
+                                                </div>
+                                                <button class="btn" data-open-ext="https://developer.trakt.tv/apps">Open Trakt Developer Portal ${ICONS.external}</button>
+                                            </details>
                                         </div>
-                                        <div class="field">
-                                            <label>Redirect URI</label>
-                                            <input id="tvtc-redirect-uri" type="text" value="${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}" placeholder="https://web.stremio.com/" />
-                                        </div>
-                                        <button class="btn btn-solid" style="width:100%;" data-start-trakt-auth="1">Sign in with Trakt ${ICONS.external}</button>
-                                    </div>
-                                    `
+                                        `
                             }
                             `
                     }
@@ -8038,9 +8384,30 @@
 
             if (target.closest("[data-start-trakt-auth]")) {
                 e.stopPropagation();
-                const cid = shadowRoot.getElementById("tvtc-client-id")?.value || "";
+                const cid = shadowRoot.getElementById("tvtc-client-id")?.value || DEFAULT_TRAKT_CLIENT_ID || "";
                 const ruri = shadowRoot.getElementById("tvtc-redirect-uri")?.value || DEFAULT_REDIRECT_URI;
-                startTraktPkceAuth(cid, ruri);
+                void startTraktPkceAuth(cid, ruri, false);
+                return;
+            }
+
+            if (target.closest("[data-open-manual-trakt]")) {
+                e.stopPropagation();
+                const flow = state.traktAuthFlow;
+                if (flow?.authorizeUrl) {
+                    flow.step = "awaiting_code";
+                    flow.error = "";
+                    render();
+                    openExternalUrl(flow.authorizeUrl);
+                } else {
+                    void startTraktPkceAuth(traktConfig.clientId || DEFAULT_TRAKT_CLIENT_ID, traktConfig.redirectUri || DEFAULT_REDIRECT_URI, true);
+                }
+                return;
+            }
+
+            if (target.closest("[data-trakt-cloud-backup]")) {
+                e.stopPropagation();
+                const ok = await saveTraktToStremioCloud(false);
+                showToast(ok ? "Trakt backup saved to Stremio account" : "Could not save backup to Stremio", ok ? "success" : "error");
                 return;
             }
 
@@ -10549,6 +10916,16 @@
             syncDetailCommentsButton();
             syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
+            void syncTraktCloudVault(false).then((restored) => {
+                if (restored && isCalendarRoute()) loadCalendarData(true);
+            });
+            window.addEventListener("storage", (e) => {
+                if (!e.key || e.key === "profile") {
+                    void syncTraktCloudVault(false).then((restored) => {
+                        if (restored && isCalendarRoute()) loadCalendarData(true);
+                    });
+                }
+            });
         } else {
             document.addEventListener("DOMContentLoaded", init, { once: true });
         }

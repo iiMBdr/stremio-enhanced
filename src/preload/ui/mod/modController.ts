@@ -99,6 +99,7 @@ export const modController = {
                 shell: window.StremioEnhancedAPI.shell,
                 player: _scopedPlayer,
                 captureBackdrop: window.StremioEnhancedAPI.captureBackdrop,
+                oauthAuthorize: window.StremioEnhancedAPI.oauthAuthorize,
                 showPrompt: (title, message, defaultValue) => window.StremioEnhancedAPI.showPrompt(${pluginBaseJson}, title, message, defaultValue)
             };
 
