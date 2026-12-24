@@ -484,7 +484,11 @@ class Updater {
 
                 if (typeof document !== "undefined" && document.body) {
                     document.getElementById("updateModalContainer")?.remove();
-                    const templatePath = join(__dirname, "../components/update-modal/update-modal.html");
+                    const templateCandidates = [
+                        join(__dirname, "../components/update-modal/update-modal.html"),
+                        join(__dirname, "components/update-modal/update-modal.html"),
+                    ];
+                    const templatePath = templateCandidates.find((p) => existsSync(p)) || templateCandidates[0];
                     const releaseNotes = latest.body || (await this.getReleaseNotes());
                     const safeNotes = releaseNotes
                         .replace(/&/g, "&amp;")
@@ -569,11 +573,17 @@ class Updater {
         }
 
         try {
-            this.versionCache = readFileSync(
-                join(__dirname, "../", "../", "version"),
-                "utf-8"
-            ).trim();
-            return this.versionCache;
+            const candidates = [
+                join(__dirname, "version"),
+                join(__dirname, "..", "version"),
+                join(__dirname, "..", "..", "version"),
+            ];
+            const hit = candidates.find((p) => existsSync(p));
+            if (hit) {
+                this.versionCache = readFileSync(hit, "utf-8").trim();
+                return this.versionCache;
+            }
+            return "0.0.0";
         } catch (error) {
             this.logger.error(`Failed to read version file: ${(error as Error).message}`);
             return "0.0.0";

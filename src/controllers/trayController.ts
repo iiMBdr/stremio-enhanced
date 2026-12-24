@@ -16,6 +16,7 @@ export function resolveAppIconPath(): string {
     const candidates = [
         join(process.resourcesPath, iconFile),
         join(dirname(app.getAppPath()), iconFile),
+        join(__dirname, '..', 'images', iconFile),
         join(__dirname, '..', '..', 'images', iconFile),
         join(app.getAppPath(), 'images', iconFile),
         join(process.resourcesPath, 'images', iconFile),

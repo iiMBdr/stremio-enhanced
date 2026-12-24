@@ -35,6 +35,7 @@ const REPO_SLUG = "iiMBdr/stremio-enhanced";
 
 function readFallbackVersion(): string {
     const candidates = [
+        join(__dirname, "version"),
         join(__dirname, "..", "version"),
         join(__dirname, "..", "..", "version"),
     ];
@@ -53,6 +54,7 @@ function readFallbackVersion(): string {
 
 function loadBuildMeta(): BuildMeta {
     const candidates = [
+        join(__dirname, "build-meta.json"),
         join(__dirname, "..", "build-meta.json"),
         join(__dirname, "..", "..", "dist", "build-meta.json"),
     ];

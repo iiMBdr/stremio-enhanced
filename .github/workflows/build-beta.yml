@@ -2,6 +2,12 @@ name: Build and Release Windows Beta
 
 on:
   workflow_dispatch:
+    inputs:
+      full_installer:
+        description: 'Force full Windows NSIS installer build'
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - beta
@@ -11,7 +17,10 @@ on:
       - 'package-lock.json'
       - 'version'
       - 'copyComponents.js'
+      - 'scripts/bundle-app.js'
       - 'scripts/build-update-manifest.js'
+      - 'scripts/bundle-libmpv.js'
+      - 'images/icon.*'
       - '.github/workflows/build-beta.yml'
 
 concurrency:
@@ -22,34 +31,202 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release-beta:
-    name: Build & Release Windows x64 (Beta)
+  plan:
+    name: Plan Beta Build (Delta vs Full)
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.decide.outputs.mode }}
+      version: ${{ steps.decide.outputs.version }}
+      tag: ${{ steps.decide.outputs.tag }}
+      build_number: ${{ steps.decide.outputs.build_number }}
+      runtime_hash: ${{ steps.decide.outputs.runtime_hash }}
+      runtime_inputs_hash: ${{ steps.decide.outputs.runtime_inputs_hash }}
+
+    steps:
+      - name: Checkout beta branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Decide fast delta vs full installer
+        id: decide
+        run: |
+          RAW_VER=$(tr -d '\r\n ' < version)
+          BASE_VER=$(echo "$RAW_VER" | sed -E 's/-.*$//')
+          if [ -z "$BASE_VER" ]; then BASE_VER="2.7.0"; fi
+          RUN_NUM="${GITHUB_RUN_NUMBER}"
+          BETA_VER="${BASE_VER}-beta.${RUN_NUM}"
+          TAG_NAME="v${BETA_VER}"
+          INPUTS_HASH=$(node ./scripts/build-update-manifest.js runtime-inputs-hash)
+
+          MODE="full"
+          PREV_RUNTIME_HASH=""
+
+          if [ "${{ inputs.full_installer }}" != "true" ]; then
+            MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/beta-latest/update-manifest.json"
+            if curl -fsSL "$MANIFEST_URL" -o prev-manifest.json 2>/dev/null; then
+              DECISION=$(node -e '
+                const fs = require("fs");
+                const prev = JSON.parse(fs.readFileSync("prev-manifest.json", "utf8"));
+                const curHash = process.argv[1];
+                const ok = Boolean(
+                  prev &&
+                  prev.runtimeInputsHash &&
+                  prev.runtimeInputsHash === curHash &&
+                  prev.runtimeHash &&
+                  Array.isArray(prev.unpackedFiles) && prev.unpackedFiles.length > 0 &&
+                  prev.installer && prev.installer["win32-x64"] && prev.installer["win32-x64"].url
+                );
+                console.log(ok ? ("delta|" + prev.runtimeHash) : "full|");
+              ' "$INPUTS_HASH")
+              MODE="${DECISION%%|*}"
+              PREV_RUNTIME_HASH="${DECISION#*|}"
+            fi
+          fi
+
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          echo "version=${BETA_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${RUN_NUM}" >> "$GITHUB_OUTPUT"
+          echo "runtime_hash=${PREV_RUNTIME_HASH}" >> "$GITHUB_OUTPUT"
+          echo "runtime_inputs_hash=${INPUTS_HASH}" >> "$GITHUB_OUTPUT"
+          echo "Planned beta release: ${TAG_NAME} (mode=${MODE}, inputsHash=${INPUTS_HASH})"
+
+  build-delta:
+    name: Fast Delta Release (Linux ~20s)
+    needs: plan
+    if: needs.plan.outputs.mode == 'delta'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout beta branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Cache Linux build node_modules
+        id: cache-linux
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: v4-linux-delta-deps-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            v4-linux-delta-deps-
+
+      - name: Install build dependencies (only on cache miss)
+        if: steps.cache-linux.outputs.cache-hit != 'true'
+        run: npm install --ignore-scripts
+
+      - name: Generate release notes & fetch previous manifest
+        run: |
+          git fetch --tags --depth=1 || true
+          PREV_TAG=$(git tag -l "v*-beta.*" --sort=-creatordate | head -n 1)
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (%h)" --no-merges || true)
+          else
+            COMMITS=$(git log -n 10 --pretty=format:"- %s (%h)" --no-merges || true)
+          fi
+          if [ -z "$COMMITS" ]; then
+            COMMITS="- Fast beta delta build (${GITHUB_SHA:0:7})"
+          fi
+          {
+            echo "## iMBerio Beta v${{ needs.plan.outputs.version }}"
+            echo ""
+            echo "### Changes in this Beta Build"
+            echo "$COMMITS"
+          } > release-notes.md
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/beta-latest/update-manifest.json" -o prev-manifest.json
+
+      - name: Typecheck, bundle & copy assets
+        run: npm run dist
+
+      - name: Stamp build metadata & pack delta app.asar.gz
+        run: |
+          node ./scripts/build-update-manifest.js prepare \
+            --channel beta \
+            --version "${{ needs.plan.outputs.version }}" \
+            --tag "${{ needs.plan.outputs.tag }}" \
+            --build-number "${{ needs.plan.outputs.build_number }}" \
+            --commit-sha "${{ github.sha }}" \
+            --runtime-hash "${{ needs.plan.outputs.runtime_hash }}" \
+            --platform win \
+            --arch x64 \
+            --sync-pkg
+          node ./scripts/build-update-manifest.js pack-delta \
+            --prev-manifest prev-manifest.json \
+            --artifacts-dir release-artifacts \
+            --repo "${{ github.repository }}" \
+            --notes-file release-notes.md
+          ls -lh release-artifacts
+
+      - name: Publish Versioned Beta Pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          name: "iMBerio Beta v${{ needs.plan.outputs.version }}"
+          body_path: release-notes.md
+          prerelease: true
+          make_latest: 'false'
+          files: |
+            release-artifacts/*.asar.gz
+            release-artifacts/update-manifest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update beta-latest pointer tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f beta-latest "${{ github.sha }}"
+          git push origin refs/tags/beta-latest --force
+
+      - name: Publish atomic beta-latest manifest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: beta-latest
+          name: "iMBerio Beta Channel (Latest: v${{ needs.plan.outputs.version }})"
+          body_path: release-notes.md
+          prerelease: true
+          make_latest: 'false'
+          files: |
+            release-artifacts/update-manifest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-full:
+    name: Full Windows x64 Installer Build
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     runs-on: windows-latest
 
     steps:
       - name: Checkout beta branch
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 20
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '23.x'
+          node-version: '22.x'
 
       - name: Cache dependencies, Electron & libmpv
         id: cache-deps
         uses: actions/cache@v4
         with:
           path: |
-            ~/.npm
             node_modules
             ~/AppData/Local/electron/Cache
             ~/AppData/Local/electron-builder/Cache
             resources/libmpv
-          key: v3-${{ runner.os }}-x64-deps-${{ hashFiles('**/package-lock.json') }}
+          key: v4-${{ runner.os }}-x64-deps-${{ hashFiles('**/package-lock.json') }}
           restore-keys: |
-            v3-${{ runner.os }}-x64-deps-
+            v4-${{ runner.os }}-x64-deps-
 
       - name: Install Python (only on cache miss)
         if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -60,22 +237,15 @@ jobs:
       - name: Install & rebuild native dependencies (only on cache miss)
         if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
-          npm install --no-optional
+          npm install
           npx @electron/rebuild -f --arch=x64 -o electron-libmpv
         env:
           PYTHON: python3
 
-      - name: Compute Beta Version & Release Notes
-        id: meta
+      - name: Generate release notes
         shell: pwsh
         run: |
-          $rawVer = (Get-Content version -Raw).Trim()
-          $baseVer = ($rawVer -replace '-.*$', '')
-          if (-not $baseVer) { $baseVer = "2.7.0" }
-          $runNum = $env:GITHUB_RUN_NUMBER
-          $betaVer = "$baseVer-beta.$runNum"
-          $tagName = "v$betaVer"
-
+          git fetch --tags --depth=1 2>$null | Out-Null
           $prevTag = (git tag -l "v*-beta.*" --sort=-creatordate | Select-Object -First 1)
           if ($prevTag) {
             $commits = git log "$prevTag..HEAD" --pretty=format:"- %s (%h)" --no-merges
@@ -86,19 +256,14 @@ jobs:
             $commits = "- Automated beta build ($($env:GITHUB_SHA.Substring(0, 7)))"
           }
           $notesBody = @(
-            "## iMBerio Beta v$betaVer"
+            "## iMBerio Beta v${{ needs.plan.outputs.version }}"
             ""
             "### Changes in this Beta Build"
             $commits
           ) -join "`n"
           Set-Content -Path release-notes.md -Value $notesBody -Encoding utf8
 
-          "version=$betaVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "build_number=$runNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Beta release: $tagName (build #$runNum)"
-
-      - name: Build TypeScript & copy assets
+      - name: Typecheck, bundle & copy assets
         run: npm run dist
 
       - name: Bundle libmpv (only if missing)
@@ -114,9 +279,9 @@ jobs:
         run: >
           node ./scripts/build-update-manifest.js prepare
           --channel beta
-          --version "${{ steps.meta.outputs.version }}"
-          --tag "${{ steps.meta.outputs.tag }}"
-          --build-number "${{ steps.meta.outputs.build_number }}"
+          --version "${{ needs.plan.outputs.version }}"
+          --tag "${{ needs.plan.outputs.tag }}"
+          --build-number "${{ needs.plan.outputs.build_number }}"
           --commit-sha "${{ github.sha }}"
           --platform win
           --arch x64
@@ -143,8 +308,8 @@ jobs:
       - name: Publish Versioned Beta Pre-release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: "iMBerio Beta v${{ steps.meta.outputs.version }}"
+          tag_name: ${{ needs.plan.outputs.tag }}
+          name: "iMBerio Beta v${{ needs.plan.outputs.version }}"
           body_path: release-notes.md
           prerelease: true
           make_latest: 'false'
@@ -167,7 +332,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: beta-latest
-          name: "iMBerio Beta Channel (Latest: v${{ steps.meta.outputs.version }})"
+          name: "iMBerio Beta Channel (Latest: v${{ needs.plan.outputs.version }})"
           body_path: release-notes.md
           prerelease: true
           make_latest: 'false'

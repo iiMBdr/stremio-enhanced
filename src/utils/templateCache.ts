@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 /**
@@ -10,14 +10,18 @@ class TemplateCache {
 
     /**
      * Load a template from disk or return cached version
-     * @param componentDir - The directory containing the template
-     * @param templateName - The name of the HTML file (without extension)
+     * Works identically in both unbundled tsc output and esbuild-bundled main/preload outputs.
      */
     public static load(componentDir: string, templateName: string): string {
         const cacheKey = `${componentDir}/${templateName}`;
         
         if (!this.cache.has(cacheKey)) {
-            const templatePath = join(componentDir, `${templateName}.html`);
+            const candidates = [
+                join(componentDir, `${templateName}.html`),
+                join(componentDir, '..', 'components', templateName, `${templateName}.html`),
+                join(componentDir, 'components', templateName, `${templateName}.html`),
+            ];
+            const templatePath = candidates.find((p) => existsSync(p)) || candidates[0];
             this.cache.set(cacheKey, readFileSync(templatePath, 'utf8'));
         }
         
