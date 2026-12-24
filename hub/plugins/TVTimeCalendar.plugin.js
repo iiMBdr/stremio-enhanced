@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.1.2
+ * @version 3.1.3
  * @author iiMBdr
  * @default true
- * @changelog Instant 1-click Trakt sign-in from anywhere (auto-restores from Stremio cloud or opens SSO-ready Trakt login directly with zero extra clicks).
+ * @changelog Opens Trakt directly in your default browser (using your existing browser login) with auto-copied activation code, auto-connect polling, and encrypted Stremio cloud backup.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -3009,7 +3009,13 @@
         return raw;
     }
 
+    let devicePollTimer = null;
+
     function clearPkceFlow() {
+        if (devicePollTimer) {
+            clearTimeout(devicePollTimer);
+            devicePollTimer = null;
+        }
         state.traktAuthFlow = null;
     }
 
@@ -3018,24 +3024,137 @@
             onConnected?.();
             return true;
         }
-        // Try silent restore from Stremio cloud first before opening any login window.
+        // Try silent restore from Stremio cloud first before opening the browser.
         const restored = await syncTraktCloudVault(true).catch(() => false);
         if (restored && isTraktConnected()) {
             if (isCalendarRoute()) loadCalendarData(true);
             onConnected?.();
             return true;
         }
-        if (typeof StremioEnhancedAPI?.oauthAuthorize === "function") {
-            await startTraktPkceAuth(DEFAULT_TRAKT_CLIENT_ID, DEFAULT_REDIRECT_URI, false);
-            if (isTraktConnected()) {
-                onConnected?.();
-                return true;
-            }
-            return false;
-        }
+        await startTraktDeviceAuth(onConnected);
+        return isTraktConnected();
+    }
+
+    async function startTraktDeviceAuth(onConnected) {
+        clearPkceFlow();
+        const cid = DEFAULT_TRAKT_CLIENT_ID;
         state.showTraktModal = true;
+        if (!isCalendarRoute()) location.hash = "#/calendar";
+        state.traktAuthFlow = {
+            step: "device_loading",
+            error: "",
+        };
         render();
-        return false;
+
+        try {
+            const resp = await fetch(`${TRAKT_API}/oauth/device/code`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ client_id: cid }),
+            });
+            if (!resp.ok) {
+                throw new Error(`Trakt HTTP ${resp.status}`);
+            }
+            const data = await resp.json();
+            const deviceCode = String(data?.device_code || "").trim();
+            const userCode = String(data?.user_code || "").trim();
+            const verificationUrl = String(data?.verification_url || `${TRAKT_AUTH}/activate`).trim();
+            const intervalSec = Math.max(4, Number(data?.interval) || 5);
+            const expiresAt = Date.now() + (Number(data?.expires_in) || 600) * 1000;
+            if (!deviceCode || !userCode) throw new Error("Missing device code from Trakt");
+
+            let copied = false;
+            try {
+                await copyText(userCode);
+                copied = true;
+            } catch {}
+
+            const flow = {
+                step: "device_pending",
+                deviceCode,
+                userCode,
+                verificationUrl,
+                intervalMs: intervalSec * 1000,
+                expiresAt,
+                copied,
+                error: "",
+            };
+            state.traktAuthFlow = flow;
+            render();
+            openExternalUrl(verificationUrl);
+
+            const pollOnce = async () => {
+                if (state.traktAuthFlow !== flow) return;
+                if (Date.now() >= flow.expiresAt) {
+                    flow.step = "idle";
+                    flow.error = "Activation code expired. Click Sign in with Trakt to try again.";
+                    render();
+                    return;
+                }
+                try {
+                    const tokResp = await fetch(`${TRAKT_API}/oauth/device/token`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ code: flow.deviceCode, client_id: cid }),
+                    });
+                    if (state.traktAuthFlow !== flow) return;
+
+                    if (tokResp.status === 200) {
+                        const tok = await tokResp.json();
+                        if (!tok?.access_token) throw new Error("Missing access_token");
+                        traktConfig.clientId = cid;
+                        traktConfig.redirectUri = "urn:ietf:wg:oauth:2.0:oob";
+                        traktConfig.accessToken = tok.access_token;
+                        traktConfig.refreshToken = tok.refresh_token || "";
+                        const createdSec = Number(tok.created_at) || Math.floor(Date.now() / 1000);
+                        const expiresSec = Number(tok.expires_in) || 7776000;
+                        traktConfig.expiresAt = (createdSec + expiresSec) * 1000;
+                        clearPkceFlow();
+                        await fetchTraktProfile().catch(() => {});
+                        saveTrakt(true);
+                        state.showTraktModal = false;
+                        showToast(
+                            getStremioAuthContext() ? "Trakt connected & saved to Stremio account" : "Trakt connected",
+                            "success"
+                        );
+                        if (isCalendarRoute()) loadCalendarData(true);
+                        onConnected?.();
+                        return;
+                    }
+                    if (tokResp.status === 400) {
+                        devicePollTimer = setTimeout(pollOnce, flow.intervalMs);
+                        return;
+                    }
+                    if (tokResp.status === 429) {
+                        flow.intervalMs = Math.min(15000, flow.intervalMs + 2000);
+                        devicePollTimer = setTimeout(pollOnce, flow.intervalMs);
+                        return;
+                    }
+                    if (tokResp.status === 418) {
+                        clearPkceFlow();
+                        state.traktAuthFlow = { error: "Authorization was denied on Trakt." };
+                        render();
+                        return;
+                    }
+                    if (tokResp.status === 410 || tokResp.status === 404 || tokResp.status === 409) {
+                        clearPkceFlow();
+                        state.traktAuthFlow = { error: "Code expired or already used. Please try again." };
+                        render();
+                        return;
+                    }
+                    devicePollTimer = setTimeout(pollOnce, flow.intervalMs);
+                } catch {
+                    if (state.traktAuthFlow === flow) {
+                        devicePollTimer = setTimeout(pollOnce, flow.intervalMs);
+                    }
+                }
+            };
+
+            devicePollTimer = setTimeout(pollOnce, Math.min(3000, flow.intervalMs));
+        } catch (err) {
+            state.traktAuthFlow = { error: `Failed to start Trakt sign-in (${err.message})` };
+            render();
+        }
     }
 
     async function startTraktPkceAuth(clientId, redirectUri, forceManual = false) {
@@ -7363,7 +7482,6 @@
         const nativeTrakt = profile?.auth?.user?.trakt;
         const nativeValid = Boolean(nativeTrakt && Date.now() / 1000 < nativeTrakt.created_at + nativeTrakt.expires_in);
         const stremioUserId = profile?.auth?.user?._id;
-        const hasPopupAuth = typeof StremioEnhancedAPI?.oauthAuthorize === "function";
 
         const cloudBadge = !stremioSignedIn
             ? `<span style="font-size:11.5px;color:var(--text-3);">Sign in to Stremio to auto-sync across installs</span>`
@@ -7405,37 +7523,34 @@
                             : `
                             ${flow?.error ? `<div class="err-box">${escapeHtml(flow.error)}</div>` : ""}
                             ${
-                                flow?.step === "popup_open"
+                                flow?.step === "device_loading"
                                     ? `
                                     <div class="step-box">
-                                        <div class="step-title">Waiting for Trakt sign-in…</div>
-                                        <div class="step-hint">Approve access in the Trakt sign-in window. It will close and connect automatically.</div>
-                                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-                                            <button class="btn" data-open-manual-trakt="1">Open in browser instead ${ICONS.external}</button>
-                                            <button class="btn" data-cancel-auth="1">Cancel</button>
-                                        </div>
+                                        <div class="step-title">Opening Trakt in your browser…</div>
+                                        <div class="step-hint">Preparing activation code…</div>
                                     </div>
                                     `
-                                    : flow?.step === "awaiting_code"
+                                    : flow?.step === "device_pending"
                                       ? `
                                       <div class="step-box">
-                                          <div class="step-title">Complete browser sign-in</div>
-                                          <div class="step-hint">After approving on Trakt, paste the redirected URL from your browser below:</div>
-                                          <div class="field">
-                                              <input id="tvtc-pkce-callback" type="text" placeholder="https://web.stremio.com/?code=..." />
+                                          <div class="step-title">Approve in your browser</div>
+                                          <div class="step-hint">${flow.copied ? "Code copied to your clipboard — paste (Ctrl+V) on Trakt and click Continue. iMBerio connects automatically." : "Enter this code on Trakt and click Continue. iMBerio connects automatically."}</div>
+                                          <div class="code-copy-row" style="margin:12px 0;padding:12px 14px;">
+                                              <span style="font-size:20px;font-weight:800;letter-spacing:0.18em;color:#fff;">${escapeHtml(flow.userCode)}</span>
+                                              <button class="mini-link" style="color:var(--accent-light);font-weight:700;" data-copy-text="${escapeHtml(flow.userCode)}">Copy</button>
                                           </div>
-                                          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
-                                              <button class="btn btn-solid" style="flex:1;" data-complete-pkce="1">${flow.exchanging ? "Connecting..." : "Complete Sign-In"}</button>
-                                              <button class="btn" data-open-ext="${escapeHtml(flow.authorizeUrl)}">Re-open ${ICONS.external}</button>
-                                              <button class="btn" data-cancel-auth="1">Back</button>
+                                          <div style="font-size:12px;color:var(--text-3);margin-bottom:10px;">Waiting for approval…</div>
+                                          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                              <button class="btn btn-solid" style="flex:1;" data-open-ext="${escapeHtml(flow.verificationUrl)}">Open Trakt ${ICONS.external}</button>
+                                              <button class="btn" data-cancel-auth="1">Cancel</button>
                                           </div>
                                       </div>
                                       `
                                       : `
                                       <div class="step-box">
                                           <div class="step-title">Connect your Trakt account</div>
-                                          <div class="step-hint">${hasPopupAuth ? "Sign in once — your login connects automatically and saves encrypted to your Stremio account for future installs." : "Sign in once — your login saves encrypted to your Stremio account for future installs."}</div>
-                                          <button class="btn btn-solid" style="width:100%;margin-top:12px;" data-start-trakt-auth="1">Sign in with Trakt</button>
+                                          <div class="step-hint">Opens Trakt in your default browser using your existing browser login, and saves encrypted to your Stremio account.</div>
+                                          <button class="btn btn-solid" style="width:100%;margin-top:12px;" data-start-trakt-auth="1">Sign in with Trakt ${ICONS.external}</button>
                                       </div>
                                       `
                             }
@@ -8375,7 +8490,7 @@
 
             if (target.closest("[data-start-trakt-auth]")) {
                 e.stopPropagation();
-                void startTraktPkceAuth(DEFAULT_TRAKT_CLIENT_ID, DEFAULT_REDIRECT_URI, false);
+                void startTraktDeviceAuth();
                 return;
             }
 

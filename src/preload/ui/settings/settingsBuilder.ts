@@ -425,8 +425,7 @@ function createDeveloperFooter(attrName: string, groupClass?: string, labelClass
     group.setAttribute(attrName, "footer");
 
     const label = document.createElement("div");
-    label.className = labelClass || "label-Wehn8";
-    label.appendChild(document.createTextNode("Developed by:"));
+    label.className = `${labelClass || "label-Wehn8"} enhanced-nav-footer-stack`;
 
     const link = document.createElement("a");
     link.href = "https://github.com/iiMBdr";
@@ -439,8 +438,12 @@ function createDeveloperFooter(attrName: string, groupClass?: string, labelClass
         shell.openExternal("https://github.com/iiMBdr").catch(() => {});
     });
 
+    const second = document.createElement("span");
+    second.className = "enhanced-nav-footer-name";
+    second.textContent = "iMAboud";
+
     label.appendChild(link);
-    label.appendChild(document.createTextNode(" & iMAboud"));
+    label.appendChild(second);
     group.appendChild(label);
     return group;
 }
