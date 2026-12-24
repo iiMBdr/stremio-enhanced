@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.1.0
+ * @version 3.1.1
  * @author iiMBdr
  * @default true
- * @changelog Encrypted Trakt cloud sync tied to your Stremio account (auto-restores across installs, formats & Beta while preserving existing logins), plus 1-click in-app Trakt sign-in popup without copying callback URLs.
+ * @changelog Clean 1-click Trakt sign-in with zero developer setup, plus encrypted auto-sync to your Stremio account across installs & formats.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -72,9 +72,7 @@
 
     const TRAKT_API = "https://api.trakt.tv";
     const TRAKT_AUTH = "https://auth.trakt.tv";
-    // Optional shared public PKCE Client ID (no secret required by Trakt PKCE).
-    // Leave empty to prompt for a user-provided Client ID; existing users' saved clientId is always preserved.
-    const DEFAULT_TRAKT_CLIENT_ID = "";
+    const DEFAULT_TRAKT_CLIENT_ID = "VL9tCk5eRt1AUxmoAO52eurijy64uz2MQn1zO1LX3Ns";
     const DEFAULT_REDIRECT_URI = "https://web.stremio.com/";
     const CINEMETA_BASE = "https://v3-cinemeta.strem.io";
     const STREMIO_API = "https://api.strem.io/api";
@@ -3154,8 +3152,8 @@
     function disconnectTrakt() {
         clearPkceFlow();
         traktConfig = {
-            clientId: traktConfig.clientId || DEFAULT_TRAKT_CLIENT_ID || "",
-            redirectUri: traktConfig.redirectUri || DEFAULT_REDIRECT_URI,
+            clientId: DEFAULT_TRAKT_CLIENT_ID,
+            redirectUri: DEFAULT_REDIRECT_URI,
             accessToken: "",
             refreshToken: "",
             expiresAt: 0,
@@ -7335,7 +7333,6 @@
         const nativeTrakt = profile?.auth?.user?.trakt;
         const nativeValid = Boolean(nativeTrakt && Date.now() / 1000 < nativeTrakt.created_at + nativeTrakt.expires_in);
         const stremioUserId = profile?.auth?.user?._id;
-        const hasBuiltInClient = Boolean(DEFAULT_TRAKT_CLIENT_ID);
         const hasPopupAuth = typeof StremioEnhancedAPI?.oauthAuthorize === "function";
 
         const cloudBadge = !stremioSignedIn
@@ -7384,7 +7381,7 @@
                                         <div class="step-title">Waiting for Trakt sign-in…</div>
                                         <div class="step-hint">Approve access in the Trakt sign-in window. It will close and connect automatically.</div>
                                         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-                                            <button class="btn" data-open-manual-trakt="1">Use browser link instead ${ICONS.external}</button>
+                                            <button class="btn" data-open-manual-trakt="1">Open in browser instead ${ICONS.external}</button>
                                             <button class="btn" data-cancel-auth="1">Cancel</button>
                                         </div>
                                     </div>
@@ -7392,8 +7389,8 @@
                                     : flow?.step === "awaiting_code"
                                       ? `
                                       <div class="step-box">
-                                          <div class="step-title">Paste the redirected URL or code</div>
-                                          <div class="step-hint">After approving on Trakt, copy the full URL from your browser (?code=...) and paste it below:</div>
+                                          <div class="step-title">Complete browser sign-in</div>
+                                          <div class="step-hint">After approving on Trakt, paste the redirected URL from your browser below:</div>
                                           <div class="field">
                                               <input id="tvtc-pkce-callback" type="text" placeholder="https://web.stremio.com/?code=..." />
                                           </div>
@@ -7404,49 +7401,13 @@
                                           </div>
                                       </div>
                                       `
-                                      : hasBuiltInClient
-                                        ? `
-                                        <div class="step-box">
-                                            <div class="step-title">One-Click Trakt Sign-In</div>
-                                            <div class="step-hint">${hasPopupAuth ? "Opens Trakt inside iMBerio and connects automatically — no copying links. Saved encrypted to your Stremio account." : "Sign in with Trakt and save encrypted to your Stremio account."}</div>
-                                            <button class="btn btn-solid" style="width:100%;margin-top:10px;" data-start-trakt-auth="1">Sign in with Trakt</button>
-                                            <details style="margin-top:12px;">
-                                                <summary style="cursor:pointer;font-size:12px;color:var(--text-3);">Advanced: Use custom Trakt Client ID</summary>
-                                                <div class="field" style="margin-top:10px;">
-                                                    <label>Custom Client ID (optional)</label>
-                                                    <input id="tvtc-client-id" type="text" value="${escapeHtml(traktConfig.clientId && traktConfig.clientId !== DEFAULT_TRAKT_CLIENT_ID ? traktConfig.clientId : "")}" placeholder="Leave blank to use built-in" />
-                                                </div>
-                                                <div class="field">
-                                                    <label>Redirect URI</label>
-                                                    <input id="tvtc-redirect-uri" type="text" value="${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}" placeholder="https://web.stremio.com/" />
-                                                </div>
-                                            </details>
-                                        </div>
-                                        `
-                                        : `
-                                        <div class="step-box">
-                                            <div class="step-title">Sign in with Trakt</div>
-                                            <div class="step-hint">${hasPopupAuth ? "Paste your Trakt Client ID once — sign-in completes automatically inside iMBerio (no URL copy/paste) and backs up encrypted to your Stremio account." : "Paste your Trakt Client ID to connect and back up encrypted to your Stremio account."}</div>
-                                            <div class="field" style="margin-top:10px;">
-                                                <label>Trakt Client ID</label>
-                                                <input id="tvtc-client-id" type="text" value="${escapeHtml(traktConfig.clientId || "")}" placeholder="Paste your Trakt Client ID" />
-                                            </div>
-                                            <button class="btn btn-solid" style="width:100%;" data-start-trakt-auth="1">Sign in with Trakt</button>
-                                            <details style="margin-top:12px;">
-                                                <summary style="cursor:pointer;font-size:12px;color:var(--text-3);">Need a Client ID or custom Redirect URI?</summary>
-                                                <div class="step-hint" style="margin-top:8px;">In developer.trakt.tv → your app → Redirect URI:</div>
-                                                <div class="code-copy-row" style="margin:6px 0 10px;">
-                                                    <span>${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}</span>
-                                                    <button class="mini-link" style="color:var(--accent-light)" data-copy-text="${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}">Copy</button>
-                                                </div>
-                                                <div class="field">
-                                                    <label>Redirect URI</label>
-                                                    <input id="tvtc-redirect-uri" type="text" value="${escapeHtml(traktConfig.redirectUri || DEFAULT_REDIRECT_URI)}" placeholder="https://web.stremio.com/" />
-                                                </div>
-                                                <button class="btn" data-open-ext="https://developer.trakt.tv/apps">Open Trakt Developer Portal ${ICONS.external}</button>
-                                            </details>
-                                        </div>
-                                        `
+                                      : `
+                                      <div class="step-box">
+                                          <div class="step-title">Connect your Trakt account</div>
+                                          <div class="step-hint">${hasPopupAuth ? "Sign in once — your login connects automatically and saves encrypted to your Stremio account for future installs." : "Sign in once — your login saves encrypted to your Stremio account for future installs."}</div>
+                                          <button class="btn btn-solid" style="width:100%;margin-top:12px;" data-start-trakt-auth="1">Sign in with Trakt</button>
+                                      </div>
+                                      `
                             }
                             `
                     }
@@ -8384,9 +8345,7 @@
 
             if (target.closest("[data-start-trakt-auth]")) {
                 e.stopPropagation();
-                const cid = shadowRoot.getElementById("tvtc-client-id")?.value || DEFAULT_TRAKT_CLIENT_ID || "";
-                const ruri = shadowRoot.getElementById("tvtc-redirect-uri")?.value || DEFAULT_REDIRECT_URI;
-                void startTraktPkceAuth(cid, ruri, false);
+                void startTraktPkceAuth(DEFAULT_TRAKT_CLIENT_ID, DEFAULT_REDIRECT_URI, false);
                 return;
             }
 
