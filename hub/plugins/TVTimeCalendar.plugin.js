@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.1.1
+ * @version 3.1.2
  * @author iiMBdr
  * @default true
- * @changelog Clean 1-click Trakt sign-in with zero developer setup, plus encrypted auto-sync to your Stremio account across installs & formats.
+ * @changelog Instant 1-click Trakt sign-in from anywhere (auto-restores from Stremio cloud or opens SSO-ready Trakt login directly with zero extra clicks).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -3013,6 +3013,31 @@
         state.traktAuthFlow = null;
     }
 
+    async function connectTraktQuick(onConnected) {
+        if (isTraktConnected()) {
+            onConnected?.();
+            return true;
+        }
+        // Try silent restore from Stremio cloud first before opening any login window.
+        const restored = await syncTraktCloudVault(true).catch(() => false);
+        if (restored && isTraktConnected()) {
+            if (isCalendarRoute()) loadCalendarData(true);
+            onConnected?.();
+            return true;
+        }
+        if (typeof StremioEnhancedAPI?.oauthAuthorize === "function") {
+            await startTraktPkceAuth(DEFAULT_TRAKT_CLIENT_ID, DEFAULT_REDIRECT_URI, false);
+            if (isTraktConnected()) {
+                onConnected?.();
+                return true;
+            }
+            return false;
+        }
+        state.showTraktModal = true;
+        render();
+        return false;
+    }
+
     async function startTraktPkceAuth(clientId, redirectUri, forceManual = false) {
         const cid = String(clientId || traktConfig.clientId || DEFAULT_TRAKT_CLIENT_ID).trim();
         const ruri = String(redirectUri || traktConfig.redirectUri || DEFAULT_REDIRECT_URI).trim();
@@ -3071,6 +3096,7 @@
                     exchanging: false,
                     error: res?.error || "Popup sign-in could not complete. You can sign in via browser instead.",
                 };
+                state.showTraktModal = true;
                 render();
                 return;
             }
@@ -3082,10 +3108,12 @@
                 exchanging: false,
                 error: "",
             };
+            state.showTraktModal = true;
             render();
             openExternalUrl(authorizeUrl);
         } catch (err) {
             state.traktAuthFlow = { error: `Failed to start login (${err.message})` };
+            state.showTraktModal = true;
             render();
         }
     }
@@ -3145,6 +3173,8 @@
         } catch (err) {
             flow.exchanging = false;
             flow.error = `Trakt login failed: ${err.message}`;
+            state.showTraktModal = true;
+            showToast(flow.error, "error");
             render();
         }
     }
@@ -7367,7 +7397,7 @@
                                 <div style="margin-top:6px;">${cloudBadge}</div>
                                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
                                     <button class="btn btn-solid" data-trakt-sync="1">${ICONS.refresh}<span>Sync Now</span></button>
-                                    ${stremioSignedIn ? `<button class="btn" data-trakt-cloud-backup="1">Save to Stremio Cloud</button>` : ""}
+                                    ${stremioSignedIn && state.traktCloudStatus === "error" ? `<button class="btn" data-trakt-cloud-backup="1">Retry Backup</button>` : ""}
                                     <button class="btn btn-trakt-off" data-trakt-disconnect="1">Disconnect</button>
                                 </div>
                             </div>
@@ -8398,8 +8428,13 @@
             }
 
             if (target.closest("[data-open-trakt]")) {
-                state.showTraktModal = true;
-                render();
+                e.stopPropagation();
+                if (!isTraktConnected()) {
+                    void connectTraktQuick();
+                } else {
+                    state.showTraktModal = true;
+                    render();
+                }
                 return;
             }
 
@@ -9865,9 +9900,11 @@
 
             if (target.closest("[data-dm-go-trakt]")) {
                 e.stopPropagation();
-                closeDetailCommentsModal();
-                state.showTraktModal = true;
-                location.hash = "#/calendar";
+                void connectTraktQuick(() => {
+                    if (detailState.open && detailState.route) {
+                        loadDetailComments(detailState.route, detailState.scope, detailState.sort);
+                    }
+                });
                 return;
             }
 
@@ -10363,9 +10400,9 @@
             }
             if (target.closest("[data-sp-connect]")) {
                 e.stopPropagation();
-                closeDetailStatusPopover();
-                state.showTraktModal = true;
-                location.hash = "#/calendar";
+                void connectTraktQuick(() => {
+                    if (statusPopState.open) renderDetailStatusPopover();
+                });
                 return;
             }
             const actBtn = target.closest("[data-sp-action]");

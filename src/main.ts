@@ -782,8 +782,10 @@ ipcMain.handle(
             let settled = false;
             const authWin = new BrowserWindow({
                 parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-                width: 520,
-                height: 700,
+                width: 500,
+                height: 680,
+                center: true,
+                show: false,
                 resizable: true,
                 minimizable: false,
                 maximizable: false,
@@ -800,10 +802,50 @@ ipcMain.handle(
             });
             authWin.setMenu(null);
 
+            // Strip Electron/app tokens from User-Agent so Google/Apple/GitHub SSO inside Trakt works cleanly.
+            const cleanChromeUa = authWin.webContents.userAgent
+                .replace(/\s+Electron\/[^\s]+/gi, "")
+                .replace(/\s+stremio-enhanced[^\s]*/gi, "")
+                .replace(/\s+iMBerio[^\s]*/gi, "");
+            authWin.webContents.setUserAgent(cleanChromeUa);
+            authWin.webContents.session.setUserAgent(cleanChromeUa);
+
+            authWin.once("ready-to-show", () => {
+                if (!settled && !authWin.isDestroyed()) {
+                    authWin.show();
+                    authWin.focus();
+                }
+            });
+
+            // Allow OAuth SSO sub-popups (e.g., Sign in with Google/Apple/GitHub) cleanly.
+            authWin.webContents.setWindowOpenHandler(() => ({
+                action: "allow",
+                overrideBrowserWindowOptions: {
+                    parent: authWin,
+                    width: 480,
+                    height: 640,
+                    center: true,
+                    autoHideMenuBar: true,
+                    backgroundColor: "#0c0b11",
+                    webPreferences: {
+                        nodeIntegration: false,
+                        contextIsolation: true,
+                        sandbox: true,
+                        partition: "persist:imberio-oauth",
+                    },
+                },
+            }));
+
+            const webReq = authWin.webContents.session.webRequest;
             const finish = (res: { ok: boolean; code?: string; callbackUrl?: string; error?: string; cancelled?: boolean }) => {
                 if (settled) return;
                 settled = true;
                 clearTimeout(timeoutId);
+                try {
+                    webReq.onBeforeRequest(null);
+                } catch {
+                    // ignore cleanup error
+                }
                 if (!authWin.isDestroyed()) {
                     authWin.close();
                 }
@@ -841,6 +883,15 @@ ipcMain.handle(
                 return false;
             };
 
+            // Intercept callback BEFORE Stremio Web loads so popup closes instantly with zero flash.
+            webReq.onBeforeRequest({ urls: [`${expectedOrigin}/*`] }, (details, callback) => {
+                if (details.resourceType === "mainFrame" && checkCallbackUrl(details.url)) {
+                    callback({ cancel: true });
+                    return;
+                }
+                callback({});
+            });
+
             authWin.webContents.on("will-redirect", (ev, url) => {
                 checkCallbackUrl(url, ev);
             });
@@ -850,12 +901,17 @@ ipcMain.handle(
             authWin.webContents.on("did-navigate", (_ev, url) => {
                 checkCallbackUrl(url);
             });
+            authWin.webContents.on("did-navigate-in-page", (_ev, url) => {
+                checkCallbackUrl(url);
+            });
             authWin.on("closed", () => {
                 finish({ ok: false, cancelled: true });
             });
 
             authWin.loadURL(authorizeUrl).catch((err: Error) => {
-                finish({ ok: false, error: err?.message || "Failed to load Trakt sign-in page" });
+                if (!settled) {
+                    finish({ ok: false, error: err?.message || "Failed to load Trakt sign-in page" });
+                }
             });
         });
     }
