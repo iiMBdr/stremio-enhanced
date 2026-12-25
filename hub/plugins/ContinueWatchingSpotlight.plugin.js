@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.3
+ * @version 1.1.4
  * @author iiMBdr
  * @default false
- * @changelog Fixed Continue Watching row detection using exact leaf-text matching so ONLY your real Continue Watching items appear (never items from Popular/New rows).
+ * @changelog Fixed Continue Watching row lookup to stop at the exact Continue Watching row (never climbing into the parent board wrapper or picking up New/Popular series).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -134,7 +134,7 @@
 
     function findContinueWatchingRow(boardContent) {
         if (!boardContent) return null;
-        // Find the exact leaf text element that says "Continue watching" (never match an outer wrapper containing other rows!)
+        // Find the exact leaf text element that says "Continue watching"
         const candidates = boardContent.querySelectorAll("div, span, h1, h2, h3, p");
         for (const el of candidates) {
             if (el.id === HOST_ID || el.closest(`#${HOST_ID}`)) continue;
@@ -142,12 +142,16 @@
             const txt = (el.textContent || "").trim();
             if (!/^continue\s+watching$/i.test(txt)) continue;
 
-            // Climb up to the smallest ancestor that holds Continue Watching cards (and NOT other board rows)
+            // Climb up and STOP AT THE VERY FIRST ancestor that contains detail links (NEVER climb into multi-row wrappers!)
             let row = el.parentElement;
             for (let depth = 0; depth < 6 && row && row !== boardContent; depth++, row = row.parentElement) {
-                if (row.parentElement === boardContent) return row;
                 const links = row.querySelectorAll('a[href^="#/detail/"]');
-                if (links.length > 0 && row.parentElement && row.parentElement.children.length > 2) {
+                if (links.length > 0) {
+                    // Reject if this container accidentally wraps other board rows (e.g. Popular/New Series or Movie)
+                    const rowText = row.textContent || "";
+                    if (/(?:Popular|New|Featured)\s*[-–—]\s*(?:Series|Movie)/i.test(rowText)) {
+                        return null;
+                    }
                     return row;
                 }
             }
@@ -249,7 +253,9 @@
 
         // 1. STRICTLY use the exact ordered items currently in Stremio's own "Continue watching" row
         if (cwRow) {
-            const links = Array.from(cwRow.querySelectorAll('a[href^="#/detail/"]'));
+            const links = Array.from(cwRow.querySelectorAll('a[href^="#/detail/"]')).filter(
+                (a) => !a.closest('[data-imberio-bcs-clone="1"]')
+            );
             for (const a of links) {
                 const href = a.getAttribute("href") || "";
                 const m = href.match(/^#\/detail\/(series|movie)\/([^/?#]+)(?:\/([^/?#]+))?/i);

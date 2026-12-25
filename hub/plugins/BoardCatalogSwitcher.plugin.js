@@ -1,10 +1,10 @@
 /**
  * @name Board Catalog Switcher
  * @description Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).
- * @version 1.1.3
+ * @version 1.1.4
  * @author iiMBdr
  * @default false
- * @changelog Fixed horizontal scroll container and added working native < > scroll arrows next to See All in New & Featured modes.
+ * @changelog Locked every cloned poster card to the exact uniform pixel width of Stremio's native cards (works seamlessly with PosterSize and every theme) with uniform 2:3 poster aspect ratio.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js
  */
 
@@ -65,6 +65,8 @@
                 display: flex !important;
                 flex-direction: row !important;
                 flex-wrap: nowrap !important;
+                align-items: flex-start !important;
+                gap: var(--bcs-card-gap, 16px) !important;
                 overflow-x: auto !important;
                 overflow-y: hidden !important;
                 scroll-behavior: smooth !important;
@@ -75,7 +77,15 @@
                 display: none !important;
             }
             [data-imberio-bcs-custom="1"] > [data-imberio-bcs-clone="1"] {
-                flex: 0 0 auto !important;
+                flex: 0 0 var(--bcs-card-w, 170px) !important;
+                width: var(--bcs-card-w, 170px) !important;
+                min-width: var(--bcs-card-w, 170px) !important;
+                max-width: var(--bcs-card-w, 170px) !important;
+            }
+            [data-imberio-bcs-custom="1"] > [data-imberio-bcs-clone="1"] img {
+                width: 100% !important;
+                aspect-ratio: 2 / 3 !important;
+                object-fit: cover !important;
             }
             .imberio-bcs-scroll-nav {
                 display: inline-flex;
@@ -438,6 +448,15 @@
         const templateCard = origCards.find((el) => el.tagName === "A" || el.querySelector('a[href^="#/detail/"]')) || origCards[0];
         if (!templateCard) return;
 
+        // Measure Stremio's exact native card width (respects PosterSize & zoom!) BEFORE hiding original cards
+        if (!info.cardWidth || info.cardWidth < 80) {
+            const rectW = Math.round(templateCard.getBoundingClientRect().width);
+            if (rectW >= 80 && rectW <= 420) info.cardWidth = rectW;
+            const cs = window.getComputedStyle(container);
+            const gapPx = parseFloat(cs.columnGap || cs.gap || "16");
+            if (Number.isFinite(gapPx) && gapPx >= 4 && gapPx <= 48) info.cardGap = Math.round(gapPx);
+        }
+
         const targetModeId = mode.id;
         const metas = await fetchCatalog(type, targetModeId);
         if (!alive) return;
@@ -447,6 +466,8 @@
 
         // Re-clean in case of concurrent call
         container.querySelectorAll('[data-imberio-bcs-clone="1"]').forEach((el) => el.remove());
+        container.style.setProperty("--bcs-card-w", `${info.cardWidth || 170}px`);
+        container.style.setProperty("--bcs-card-gap", `${info.cardGap || 16}px`);
         container.setAttribute("data-imberio-bcs-custom", "1");
         const currentOrig = Array.from(container.children).filter((el) => el.getAttribute("data-imberio-bcs-clone") !== "1");
         currentOrig.forEach((el) => el.setAttribute("data-imberio-bcs-orig", "1"));
