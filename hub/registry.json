@@ -67,7 +67,7 @@
       "name": "Windows Native Title Bar",
       "author": "iiMBdr",
       "description": "Replaces the colored title bar strips with authentic Windows 11 window controls that automatically match your Windows Dark/Light theme and Accent Color in real time.",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/WindowsTitleBar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/WindowsTitleBar.plugin.js",
       "default": false
