@@ -3,8 +3,8 @@
     {
       "name": "Board Catalog Switcher",
       "author": "iiMBdr",
-      "description": "Adds a native Stremio dropdown arrow next to the Home Series & Movie rows so you can switch between New, Popular, and Featured right on the Home screen — defaults to New automatically.",
-      "version": "1.0.0",
+      "description": "Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).",
+      "version": "1.1.0",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "default": false

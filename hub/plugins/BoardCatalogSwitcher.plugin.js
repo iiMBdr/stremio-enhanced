@@ -1,10 +1,10 @@
 /**
  * @name Board Catalog Switcher
- * @description Adds a native Stremio dropdown arrow next to the Home Series & Movie rows so you can switch between New, Popular, and Featured right on the Home screen — defaults to New automatically.
- * @version 1.0.0
+ * @description Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).
+ * @version 1.1.0
  * @author iiMBdr
  * @default false
- * @changelog Initial release: native chevron switcher (New / Popular / Featured) on Home Series & Movie rows, defaulting to New with live Cinemeta posters, watched badges, and synced See All links.
+ * @changelog Complete native rewrite: embedded Stremio < > arrows right next to Series & Movie titles (no dropdown, no custom row), defaults to New, clones Stremio's own native poster cards for 100% native look and full theme/PosterSize compatibility.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js
  */
 
@@ -12,7 +12,7 @@
     "use strict";
 
     const PLUGIN_ID = "BoardCatalogSwitcher.plugin.js";
-    const STYLE_ID = "imberio-bcs-global-css";
+    const STYLE_ID = "imberio-bcs-native-css";
     const CINEMETA_BASE = "https://v3-cinemeta.strem.io";
     const CINEMETA_MANIFEST_ENC = encodeURIComponent(`${CINEMETA_BASE}/manifest.json`);
 
@@ -20,69 +20,80 @@
         try { window.__imberioBcsCleanup(); } catch {}
     }
 
+    // Order: New (default, index 0) -> Popular (index 1) -> Featured (index 2)
     const MODES = [
-        { id: "year", label: "New", sub: "Latest releases" },
-        { id: "top", label: "Popular", sub: "Trending now" },
-        { id: "imdbRating", label: "Featured", sub: "Highest rated" },
+        { id: "year", label: "New" },
+        { id: "top", label: "Popular" },
+        { id: "imdbRating", label: "Featured" },
     ];
 
-    const ICON_CHEVRON_DOWN = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`;
-    const ICON_CHEVRON_RIGHT = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;
-    const ICON_CHECK = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+    // Stremio-native minimal chevron SVGs (same weight & style as Stremio's "See All >")
+    const CHEV_LEFT = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`;
+    const CHEV_RIGHT = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;
 
     let alive = true;
-    let mountDebounce = null;
-    // Always default to "New" ("year") on every launch
-    const activeMode = {
-        series: "year",
-        movie: "year",
-    };
-    const openMenu = {
-        series: false,
-        movie: false,
-    };
-    const catalogCache = new Map(); // "type:mode" -> { ts, loading, metas }
-    const hosts = {
-        series: null,
-        movie: null,
+    let syncTimer = null;
+
+    // Default ALWAYS starts on "New" (index 0)
+    const modeIdx = {
+        series: 0,
+        movie: 0,
     };
 
-    function escapeHtml(text) {
-        return String(text || "")
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")
-            .replace(/"/g, "&quot;")
-            .replace(/'/g, "&#39;");
-    }
+    const catalogCache = new Map(); // "type:modeId" -> { ts, loading, metas }
+    const attachedRows = {
+        series: null, // { rowEl, titleEl, seeAllEl, itemsContainer, origSeeAllHref, controlsEl }
+        movie: null,
+    };
 
     function isBoardRoute() {
         const h = (location.hash || "").split("?")[0].toLowerCase();
         return h === "" || h === "#" || h === "#/" || h === "#/board";
     }
 
-    function ensureGlobalStyle() {
+    function ensureStyle() {
         if (document.getElementById(STYLE_ID)) return;
         const st = document.createElement("style");
         st.id = STYLE_ID;
         st.textContent = `
-            [data-imberio-bcs-hidden="1"] {
+            [data-imberio-bcs-orig="1"] {
                 display: none !important;
-                visibility: hidden !important;
-                height: 0 !important;
-                min-height: 0 !important;
-                max-height: 0 !important;
-                margin: 0 !important;
-                padding: 0 !important;
-                overflow: hidden !important;
-                pointer-events: none !important;
             }
-            .imberio-bcs-host {
+            .imberio-bcs-arrows {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                margin-left: 8px;
+                vertical-align: middle;
+                flex: none;
+            }
+            .imberio-bcs-arrow {
+                width: 28px;
+                height: 28px;
+                padding: 0;
+                border-radius: 50%;
+                border: 0;
+                background: rgba(255, 255, 255, 0.08);
+                color: rgba(255, 255, 255, 0.78);
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+                outline: none;
+            }
+            .imberio-bcs-arrow:hover {
+                background: rgba(255, 255, 255, 0.18);
+                color: #ffffff;
+            }
+            .imberio-bcs-arrow:active {
+                transform: scale(0.92);
+            }
+            .imberio-bcs-arrow svg {
+                width: 15px;
+                height: 15px;
                 display: block;
-                width: 100%;
-                flex: 0 0 auto;
-                position: relative;
-                z-index: 3;
+                pointer-events: none;
             }
         `;
         document.head.appendChild(st);
@@ -110,66 +121,56 @@
         return set;
     }
 
-    function findActiveBoardContent() {
-        const containers = Array.from(document.querySelectorAll('[class*="board-content-"]'));
-        for (let i = containers.length - 1; i >= 0; i--) {
-            const el = containers[i];
-            if (!el || !el.isConnected) continue;
-            const cs = window.getComputedStyle(el);
-            if (cs.display === "none" || cs.visibility === "hidden") continue;
-            const rect = el.getBoundingClientRect();
-            if (rect.width > 200 && rect.height > 100) return el;
+    function isVisible(el) {
+        if (!el || !el.isConnected) return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return false;
+        const cs = window.getComputedStyle(el);
+        return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+    }
+
+    function findRowByType(type) {
+        const typeRe = type === "series"
+            ? /^(?:popular|new|featured)\s*[-–—]\s*series$/i
+            : /^(?:popular|new|featured)\s*[-–—]\s*movies?$/i;
+
+        // Walk all leaf/heading elements inside the active route to find exact "Popular - Series" / "Popular - Movie" title
+        const root = document.querySelector(".route-container:last-child") || document.body;
+        const candidates = root.querySelectorAll('div, span, h1, h2, h3, p');
+        for (const el of candidates) {
+            if (el.closest(".imberio-bcs-arrows")) continue;
+            // Must be a leaf-ish text container (no nested block children except our own arrows)
+            const hasOtherChildren = Array.from(el.children).some((c) => !c.classList.contains("imberio-bcs-arrows"));
+            if (hasOtherChildren) continue;
+            const ownText = Array.from(el.childNodes)
+                .filter((n) => n.nodeType === Node.TEXT_NODE)
+                .map((n) => n.textContent || "")
+                .join("")
+                .trim();
+            if (!typeRe.test(ownText)) continue;
+            if (!isVisible(el)) continue;
+
+            // Climb up to find the row container that holds BOTH this title and the poster cards
+            let rowEl = el.parentElement;
+            let itemsContainer = null;
+            let seeAllEl = null;
+            for (let depth = 0; depth < 6 && rowEl && rowEl !== document.body; depth++, rowEl = rowEl.parentElement) {
+                const cards = rowEl.querySelectorAll('a[href^="#/detail/"]');
+                if (cards.length >= 2) {
+                    itemsContainer = cards[0].parentElement;
+                    seeAllEl = rowEl.querySelector('a[href^="#/discover/"]');
+                    break;
+                }
+            }
+            if (rowEl && itemsContainer) {
+                return { rowEl, titleEl: el, seeAllEl, itemsContainer };
+            }
         }
         return null;
     }
 
-    function findNativeBoardRows(boardContent) {
-        const result = { series: null, movie: null };
-        if (!boardContent) return result;
-        const rows = Array.from(boardContent.querySelectorAll('[class*="meta-row-container-"], [class*="row-container-"]'));
-        for (const row of rows) {
-            if (row.classList.contains("imberio-bcs-host")) continue;
-            const titleEl = row.querySelector('[class*="title-container-"], [class*="header-container-"], h2, h3');
-            const rawTitle = (titleEl?.textContent || "").trim().toLowerCase();
-            if (!result.series && /^popular\s*[-–—]\s*series\b/i.test(rawTitle)) {
-                result.series = row;
-            } else if (!result.movie && /^popular\s*[-–—]\s*movies?\b/i.test(rawTitle)) {
-                result.movie = row;
-            }
-        }
-        return result;
-    }
-
-    async function loadCatalog(type, modeId) {
-        const key = `${type}:${modeId}`;
-        const cached = catalogCache.get(key);
-        if (cached && !cached.loading && Date.now() - cached.ts < 15 * 60 * 1000 && cached.metas.length) {
-            return cached;
-        }
-        if (cached?.loading) return cached;
-
-        const entry = { ts: Date.now(), loading: true, metas: cached?.metas || [] };
-        catalogCache.set(key, entry);
-        renderRow(type);
-
-        try {
-            const url = `${CINEMETA_BASE}/catalog/${type}/${encodeURIComponent(modeId)}.json`;
-            const resp = await fetch(url);
-            if (resp.ok) {
-                const data = await resp.json();
-                const metas = Array.isArray(data?.metas) ? data.metas.slice(0, 24) : [];
-                entry.metas = metas;
-                entry.ts = Date.now();
-            }
-        } catch {}
-
-        entry.loading = false;
-        catalogCache.set(key, entry);
-        renderRow(type);
-        return entry;
-    }
-
-    function getSeeAllHref(type, modeId) {
+    function getSeeAllHref(type, modeId, origHref) {
+        if (modeId === "top" && origHref) return origHref;
         if (modeId === "year") {
             const yr = String(new Date().getFullYear());
             return `#/discover/${CINEMETA_MANIFEST_ENC}/${type}/year?genre=${encodeURIComponent(yr)}`;
@@ -177,432 +178,222 @@
         return `#/discover/${CINEMETA_MANIFEST_ENC}/${type}/${encodeURIComponent(modeId)}`;
     }
 
-    function getRowShadowStyles() {
-        return `
-            :host {
-                all: initial;
-                display: block;
-                width: 100%;
-                font-family: "Plus Jakarta Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
-                color: #ffffff;
-                -webkit-font-smoothing: antialiased;
-            }
-            *, *::before, *::after { box-sizing: border-box; }
-            .row {
-                padding: 18px 40px 10px;
-                position: relative;
-            }
-            .hd {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 14px;
-                margin-bottom: 14px;
-                position: relative;
-            }
-            .title-wrap {
-                position: relative;
-                display: inline-flex;
-                align-items: center;
-            }
-            .title-btn {
-                display: inline-flex;
-                align-items: center;
-                gap: 8px;
-                padding: 4px 10px 4px 2px;
-                margin-left: -2px;
-                border-radius: 10px;
-                border: 0;
-                background: transparent;
-                color: #ffffff;
-                font-size: 20px;
-                font-weight: 700;
-                letter-spacing: -0.015em;
-                font-family: inherit;
-                cursor: pointer;
-                transition: background 0.15s ease, color 0.15s ease;
-                outline: none;
-            }
-            .title-btn:hover {
-                background: rgba(255, 255, 255, 0.06);
-            }
-            .chev {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                color: rgba(255, 255, 255, 0.72);
-                transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), color 0.15s ease;
-                margin-top: 2px;
-            }
-            .title-btn:hover .chev {
-                color: #ffffff;
-            }
-            .title-btn.open .chev {
-                transform: rotate(180deg);
-                color: #c4b5fd;
-            }
-            @keyframes menuIn {
-                from { opacity: 0; transform: translateY(-6px) scale(0.97); }
-                to { opacity: 1; transform: translateY(0) scale(1); }
-            }
-            .menu {
-                position: absolute;
-                top: calc(100% + 6px);
-                left: 0;
-                min-width: 210px;
-                padding: 6px;
-                border-radius: 14px;
-                background: rgba(18, 16, 34, 0.97);
-                backdrop-filter: blur(18px);
-                -webkit-backdrop-filter: blur(18px);
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                box-shadow: 0 20px 54px rgba(0, 0, 0, 0.72);
-                z-index: 40;
-                display: flex;
-                flex-direction: column;
-                gap: 3px;
-                animation: menuIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
-            }
-            .menu-item {
-                width: 100%;
-                padding: 9px 12px;
-                border-radius: 9px;
-                border: 0;
-                background: transparent;
-                color: rgba(255, 255, 255, 0.85);
-                font-family: inherit;
-                cursor: pointer;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 10px;
-                text-align: left;
-                transition: background 0.14s ease, color 0.14s ease;
-                outline: none;
-            }
-            .menu-item:hover {
-                background: rgba(123, 91, 245, 0.18);
-                color: #ffffff;
-            }
-            .menu-item.active {
-                background: rgba(123, 91, 245, 0.26);
-                color: #ffffff;
-            }
-            .mi-txt {
-                display: flex;
-                flex-direction: column;
-                gap: 2px;
-            }
-            .mi-lbl {
-                font-size: 13.5px;
-                font-weight: 700;
-                line-height: 1.2;
-            }
-            .mi-sub {
-                font-size: 11px;
-                color: rgba(255, 255, 255, 0.48);
-                line-height: 1.2;
-            }
-            .mi-dot {
-                width: 7px;
-                height: 7px;
-                border-radius: 50%;
-                background: #a78bfa;
-                box-shadow: 0 0 8px rgba(167, 139, 250, 0.8);
-                flex: 0 0 auto;
-            }
-            .see-all {
-                display: inline-flex;
-                align-items: center;
-                gap: 4px;
-                color: rgba(255, 255, 255, 0.72);
-                font-size: 13.5px;
-                font-weight: 600;
-                text-decoration: none;
-                cursor: pointer;
-                transition: color 0.15s ease;
-            }
-            .see-all:hover { color: #ffffff; }
+    async function fetchCatalog(type, modeId) {
+        const key = `${type}:${modeId}`;
+        const cached = catalogCache.get(key);
+        if (cached && !cached.loading && Date.now() - cached.ts < 15 * 60 * 1000 && cached.metas.length) {
+            return cached.metas;
+        }
+        if (cached?.loading) return cached.metas || [];
 
-            /* Poster strip — matches Stremio's official Home row */
-            .strip {
-                display: flex;
-                gap: 16px;
-                overflow-x: auto;
-                overflow-y: hidden;
-                padding: 4px 2px 14px;
-                scroll-behavior: smooth;
+        const entry = { ts: Date.now(), loading: true, metas: cached?.metas || [] };
+        catalogCache.set(key, entry);
+        try {
+            const resp = await fetch(`${CINEMETA_BASE}/catalog/${type}/${encodeURIComponent(modeId)}.json`);
+            if (resp.ok) {
+                const data = await resp.json();
+                entry.metas = Array.isArray(data?.metas) ? data.metas.slice(0, 20) : [];
+                entry.ts = Date.now();
             }
-            .strip::-webkit-scrollbar { height: 6px; }
-            .strip::-webkit-scrollbar-track { background: transparent; }
-            .strip::-webkit-scrollbar-thumb {
-                background: rgba(255, 255, 255, 0.12);
-                border-radius: 99px;
-            }
-            .strip::-webkit-scrollbar-thumb:hover {
-                background: rgba(255, 255, 255, 0.24);
-            }
-            .card {
-                flex: 0 0 166px;
-                width: 166px;
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-                text-decoration: none;
-                color: inherit;
-                cursor: pointer;
-                outline: none;
-            }
-            .poster-wrap {
-                position: relative;
-                width: 166px;
-                aspect-ratio: 2 / 3;
-                border-radius: 10px;
-                overflow: hidden;
-                background: rgba(255, 255, 255, 0.05);
-                border: 2px solid transparent;
-                transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s ease, box-shadow 0.18s ease;
-            }
-            .card:hover .poster-wrap {
-                transform: translateY(-3px);
-                border-color: rgba(255, 255, 255, 0.72);
-                box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
-            }
-            .poster {
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
-                display: block;
-            }
-            .watched-badge {
-                position: absolute;
-                top: 8px;
-                left: 8px;
-                width: 22px;
-                height: 22px;
-                border-radius: 50%;
-                background: #facc15;
-                color: #111827;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
-            }
-            .name {
-                font-size: 13.5px;
-                font-weight: 600;
-                color: rgba(255, 255, 255, 0.9);
-                text-align: center;
-                line-height: 1.3;
-                display: -webkit-box;
-                -webkit-line-clamp: 2;
-                -webkit-box-orient: vertical;
-                overflow: hidden;
-                padding: 0 4px;
-            }
-            .skel {
-                flex: 0 0 166px;
-                width: 166px;
-                aspect-ratio: 2 / 3;
-                border-radius: 10px;
-                background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.09) 50%, rgba(255,255,255,0.04) 75%);
-                background-size: 200% 100%;
-                animation: shimmer 1.2s infinite linear;
-            }
-            @keyframes shimmer {
-                0% { background-position: 200% 0; }
-                100% { background-position: -200% 0; }
-            }
-        `;
+        } catch {}
+        entry.loading = false;
+        catalogCache.set(key, entry);
+        return entry.metas;
     }
 
-    function renderRow(type) {
-        const host = hosts[type];
-        if (!host || !host.shadowRoot) return;
+    function setTitleText(titleEl, newText) {
+        // Update ONLY the text node inside Stremio's native title element (leaving our arrows untouched)
+        for (const n of Array.from(titleEl.childNodes)) {
+            if (n.nodeType === Node.TEXT_NODE && (n.textContent || "").trim()) {
+                if (n.textContent.trim() !== newText) n.textContent = newText;
+                return;
+            }
+        }
+        titleEl.insertBefore(document.createTextNode(newText), titleEl.firstChild);
+    }
 
-        const modeId = activeMode[type] || "year";
-        const modeObj = MODES.find((m) => m.id === modeId) || MODES[0];
-        const typeLabel = type === "series" ? "Series" : "Movie";
-        const key = `${type}:${modeId}`;
-        const entry = catalogCache.get(key);
-        const watchedSet = getWatchedImdbSet();
-        const isMenuOpen = Boolean(openMenu[type]);
-        const seeAllHref = getSeeAllHref(type, modeId);
+    function cloneNativeCard(templateCard, meta, type, watchedSet) {
+        const card = templateCard.cloneNode(true);
+        card.removeAttribute("data-imberio-bcs-orig");
+        card.setAttribute("data-imberio-bcs-clone", "1");
 
-        const cardsHtml =
-            !entry || (entry.loading && !entry.metas.length)
-                ? Array.from({ length: 10 }, () => `<div class="skel"></div>`).join("")
-                : entry.metas
-                      .map((m) => {
-                          const id = m.imdb_id || m.id || "";
-                          if (!id) return "";
-                          const poster = m.poster || (/^tt\d+$/i.test(id) ? `https://images.metahub.space/poster/medium/${id}/img` : "");
-                          const watched = watchedSet.has(id);
-                          const href = `#/detail/${type}/${encodeURIComponent(id)}`;
-                          return `
-                              <a class="card" href="${escapeHtml(href)}" data-bcs-href="${escapeHtml(href)}">
-                                  <div class="poster-wrap">
-                                      ${poster ? `<img class="poster" src="${escapeHtml(poster)}" loading="lazy" alt="${escapeHtml(m.name || "")}" />` : ""}
-                                      ${watched ? `<span class="watched-badge" title="Watched">${ICON_CHECK}</span>` : ""}
-                                  </div>
-                                  <div class="name" title="${escapeHtml(m.name || id)}">${escapeHtml(m.name || id)}</div>
-                              </a>
-                          `;
-                      })
-                      .join("");
+        const id = meta.imdb_id || meta.id || "";
+        const href = `#/detail/${type}/${encodeURIComponent(id)}`;
+        const title = meta.name || id;
+        const poster = meta.poster || (/^tt\d+$/i.test(id) ? `https://images.metahub.space/poster/medium/${id}/img` : "");
 
-        const menuHtml = isMenuOpen
-            ? `<div class="menu">
-                ${MODES.map(
-                    (m) => `
-                    <button type="button" class="menu-item ${m.id === modeId ? "active" : ""}" data-bcs-mode="${m.id}">
-                        <span class="mi-txt">
-                            <span class="mi-lbl">${escapeHtml(m.label)} - ${typeLabel}</span>
-                            <span class="mi-sub">${escapeHtml(m.sub)}</span>
-                        </span>
-                        ${m.id === modeId ? `<span class="mi-dot"></span>` : ""}
-                    </button>`
-                ).join("")}
-            </div>`
-            : "";
+        if (card.tagName === "A") {
+            card.setAttribute("href", href);
+        } else {
+            const innerA = card.querySelector("a[href]");
+            if (innerA) innerA.setAttribute("href", href);
+        }
+        card.setAttribute("title", title);
 
-        const shadow = host.shadowRoot;
-        const prevScroll = shadow.querySelector(".strip")?.scrollLeft ?? 0;
+        // Update poster image
+        const img = card.querySelector("img");
+        if (img && poster) {
+            img.src = poster;
+            img.alt = title;
+        }
 
-        shadow.innerHTML = `
-            <style>${getRowShadowStyles()}</style>
-            <div class="row">
-                <div class="hd">
-                    <div class="title-wrap">
-                        <button type="button" class="title-btn ${isMenuOpen ? "open" : ""}" data-bcs-toggle="1">
-                            <span>${escapeHtml(modeObj.label)} - ${typeLabel}</span>
-                            <span class="chev">${ICON_CHEVRON_DOWN}</span>
-                        </button>
-                        ${menuHtml}
-                    </div>
-                    <a class="see-all" href="${escapeHtml(seeAllHref)}" data-bcs-href="${escapeHtml(seeAllHref)}">
-                        <span>See All</span>
-                        ${ICON_CHEVRON_RIGHT}
-                    </a>
-                </div>
-                <div class="strip">${cardsHtml}</div>
-            </div>
-        `;
+        // Update title label inside Stremio's own native card markup
+        const titleNode =
+            card.querySelector('[class*="title-label-"]') ||
+            card.querySelector('[class*="title-bar-container-"] div') ||
+            card.querySelector('[class*="title-"]');
+        if (titleNode) {
+            titleNode.textContent = title;
+        }
 
-        const strip = shadow.querySelector(".strip");
-        if (strip && prevScroll > 0) strip.scrollLeft = prevScroll;
+        // Sync watched checkmark badge if present in template
+        const watchedEl = card.querySelector('[class*="watched-icon-"]');
+        if (watchedEl) {
+            watchedEl.style.display = watchedSet.has(id) ? "" : "none";
+        }
 
-        shadow.querySelector("[data-bcs-toggle]")?.addEventListener("click", (e) => {
+        card.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
-            const next = !openMenu[type];
-            openMenu.series = false;
-            openMenu.movie = false;
-            openMenu[type] = next;
-            renderRow("series");
-            renderRow("movie");
+            location.hash = href;
         });
 
-        shadow.querySelectorAll("[data-bcs-mode]").forEach((btn) => {
-            btn.addEventListener("click", (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const mId = btn.getAttribute("data-bcs-mode");
-                if (mId && mId !== activeMode[type]) {
-                    activeMode[type] = mId;
-                    const stEl = shadow.querySelector(".strip");
-                    if (stEl) stEl.scrollLeft = 0;
-                    void loadCatalog(type, mId);
-                }
-                openMenu[type] = false;
-                renderRow(type);
-            });
-        });
-
-        shadow.querySelectorAll("[data-bcs-href]").forEach((a) => {
-            a.addEventListener("click", (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const href = a.getAttribute("data-bcs-href");
-                if (href) location.hash = href;
-            });
-        });
+        return card;
     }
 
-    function syncRows() {
+    async function applyRowMode(type) {
         if (!alive) return;
-        ensureGlobalStyle();
+        const info = attachedRows[type];
+        if (!info || !info.rowEl.isConnected || !info.itemsContainer.isConnected) return;
 
-        if (!isBoardRoute()) {
-            openMenu.series = false;
-            openMenu.movie = false;
+        const idx = modeIdx[type];
+        const mode = MODES[idx] || MODES[0];
+        const typeLabel = type === "series" ? "Series" : "Movie";
+
+        // 1. Update native title text
+        setTitleText(info.titleEl, `${mode.label} - ${typeLabel}`);
+
+        // 2. Render ONLY the needed native arrows right beside the title:
+        //    - Left arrow (<) only if idx > 0
+        //    - Right arrow (>) only if idx < MODES.length - 1
+        if (info.controlsEl) {
+            const prevMode = idx > 0 ? MODES[idx - 1] : null;
+            const nextMode = idx < MODES.length - 1 ? MODES[idx + 1] : null;
+            info.controlsEl.innerHTML = `
+                ${prevMode ? `<button type="button" class="imberio-bcs-arrow" data-bcs-dir="-1" title="${prevMode.label} - ${typeLabel}" aria-label="${prevMode.label}">${CHEV_LEFT}</button>` : ""}
+                ${nextMode ? `<button type="button" class="imberio-bcs-arrow" data-bcs-dir="1" title="${nextMode.label} - ${typeLabel}" aria-label="${nextMode.label}">${CHEV_RIGHT}</button>` : ""}
+            `;
+            info.controlsEl.querySelectorAll("[data-bcs-dir]").forEach((btn) => {
+                btn.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const dir = Number(btn.getAttribute("data-bcs-dir") || 0);
+                    const nextIdx = Math.max(0, Math.min(MODES.length - 1, modeIdx[type] + dir));
+                    if (nextIdx !== modeIdx[type]) {
+                        modeIdx[type] = nextIdx;
+                        void applyRowMode(type);
+                    }
+                });
+            });
+        }
+
+        // 3. Update native "See All >" link to match active catalog
+        if (info.seeAllEl) {
+            info.seeAllEl.setAttribute("href", getSeeAllHref(type, mode.id, info.origSeeAllHref));
+        }
+
+        const container = info.itemsContainer;
+        // Remove any previous cloned cards
+        container.querySelectorAll('[data-imberio-bcs-clone="1"]').forEach((el) => el.remove());
+
+        const origCards = Array.from(container.children).filter((el) => el.getAttribute("data-imberio-bcs-clone") !== "1");
+
+        // 4. If mode is "Popular" (top), simply reveal Stremio's own untouched original cards!
+        if (mode.id === "top") {
+            origCards.forEach((el) => el.removeAttribute("data-imberio-bcs-orig"));
+            container.scrollLeft = 0;
             return;
         }
 
-        const boardContent = findActiveBoardContent();
-        if (!boardContent) return;
+        // 5. For "New" (year) or "Featured" (imdbRating), fetch from Cinemeta and clone Stremio's own native card!
+        const templateCard = origCards.find((el) => el.tagName === "A" || el.querySelector('a[href^="#/detail/"]')) || origCards[0];
+        if (!templateCard) return;
 
-        const nativeRows = findNativeBoardRows(boardContent);
-        (["series", "movie"]).forEach((type) => {
-            const nativeRow = nativeRows[type];
-            if (!nativeRow) return;
+        const targetModeId = mode.id;
+        const metas = await fetchCatalog(type, targetModeId);
+        if (!alive) return;
+        // Ensure mode didn't change while fetching
+        if (MODES[modeIdx[type]]?.id !== targetModeId) return;
+        if (!container.isConnected || !metas.length) return;
 
-            nativeRow.setAttribute("data-imberio-bcs-hidden", "1");
+        // Re-clean in case of concurrent call
+        container.querySelectorAll('[data-imberio-bcs-clone="1"]').forEach((el) => el.remove());
+        const currentOrig = Array.from(container.children).filter((el) => el.getAttribute("data-imberio-bcs-clone") !== "1");
+        currentOrig.forEach((el) => el.setAttribute("data-imberio-bcs-orig", "1"));
 
-            let host = hosts[type];
-            if (!host || !host.isConnected) {
-                host = document.createElement("div");
-                host.id = `imberio-bcs-host-${type}`;
-                host.className = "imberio-bcs-host";
-                host.attachShadow({ mode: "open" });
-                hosts[type] = host;
-            }
-            if (host.parentElement !== nativeRow.parentElement) {
-                nativeRow.insertAdjacentElement("afterend", host);
-                renderRow(type);
-                void loadCatalog(type, activeMode[type]);
-            }
-        });
+        const watchedSet = getWatchedImdbSet();
+        const frag = document.createDocumentFragment();
+        for (const m of metas) {
+            const id = m?.imdb_id || m?.id;
+            if (!id) continue;
+            frag.appendChild(cloneNativeCard(templateCard, m, type, watchedSet));
+        }
+        container.appendChild(frag);
+        container.scrollLeft = 0;
+    }
+
+    function attachRow(type) {
+        const found = findRowByType(type);
+        if (!found) return;
+
+        const prev = attachedRows[type];
+        if (prev && prev.rowEl === found.rowEl && prev.controlsEl?.isConnected) {
+            return;
+        }
+
+        const controlsEl = document.createElement("span");
+        controlsEl.className = "imberio-bcs-arrows";
+        // Place arrows directly next to the native title text
+        found.titleEl.style.display = "inline-flex";
+        found.titleEl.style.alignItems = "center";
+        found.titleEl.appendChild(controlsEl);
+
+        attachedRows[type] = {
+            rowEl: found.rowEl,
+            titleEl: found.titleEl,
+            seeAllEl: found.seeAllEl,
+            itemsContainer: found.itemsContainer,
+            origSeeAllHref: found.seeAllEl ? found.seeAllEl.getAttribute("href") || "" : "",
+            controlsEl,
+        };
+
+        void applyRowMode(type);
+    }
+
+    function syncBoard() {
+        if (!alive) return;
+        ensureStyle();
+        if (!isBoardRoute()) return;
+        attachRow("series");
+        attachRow("movie");
     }
 
     function scheduleSync() {
-        if (!alive || mountDebounce) return;
-        mountDebounce = setTimeout(() => {
-            mountDebounce = null;
-            syncRows();
-        }, 160);
+        if (!alive || syncTimer) return;
+        syncTimer = setTimeout(() => {
+            syncTimer = null;
+            syncBoard();
+        }, 180);
     }
 
     const observer = new MutationObserver(() => {
         if (!alive || !isBoardRoute()) return;
-        const board = findActiveBoardContent();
-        if (!board) return;
-        const nativeRows = findNativeBoardRows(board);
-        const needSeries = nativeRows.series && (nativeRows.series.getAttribute("data-imberio-bcs-hidden") !== "1" || !hosts.series?.isConnected);
-        const needMovie = nativeRows.movie && (nativeRows.movie.getAttribute("data-imberio-bcs-hidden") !== "1" || !hosts.movie?.isConnected);
+        const needSeries = !attachedRows.series?.rowEl?.isConnected || !attachedRows.series?.controlsEl?.isConnected;
+        const needMovie = !attachedRows.movie?.rowEl?.isConnected || !attachedRows.movie?.controlsEl?.isConnected;
         if (needSeries || needMovie) {
             scheduleSync();
         }
     });
-
-    function onGlobalClick(e) {
-        if (!openMenu.series && !openMenu.movie) return;
-        const path = typeof e.composedPath === "function" ? e.composedPath() : [];
-        if ((hosts.series && path.includes(hosts.series)) || (hosts.movie && path.includes(hosts.movie))) return;
-        openMenu.series = false;
-        openMenu.movie = false;
-        renderRow("series");
-        renderRow("movie");
-    }
-
-    function onKeyDown(e) {
-        if (e.key === "Escape" && (openMenu.series || openMenu.movie)) {
-            openMenu.series = false;
-            openMenu.movie = false;
-            renderRow("series");
-            renderRow("movie");
-        }
-    }
 
     function onPluginsChanged(e) {
         if (e?.detail?.pluginName === PLUGIN_ID && e.detail.loaded === false) {
@@ -612,36 +403,44 @@
 
     function cleanup() {
         alive = false;
-        if (mountDebounce) { clearTimeout(mountDebounce); mountDebounce = null; }
+        if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
         observer.disconnect();
         window.removeEventListener("hashchange", scheduleSync);
         window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
-        document.removeEventListener("click", onGlobalClick);
-        window.removeEventListener("keydown", onKeyDown);
-        hosts.series?.remove();
-        hosts.movie?.remove();
-        hosts.series = null;
-        hosts.movie = null;
-        document.getElementById(STYLE_ID)?.remove();
-        document.querySelectorAll('[data-imberio-bcs-hidden="1"]').forEach((el) => {
-            el.removeAttribute("data-imberio-bcs-hidden");
+
+        (["series", "movie"]).forEach((type) => {
+            const info = attachedRows[type];
+            if (!info) return;
+            info.controlsEl?.remove();
+            if (info.titleEl?.isConnected) {
+                setTitleText(info.titleEl, type === "series" ? "Popular - Series" : "Popular - Movie");
+                info.titleEl.style.display = "";
+                info.titleEl.style.alignItems = "";
+            }
+            if (info.seeAllEl?.isConnected && info.origSeeAllHref) {
+                info.seeAllEl.setAttribute("href", info.origSeeAllHref);
+            }
+            if (info.itemsContainer?.isConnected) {
+                info.itemsContainer.querySelectorAll('[data-imberio-bcs-clone="1"]').forEach((el) => el.remove());
+                info.itemsContainer.querySelectorAll('[data-imberio-bcs-orig="1"]').forEach((el) => el.removeAttribute("data-imberio-bcs-orig"));
+            }
+            attachedRows[type] = null;
         });
+        document.getElementById(STYLE_ID)?.remove();
     }
 
     window.__imberioBcsCleanup = cleanup;
     window.addEventListener("hashchange", scheduleSync);
     window.addEventListener("imberio:plugins-changed", onPluginsChanged);
-    document.addEventListener("click", onGlobalClick);
-    window.addEventListener("keydown", onKeyDown);
 
     if (document.body) {
         observer.observe(document.body, { childList: true, subtree: true });
-        syncRows();
+        syncBoard();
     } else {
         document.addEventListener("DOMContentLoaded", () => {
             if (!alive) return;
             observer.observe(document.body, { childList: true, subtree: true });
-            syncRows();
+            syncBoard();
         }, { once: true });
     }
 })();
