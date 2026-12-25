@@ -74,6 +74,66 @@ export const SETTINGS_STYLES = `
     height: 1.25rem;
     flex-shrink: 0;
 }
+.enhanced-nav-toggle {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 0.45rem !important;
+    cursor: pointer !important;
+    user-select: none !important;
+    border-radius: var(--border-radius, 0.55rem);
+    transition: color 0.15s ease, background-color 0.15s ease;
+}
+.enhanced-nav-toggle:hover,
+.enhanced-nav-toggle:focus-visible {
+    color: var(--foreground-color-primary, var(--primary-foreground-color, #fff)) !important;
+    background: var(--surface-background-color, var(--overlay-color, rgba(255, 255, 255, 0.06)));
+    outline: none;
+}
+.enhanced-nav-toggle:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent-color, var(--primary-accent-color, #7b5bf5));
+}
+.enhanced-nav-toggle-label {
+    pointer-events: none;
+}
+.enhanced-nav-chevron {
+    width: 0.95rem;
+    height: 0.95rem;
+    flex-shrink: 0;
+    opacity: 0.72;
+    transition: transform 0.2s ease, opacity 0.15s ease;
+    pointer-events: none;
+}
+.enhanced-nav-toggle:hover .enhanced-nav-chevron,
+.enhanced-nav-toggle.expanded .enhanced-nav-chevron {
+    opacity: 1;
+}
+.enhanced-nav-toggle.expanded .enhanced-nav-chevron {
+    transform: rotate(90deg);
+}
+.enhanced-nav-items {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+    transition: grid-template-rows 0.2s ease, opacity 0.16s ease;
+}
+.enhanced-nav-items.expanded {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    pointer-events: auto;
+}
+.enhanced-nav-items-inner {
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+}
+.enhanced-hub-nav-items:not(.expanded) {
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+}
 .enhanced-nav-footer-stack {
     display: flex !important;
     flex-direction: column !important;

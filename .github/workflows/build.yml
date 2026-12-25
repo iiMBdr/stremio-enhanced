@@ -100,10 +100,9 @@ jobs:
             "## iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr & iMAboud)"
             ""
             '### Highlights'
-            '- **Fast Atomic Updates**: Future app updates hot-swap a ~650 KB `app.asar.gz` in seconds and update installed plugins together, automatically falling back to the full installer when Electron/libmpv changes.'
-            '- **1-Click Trakt Device Sign-In (`TVTime Calendar v3.1.5`)**: Sign in directly with a short code on `trakt.tv/activate` using the approved Production Trakt Client ID, plus encrypted Stremio cloud backup.'
-            '- **New Optional Hub Plugins**: `Board Catalog Switcher` (switch Home rows between New/Popular/Featured) and `Continue Watching Spotlight` (replace the Home hero banner with Continue Watching & live progress).'
-            '- **Smaller & Faster Builds**: Bundled with `esbuild` and trimmed to `en-US` locales (~50 MB lighter install).'
+            '- **Collapsible `iMBerio` Settings Menu**: All 7 iMBerio settings sections (`Themes`, `Plugins`, `Player`, `Controller`, `General`, `Streaming Server`, `Client Updates`) now live inside a clean collapsible **iMBerio** menu that always starts collapsed on relaunch.'
+            '- **Fast Atomic Updates**: App updates hot-swap a ~660 KB `app.asar.gz` in seconds and update installed plugins together, automatically falling back to the full installer when Electron/libmpv changes.'
+            '- **Faster CI Releases**: Windows releases build NSIS Setup + delta `app.asar.gz` in ~95 seconds.'
             ""
             '### Recent Changes'
             $commits
@@ -134,19 +133,16 @@ jobs:
           --arch x64
           --sync-pkg
 
-      - name: Build Windows installer & portable with electron-builder
-        run: npx electron-builder --win --x64 --publish never
+      - name: Build Windows NSIS installer with electron-builder
+        run: npx electron-builder --win nsis --x64 --publish never
 
-      - name: Prepare release files, delta asar & update manifest
+      - name: Prepare delta asar & update manifest
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           Get-ChildItem "release-builds/*.exe" | ForEach-Object {
             $safeName = $_.Name -replace ' ', '-'
             Copy-Item $_.FullName (Join-Path "release-artifacts" $safeName) -Force
-          }
-          if (Test-Path "release-builds/win-unpacked") {
-            Compress-Archive -Path "release-builds/win-unpacked/*" -DestinationPath "release-artifacts/win-unpacked-x64.zip" -CompressionLevel Fastest -Force
           }
           node ./scripts/build-update-manifest.js finalize `
             --unpacked-dir release-builds/win-unpacked `
@@ -164,7 +160,6 @@ jobs:
           make_latest: 'true'
           files: |
             release-artifacts/*.exe
-            release-artifacts/*.zip
             release-artifacts/*.asar.gz
             release-artifacts/update-manifest.json
         env:

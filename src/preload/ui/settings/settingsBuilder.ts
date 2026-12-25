@@ -414,8 +414,62 @@ const joinClasses = (...classes: Array<string | null | undefined>): string =>
     classes.map((c) => c?.trim()).filter(Boolean).join(" ");
 
 let navGroupConfig: { title: string; items: NavItem[] } | null = null;
+let navGroupExpanded = false;
 let navObserver: MutationObserver | null = null;
 let observedSettingsContent: Element | null = null;
+
+const NAV_CHEVRON_SVG = `<svg class="enhanced-nav-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"></polyline></svg>`;
+
+function syncNavCollapseDOM(): void {
+    const expandedStr = navGroupExpanded ? "true" : "false";
+    for (const toggle of Array.from(document.querySelectorAll<HTMLElement>("[data-enhanced-nav-toggle]"))) {
+        toggle.setAttribute("aria-expanded", expandedStr);
+        toggle.classList.toggle("expanded", navGroupExpanded);
+    }
+    for (const body of Array.from(document.querySelectorAll<HTMLElement>("[data-enhanced-nav-body]"))) {
+        body.classList.toggle("expanded", navGroupExpanded);
+        body.setAttribute("aria-hidden", navGroupExpanded ? "false" : "true");
+        for (const link of Array.from(body.querySelectorAll<HTMLElement>("a[data-enhanced-item]"))) {
+            link.setAttribute("tabindex", navGroupExpanded ? "0" : "-1");
+        }
+    }
+}
+
+function toggleNavGroup(): void {
+    navGroupExpanded = !navGroupExpanded;
+    syncNavCollapseDOM();
+}
+
+function createNavToggleHeader(title: string, baseClass: string, controlsId: string): HTMLElement {
+    const toggle = document.createElement("div");
+    toggle.className = joinClasses(baseClass, "enhanced-nav-toggle");
+    toggle.setAttribute("role", "button");
+    toggle.setAttribute("tabindex", "0");
+    toggle.setAttribute("data-enhanced-nav-toggle", "");
+    toggle.setAttribute("aria-expanded", navGroupExpanded ? "true" : "false");
+    toggle.setAttribute("aria-controls", controlsId);
+    toggle.classList.toggle("expanded", navGroupExpanded);
+
+    const text = document.createElement("span");
+    text.className = "enhanced-nav-toggle-label";
+    text.textContent = title;
+    toggle.appendChild(text);
+    toggle.insertAdjacentHTML("beforeend", NAV_CHEVRON_SVG);
+
+    toggle.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleNavGroup();
+    });
+    toggle.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleNavGroup();
+        }
+    });
+    return toggle;
+}
 
 function createDeveloperFooter(attrName: string, groupClass?: string, labelClass?: string): HTMLElement {
     const group = document.createElement("div");
@@ -468,10 +522,19 @@ function injectDesktopNav(title: string, items: NavItem[]): boolean {
     group.className = classOf(sampleGroup);
     group.setAttribute("data-enhanced-nav", "");
 
-    const label = document.createElement("div");
-    label.className = classOf(sampleGroup.firstElementChild);
-    label.textContent = title;
-    group.appendChild(label);
+    const bodyId = "enhanced-nav-items";
+    const toggle = createNavToggleHeader(title, classOf(sampleGroup.firstElementChild), bodyId);
+    group.appendChild(toggle);
+
+    const body = document.createElement("div");
+    body.id = bodyId;
+    body.className = "enhanced-nav-items";
+    body.setAttribute("data-enhanced-nav-body", "");
+    body.classList.toggle("expanded", navGroupExpanded);
+    body.setAttribute("aria-hidden", navGroupExpanded ? "false" : "true");
+
+    const inner = document.createElement("div");
+    inner.className = "enhanced-nav-items-inner";
 
     const itemClass = Array.from(sampleItem.classList).filter((c) => !c.startsWith("selected-")).join(" ");
     const iconClass = classOf(sampleItem.querySelector("svg"));
@@ -482,14 +545,17 @@ function injectDesktopNav(title: string, items: NavItem[]): boolean {
         link.className = itemClass;
         link.href = `${ENHANCED_ROUTE}/${item.id}`;
         link.setAttribute("data-enhanced-item", item.id);
+        link.setAttribute("tabindex", navGroupExpanded ? "0" : "-1");
         link.innerHTML = item.icon.replace(`class="icon"`, `class="${iconClass}"`);
         const text = document.createElement("div");
         text.className = labelClass;
         text.textContent = item.label;
         link.appendChild(text);
-        group.appendChild(link);
+        inner.appendChild(link);
     }
 
+    body.appendChild(inner);
+    group.appendChild(body);
     nav.insertBefore(group, groups[groups.length - 1]);
     nav.appendChild(createDeveloperFooter("data-enhanced-nav", classOf(sampleGroup), classOf(sampleGroup.firstElementChild)));
     return true;
@@ -506,14 +572,20 @@ function injectHubNav(title: string, items: NavItem[]): boolean {
     const sampleRow = sampleCard?.querySelector("a");
     if (!sampleLabel || !sampleCard || !sampleRow) return false;
 
-    const label = document.createElement("div");
-    label.className = classOf(sampleLabel);
+    const hubBodyId = "enhanced-hub-nav-items";
+    const label = createNavToggleHeader(title, classOf(sampleLabel), hubBodyId);
     label.setAttribute("data-enhanced-hub-nav", "label");
-    label.textContent = title;
+
+    const cardWrap = document.createElement("div");
+    cardWrap.id = hubBodyId;
+    cardWrap.className = "enhanced-nav-items enhanced-hub-nav-items";
+    cardWrap.setAttribute("data-enhanced-hub-nav", "card");
+    cardWrap.setAttribute("data-enhanced-nav-body", "");
+    cardWrap.classList.toggle("expanded", navGroupExpanded);
+    cardWrap.setAttribute("aria-hidden", navGroupExpanded ? "false" : "true");
 
     const card = document.createElement("div");
-    card.className = classOf(sampleCard);
-    card.setAttribute("data-enhanced-hub-nav", "card");
+    card.className = joinClasses(classOf(sampleCard), "enhanced-nav-items-inner");
 
     const rowClass = Array.from(sampleRow.classList).filter((c) => !c.startsWith("selected-")).join(" ");
     const rowSvgs = Array.from(sampleRow.querySelectorAll("svg"));
@@ -528,7 +600,7 @@ function injectHubNav(title: string, items: NavItem[]): boolean {
 
     for (const item of items) {
         const link = document.createElement("a");
-        link.setAttribute("tabindex", "0");
+        link.setAttribute("tabindex", navGroupExpanded ? "0" : "-1");
         link.setAttribute("title", item.label);
         link.className = rowClass;
         link.href = `${ENHANCED_ROUTE}/${item.id}`;
@@ -556,13 +628,15 @@ function injectHubNav(title: string, items: NavItem[]): boolean {
         card.appendChild(link);
     }
 
+    cardWrap.appendChild(card);
+
     const insertBeforeEl = labels.length > 0 ? labels[labels.length - 1] : null;
     if (insertBeforeEl && insertBeforeEl.parentElement === hub) {
         hub.insertBefore(label, insertBeforeEl);
-        hub.insertBefore(card, insertBeforeEl);
+        hub.insertBefore(cardWrap, insertBeforeEl);
     } else {
         hub.appendChild(label);
-        hub.appendChild(card);
+        hub.appendChild(cardWrap);
     }
     hub.appendChild(createDeveloperFooter("data-enhanced-hub-nav", undefined, classOf(sampleLabel)));
     return true;
@@ -659,6 +733,7 @@ export const settingsBuilder = {
      */
     syncNav: (): void => {
         if (!navGroupConfig) return;
+        settingsBuilder.injectStyles();
         const content = document.querySelector(SELECTORS.SETTINGS_CONTENT);
         if (content) {
             observeSettingsNav(content);
@@ -666,6 +741,7 @@ export const settingsBuilder = {
         const injectedDesktop = injectDesktopNav(navGroupConfig.title, navGroupConfig.items);
         const injectedHub = injectHubNav(navGroupConfig.title, navGroupConfig.items);
         if (injectedDesktop || injectedHub) {
+            syncNavCollapseDOM();
             settingsBuilder.updateRoute();
         }
     },

@@ -32,7 +32,7 @@ export function checkSettings() {
 
     // Stremio rebuilt its settings page (or this is the first visit): drop anything of ours that's left.
     document.getElementById("enhanced")?.closest(".enhanced-page-container")?.remove();
-    document.querySelector("[data-enhanced-nav]")?.remove();
+    document.querySelectorAll("[data-enhanced-nav]").forEach((el) => el.remove());
 
     const safeList = (dir: string, ext: string): string[] => {
         if (!existsSync(dir)) return [];
