@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.1.5
+ * @version 3.2.0
  * @author iiMBdr
  * @default true
- * @changelog Switch to approved public Production Trakt Client ID so all users can sign in directly in one click.
+ * @changelog Add collapsible Deep Watch Insights (peak binge 24h, longest streak, active completion, 6m+ graveyard, top countries/languages) backed by incremental local Trakt history cache, borderless top-right fire streak badge, settings-matched translucent styling, compact Stats layout with Most-Watched Series/Movies tabs, 8-row Networks/Genres, 3-up activity charts, 18 compact Trakt milestones, sleek tier scrollbars, and tooltip cleanup.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -24,17 +24,16 @@
         FRIEND_TRAKT_MAP: "tvtc_friend_trakt_v1",
         LIKED_COMMENTS: "tvtc_liked_comments_v1",
         DROPPED_SHOWS: "tvtc_dropped_shows_v1",
+        STREAK_CACHE: "tvtc_streak_v1",
     };
 
     const DEFAULT_STATS_ORDER = [
         "hero",
         "lists",
         "kpis",
-        "monthly",
-        "genres_rhythm",
         "top_shows",
-        "networks_ratings",
-        "history",
+        "recent_networks_genres",
+        "activity_charts",
         "milestones",
     ];
 
@@ -42,11 +41,9 @@
         hero: "Watch Time Summary",
         lists: "My Lists & Tiers",
         kpis: "Key Metrics",
-        monthly: "Last 12 Months Activity",
-        genres_rhythm: "Top Genres & Weekly Rhythm",
-        top_shows: "Most-Watched Series",
-        networks_ratings: "Top Networks & Ratings",
-        history: "Watch History",
+        top_shows: "Most-Watched Series & Movies",
+        recent_networks_genres: "Recently Logged, Networks & Genres",
+        activity_charts: "Decades, Activity & Rhythm",
         milestones: "Milestones",
     };
 
@@ -142,7 +139,18 @@
         statsOrder: DEFAULT_STATS_ORDER.slice(),
     };
 
+    const LEGACY_STATS_IDS = new Set([
+        "monthly",
+        "genres_rhythm",
+        "networks_ratings",
+        "history",
+        "decades_ratings",
+        "activity_rhythm",
+    ]);
     function normalizeStatsOrder(order) {
+        if (Array.isArray(order) && order.some((id) => LEGACY_STATS_IDS.has(id))) {
+            return DEFAULT_STATS_ORDER.slice();
+        }
         const out = [];
         if (Array.isArray(order)) {
             for (const id of order) {
@@ -257,7 +265,467 @@
         pickerModal: null,
         expandedUpcomingShows: new Set(),
         dragStatId: null,
+        heroInsightsExpanded: false,
+        originChartMode: "countries", // "countries" | "languages"
+        topMediaTab: "series", // "series" | "movies"
+        historySyncStatus: { syncing: false, complete: false, count: 0, page: 0, totalPages: 0, syncedAt: 0 },
+        lastStatsRawInputs: null,
     };
+
+    // -------------------- Incremental Local Trakt History Cache (IndexedDB) --------------------
+    const HISTORY_IDB_NAME = "tvtc_history_cache_v1";
+    const HISTORY_IDB_STORE = "users";
+    let historyIdbPromise = null;
+    let historySyncPromise = null;
+    let liveStreakData = { count: 0, longest: 0, lastWatchedYmd: "", slug: "", updatedAt: 0 };
+
+    function openHistoryIDB() {
+        if (historyIdbPromise) return historyIdbPromise;
+        historyIdbPromise = new Promise((resolve) => {
+            if (typeof indexedDB === "undefined") {
+                resolve(null);
+                return;
+            }
+            try {
+                const req = indexedDB.open(HISTORY_IDB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains(HISTORY_IDB_STORE)) {
+                        db.createObjectStore(HISTORY_IDB_STORE, { keyPath: "slug" });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch {
+                resolve(null);
+            }
+        });
+        return historyIdbPromise;
+    }
+
+    async function idbGetHistory(slug) {
+        const key = String(slug || "").trim().toLowerCase();
+        if (!key) return null;
+        const db = await openHistoryIDB();
+        if (!db) return null;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(HISTORY_IDB_STORE, "readonly");
+                const req = tx.objectStore(HISTORY_IDB_STORE).get(key);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => resolve(null);
+            } catch {
+                resolve(null);
+            }
+        });
+    }
+
+    async function idbPutHistory(record) {
+        if (!record || !record.slug) return;
+        const db = await openHistoryIDB();
+        if (!db) return;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(HISTORY_IDB_STORE, "readwrite");
+                tx.objectStore(HISTORY_IDB_STORE).put(record);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            } catch {
+                resolve();
+            }
+        });
+    }
+
+    function normalizeCompactHistoryRow(h) {
+        if (!h) return null;
+        // Already compact format
+        if ((h.t === "e" || h.t === "m") && typeof h.at === "number" && Number.isFinite(h.at)) {
+            return h;
+        }
+        if (!h.watched_at) return null;
+        const ms = Date.parse(h.watched_at);
+        if (!Number.isFinite(ms)) return null;
+        if (h.type === "episode" && h.show && h.episode) {
+            if (Number(h.episode.season) === 0) return null;
+            return {
+                id: h.id ? String(h.id) : `e:${h.show.ids?.imdb || h.show.title || ""}:${h.episode.season}:${h.episode.number}:${ms}`,
+                t: "e",
+                at: ms,
+                s: String(h.show.title || h.show.ids?.imdb || "Show"),
+                im: String(h.show.ids?.imdb || ""),
+                se: Number(h.episode.season || 0),
+                ep: Number(h.episode.number || 0),
+                et: String(h.episode.title || ""),
+            };
+        }
+        if (h.type === "movie" && h.movie) {
+            return {
+                id: h.id ? String(h.id) : `m:${h.movie.ids?.imdb || h.movie.title || ""}:${ms}`,
+                t: "m",
+                at: ms,
+                s: String(h.movie.title || h.movie.ids?.imdb || "Movie"),
+                im: String(h.movie.ids?.imdb || ""),
+                yr: Number(h.movie.year || 0),
+            };
+        }
+        return null;
+    }
+
+    function mergeCompactHistory(existingItems, rawNewRows) {
+        const byId = new Map();
+        for (const it of existingItems || []) {
+            const norm = normalizeCompactHistoryRow(it);
+            if (norm) byId.set(norm.id, norm);
+        }
+        for (const raw of rawNewRows || []) {
+            const norm = normalizeCompactHistoryRow(raw);
+            if (norm) byId.set(norm.id, norm);
+        }
+        const merged = Array.from(byId.values());
+        merged.sort((a, b) => b.at - a.at);
+        return merged;
+    }
+
+    function localDayIndexFromYMD(ymd) {
+        const parts = String(ymd || "").split("-");
+        if (parts.length !== 3) return null;
+        const y = Number(parts[0]);
+        const m = Number(parts[1]);
+        const d = Number(parts[2]);
+        if (!y || !m || !d) return null;
+        return Math.round(new Date(y, m - 1, d, 12, 0, 0, 0).getTime() / 86400000);
+    }
+
+    function computeStreakMetricsFromEvents(events, nowDate = new Date()) {
+        const daySet = new Set();
+        for (const ev of events || []) {
+            const ms = typeof ev.at === "number" ? ev.at : Date.parse(ev.watched_at || "");
+            if (!Number.isFinite(ms)) continue;
+            if (ev.type === "episode" && Number(ev.episode?.season) === 0) continue;
+            daySet.add(toLocalYMD(new Date(ms)));
+        }
+
+        const todayYmd = toLocalYMD(nowDate);
+        const yest = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1, 12);
+        const yesterdayYmd = toLocalYMD(yest);
+
+        // Current active streak: today or yesterday keeps streak alive; missing a full day resets to 0
+        let currentStreak = 0;
+        let lastActiveYmd = "";
+        const cursor = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), 12);
+        if (daySet.has(todayYmd)) {
+            lastActiveYmd = todayYmd;
+        } else if (daySet.has(yesterdayYmd)) {
+            lastActiveYmd = yesterdayYmd;
+            cursor.setDate(cursor.getDate() - 1);
+        }
+        if (lastActiveYmd) {
+            while (daySet.has(toLocalYMD(cursor))) {
+                currentStreak++;
+                cursor.setDate(cursor.getDate() - 1);
+            }
+        }
+
+        // Longest consecutive-day binge streak across all cached history
+        const sortedDays = Array.from(daySet)
+            .map((ymd) => ({ ymd, idx: localDayIndexFromYMD(ymd) }))
+            .filter((x) => x.idx !== null)
+            .sort((a, b) => a.idx - b.idx);
+
+        let longestStreak = 0;
+        let longestStart = "";
+        let longestEnd = "";
+        let runLen = 0;
+        let runStart = "";
+        let prevIdx = null;
+        for (const item of sortedDays) {
+            if (prevIdx !== null && item.idx === prevIdx + 1) {
+                runLen++;
+            } else {
+                runLen = 1;
+                runStart = item.ymd;
+            }
+            prevIdx = item.idx;
+            if (runLen >= longestStreak) {
+                longestStreak = runLen;
+                longestStart = runStart;
+                longestEnd = item.ymd;
+            }
+        }
+
+        return {
+            currentStreak,
+            lastActiveYmd,
+            longestStreak,
+            longestStart,
+            longestEnd,
+            activeDaysSet: daySet,
+        };
+    }
+
+    function loadPersistedStreakSummary() {
+        const saved = readJSON(STORAGE_KEYS.STREAK_CACHE, null);
+        if (!saved || typeof saved !== "object") return;
+        const slug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        if (!isTraktConnected() || (slug && saved.slug && saved.slug !== slug)) {
+            liveStreakData = { count: 0, longest: 0, lastWatchedYmd: "", slug: "", updatedAt: 0 };
+            return;
+        }
+        const now = new Date();
+        const todayYmd = toLocalYMD(now);
+        const yestYmd = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12));
+        const stillAlive = saved.lastWatchedYmd === todayYmd || saved.lastWatchedYmd === yestYmd;
+        liveStreakData = {
+            count: stillAlive ? Math.max(0, Number(saved.count) || 0) : 0,
+            longest: Math.max(0, Number(saved.longest) || 0),
+            lastWatchedYmd: saved.lastWatchedYmd || "",
+            slug: saved.slug || slug,
+            updatedAt: Number(saved.updatedAt) || 0,
+        };
+    }
+
+    function updateLiveStreak(count, longest, lastWatchedYmd, slug) {
+        const cleanSlug = String(slug || traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        liveStreakData = {
+            count: isTraktConnected() ? Math.max(0, Number(count) || 0) : 0,
+            longest: Math.max(0, Number(longest) || 0),
+            lastWatchedYmd: String(lastWatchedYmd || ""),
+            slug: cleanSlug,
+            updatedAt: Date.now(),
+        };
+        writeJSON(STORAGE_KEYS.STREAK_CACHE, liveStreakData);
+        syncNavbarStreakBadge();
+    }
+
+    async function traktFetchHistoryPageWithBackoff(path) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                return await traktFetchRaw(path);
+            } catch (err) {
+                const m = String(err?.message || "").match(/wait\s+(\d+)s/i);
+                if (m && attempt < 2) {
+                    const waitMs = Math.min(15000, (Number(m[1]) || 3) * 1000 + 350);
+                    await new Promise((r) => setTimeout(r, waitMs));
+                    continue;
+                }
+                throw err;
+            }
+        }
+        return null;
+    }
+
+    async function syncTraktHistoryIncremental(userSlug, opts = {}) {
+        const { forceFull = false, allowBackfill = true } = opts;
+        const slug = String(userSlug || traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        if (!isTraktConnected() || !slug) return { items: [], complete: false, syncedAt: 0 };
+
+        if (historySyncPromise && !forceFull) {
+            return historySyncPromise;
+        }
+
+        const run = (async () => {
+            let record = forceFull ? null : await idbGetHistory(slug);
+            const existingItems = Array.isArray(record?.items) ? record.items : [];
+
+            // Fast path: full history already cached -> pull ONLY newer entries using start_at!
+            if (record && record.complete && record.lastWatchedAt && !forceFull) {
+                state.historySyncStatus = {
+                    syncing: true,
+                    complete: true,
+                    count: existingItems.length,
+                    page: 1,
+                    totalPages: 1,
+                    syncedAt: record.syncedAt || 0,
+                };
+                try {
+                    const startMs = Date.parse(record.lastWatchedAt);
+                    const startIso = Number.isFinite(startMs)
+                        ? new Date(startMs + 1000).toISOString()
+                        : record.lastWatchedAt;
+                    const newRows = await traktFetchAllPages(
+                        `/sync/history?start_at=${encodeURIComponent(startIso)}`,
+                        250,
+                        10
+                    ).catch(() => []);
+                    const merged = newRows.length ? mergeCompactHistory(existingItems, newRows) : existingItems;
+                    const newestAt = merged.length ? new Date(merged[0].at).toISOString() : record.lastWatchedAt;
+                    const nextRecord = {
+                        slug,
+                        version: 1,
+                        complete: true,
+                        lastWatchedAt: newestAt,
+                        syncedAt: Date.now(),
+                        items: merged,
+                    };
+                    await idbPutHistory(nextRecord);
+                    state.historySyncStatus = {
+                        syncing: false,
+                        complete: true,
+                        count: merged.length,
+                        page: 1,
+                        totalPages: 1,
+                        syncedAt: nextRecord.syncedAt,
+                    };
+                    const sm = computeStreakMetricsFromEvents(merged);
+                    updateLiveStreak(sm.currentStreak, sm.longestStreak, sm.lastActiveYmd, slug);
+                    return nextRecord;
+                } catch {
+                    state.historySyncStatus.syncing = false;
+                    const sm = computeStreakMetricsFromEvents(existingItems);
+                    updateLiveStreak(sm.currentStreak, sm.longestStreak, sm.lastActiveYmd, slug);
+                    return record;
+                }
+            }
+
+            // Initial one-time backfill (or manual full resync)
+            state.historySyncStatus = {
+                syncing: true,
+                complete: false,
+                count: existingItems.length,
+                page: 1,
+                totalPages: 1,
+                syncedAt: record?.syncedAt || 0,
+            };
+
+            const limit = 500;
+            const firstResp = await traktFetchHistoryPageWithBackoff(`/sync/history?page=1&limit=${limit}`);
+            if (!firstResp || firstResp.status === 204) {
+                const emptyRec = { slug, version: 1, complete: true, lastWatchedAt: "", syncedAt: Date.now(), items: [] };
+                await idbPutHistory(emptyRec);
+                state.historySyncStatus = { syncing: false, complete: true, count: 0, page: 1, totalPages: 1, syncedAt: emptyRec.syncedAt };
+                updateLiveStreak(0, 0, "", slug);
+                return emptyRec;
+            }
+            const firstRows = await firstResp.json().catch(() => []);
+            const totalPages = Math.min(80, Math.max(1, parseInt(firstResp.headers.get("X-Pagination-Page-Count") || "1", 10) || 1));
+            let merged = mergeCompactHistory(forceFull ? [] : existingItems, Array.isArray(firstRows) ? firstRows : []);
+            const firstSm = computeStreakMetricsFromEvents(merged);
+            updateLiveStreak(firstSm.currentStreak, firstSm.longestStreak, firstSm.lastActiveYmd, slug);
+
+            const baseRec = {
+                slug,
+                version: 1,
+                complete: totalPages <= 1,
+                lastWatchedAt: merged.length ? new Date(merged[0].at).toISOString() : "",
+                syncedAt: Date.now(),
+                items: merged,
+            };
+            await idbPutHistory(baseRec);
+            state.historySyncStatus = {
+                syncing: totalPages > 1 && allowBackfill,
+                complete: totalPages <= 1,
+                count: merged.length,
+                page: 1,
+                totalPages,
+                syncedAt: baseRec.syncedAt,
+            };
+
+            if (totalPages > 1 && allowBackfill) {
+                // Continue full backfill politely in background (2 pages/batch + 220ms pause) so UI stays instant
+                void (async () => {
+                    let allMerged = merged;
+                    let completed = true;
+                    try {
+                        for (let p = 2; p <= totalPages; p += 2) {
+                            const pages = p + 1 <= totalPages ? [p, p + 1] : [p];
+                            const batch = await Promise.all(
+                                pages.map((pg) =>
+                                    traktFetchHistoryPageWithBackoff(`/sync/history?page=${pg}&limit=${limit}`)
+                                        .then((r) => (r && r.status !== 204 ? r.json().catch(() => []) : []))
+                                        .catch(() => {
+                                            completed = false;
+                                            return [];
+                                        })
+                                )
+                            );
+                            const flat = [];
+                            for (const chunk of batch) if (Array.isArray(chunk)) flat.push(...chunk);
+                            allMerged = mergeCompactHistory(allMerged, flat);
+                            state.historySyncStatus = {
+                                syncing: true,
+                                complete: false,
+                                count: allMerged.length,
+                                page: Math.min(totalPages, p + 1),
+                                totalPages,
+                                syncedAt: Date.now(),
+                            };
+                            if (p + 2 <= totalPages) await new Promise((r) => setTimeout(r, 220));
+                        }
+                    } catch {
+                        completed = false;
+                    }
+                    const finalRec = {
+                        slug,
+                        version: 1,
+                        complete: completed,
+                        lastWatchedAt: allMerged.length ? new Date(allMerged[0].at).toISOString() : "",
+                        syncedAt: Date.now(),
+                        items: allMerged,
+                    };
+                    await idbPutHistory(finalRec);
+                    state.historySyncStatus = {
+                        syncing: false,
+                        complete: completed,
+                        count: allMerged.length,
+                        page: totalPages,
+                        totalPages,
+                        syncedAt: finalRec.syncedAt,
+                    };
+                    const finalSm = computeStreakMetricsFromEvents(allMerged);
+                    updateLiveStreak(finalSm.currentStreak, finalSm.longestStreak, finalSm.lastActiveYmd, slug);
+                    if (state.lastStatsRawInputs) {
+                        state.stats = buildTraktStats({
+                            ...state.lastStatsRawInputs,
+                            recentHistory: allMerged,
+                        });
+                        if (isCalendarRoute()) render();
+                    }
+                })();
+            }
+
+            return baseRec;
+        })();
+
+        historySyncPromise = run.finally(() => {
+            if (historySyncPromise === run) historySyncPromise = null;
+        });
+        return historySyncPromise;
+    }
+
+    async function appendLocalHistoryWatchEvent(ep, markAsWatched) {
+        const slug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        if (!slug) return;
+        const rec = (await idbGetHistory(slug)) || {
+            slug,
+            version: 1,
+            complete: false,
+            lastWatchedAt: "",
+            syncedAt: Date.now(),
+            items: [],
+        };
+        let items = Array.isArray(rec.items) ? rec.items.slice() : [];
+        if (markAsWatched) {
+            const nowMs = Date.now();
+            const ev = ep.type === "movie"
+                ? { id: `local:m:${ep.imdb}:${nowMs}`, t: "m", at: nowMs, s: ep.showName || ep.title || ep.imdb, im: ep.imdb || "", yr: Number(ep.year || 0) }
+                : { id: `local:e:${ep.imdb}:${ep.season}:${ep.episode}:${nowMs}`, t: "e", at: nowMs, s: ep.showName || ep.imdb, im: ep.imdb || "", se: Number(ep.season || 0), ep: Number(ep.episode || 0), et: ep.episodeTitle || "" };
+            items = mergeCompactHistory(items, [ev]);
+        } else {
+            items = items.filter((it) => {
+                if (ep.type === "movie") return !(it.t === "m" && it.im === ep.imdb);
+                return !(it.t === "e" && it.im === ep.imdb && Number(it.se) === Number(ep.season) && Number(it.ep) === Number(ep.episode));
+            });
+        }
+        rec.items = items;
+        if (items.length) rec.lastWatchedAt = new Date(items[0].at).toISOString();
+        rec.syncedAt = Date.now();
+        await idbPutHistory(rec);
+        const sm = computeStreakMetricsFromEvents(items);
+        updateLiveStreak(sm.currentStreak, sm.longestStreak, sm.lastActiveYmd, slug);
+        if (state.lastStatsRawInputs) {
+            state.stats = buildTraktStats({ ...state.lastStatsRawInputs, recentHistory: items });
+        }
+    }
 
     const cinemetaCache = { ts: 0, key: "", metas: [] };
     const commentsCache = new Map(); // cacheKey -> { ts, comments, epInfo, loading, error }
@@ -1205,9 +1673,9 @@
 
     function applyShowWatchHistory(showsMap, history) {
         for (const item of history) {
-            const imdb = item?.show?.ids?.imdb;
+            const imdb = item?.t === "e" ? item.im : item?.show?.ids?.imdb;
             const show = imdb && showsMap.get(imdb);
-            const watchedMs = showDateMs(item?.watched_at);
+            const watchedMs = typeof item?.at === "number" ? item.at : showDateMs(item?.watched_at);
             if (!show || !watchedMs) continue;
             const firstMs = showDateMs(show.firstWatchedAt);
             const lastMs = showDateMs(show.lastWatchedAt);
@@ -1222,8 +1690,11 @@
         state.loadingWatchHistory = true;
         render();
         try {
-            // The normal stats request reads recent history; this is only needed for an exact first-watch sort.
-            const history = await traktFetchAllPages("/sync/history/shows", 250, 100);
+            const slug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+            const cached = slug ? await idbGetHistory(slug) : null;
+            const history = cached?.complete && Array.isArray(cached.items) && cached.items.length
+                ? cached.items
+                : await traktFetchAllPages("/sync/history/shows", 250, 100);
             applyShowWatchHistory(new Map(state.shows.map((show) => [show.imdb, show])), history);
             state.watchHistoryAt = Date.now();
         } catch (err) {
@@ -1292,7 +1763,9 @@
                 ? traktFetch(`/users/${encodeURIComponent(userSlug)}/stats`).catch(() => null)
                 : Promise.resolve(null)
             ).then((r) => r || traktFetch("/users/me/stats").catch(() => null)),
-            traktFetchAllPages("/sync/history", 250, 8).catch(() => []),
+            syncTraktHistoryIncremental(userSlug, { allowBackfill: true })
+                .then((rec) => (Array.isArray(rec?.items) ? rec.items : []))
+                .catch(() => traktFetchAllPages("/sync/history", 250, 4).catch(() => [])),
             traktFetchAllPages("/sync/ratings", 250, 10).catch(() => []),
             userSlug
                 ? traktFetch(`/users/${encodeURIComponent(userSlug)}/lists`).catch(() => [])
@@ -1495,7 +1968,7 @@
             }
         }
 
-        const statsData = buildTraktStats({
+        const statsInputs = {
             userStats: userStatsRaw,
             watchedShows: Array.isArray(watchedShowsRaw) ? watchedShowsRaw : [],
             watchedMovies: Array.isArray(watchedMoviesRaw) ? watchedMoviesRaw : [],
@@ -1505,7 +1978,9 @@
             ratingsList: Array.isArray(ratingsRaw) ? ratingsRaw : [],
             userLists: Array.isArray(userListsRaw) ? userListsRaw : [],
             traktDroppedSet,
-        });
+        };
+        state.lastStatsRawInputs = statsInputs;
+        const statsData = buildTraktStats(statsInputs);
 
         const watchlistSet = new Set();
         for (const item of Array.isArray(watchlistShowsRaw) ? watchlistShowsRaw : []) {
@@ -1692,6 +2167,7 @@
             }
         }
 
+        const topMovies = [];
         for (const entry of watchedMovies) {
             const m = entry?.movie;
             if (!m) continue;
@@ -1705,9 +2181,25 @@
                 const dec = Math.floor(Number(m.year) / 10) * 10;
                 if (dec >= 1950 && dec <= 2030) decadeCounts.set(dec, (decadeCounts.get(dec) || 0) + 1);
             }
+            const imdb = m.ids?.imdb;
+            if (imdb) {
+                const plays = Math.max(1, Number(entry.plays || 1));
+                const rt = Number(m.runtime || 105);
+                topMovies.push({
+                    imdb,
+                    name: m.title || imdb,
+                    year: m.year || "",
+                    poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                    plays,
+                    minutes: plays * rt,
+                    hours: Math.round((plays * rt / 60) * 10) / 10,
+                    lastWatchedMs: showDateMs(entry.last_watched_at) || 0,
+                });
+            }
         }
 
         topShows.sort((a, b) => b.episodes - a.episodes || b.hours - a.hours);
+        topMovies.sort((a, b) => b.plays - a.plays || b.minutes - a.minutes || b.lastWatchedMs - a.lastWatchedMs);
 
         const topGenres = Array.from(genreCounts.entries())
             .sort((a, b) => b[1] - a[1])
@@ -1723,17 +2215,77 @@
             .sort((a, b) => a[0] - b[0])
             .map(([dec, count]) => ({ label: `${dec}s`, count }));
 
-        // Weekly rhythm, 12-month timeline, streak & recent feed from full paginated history
+        // Weekly rhythm, 12-month timeline, streak, peak binge 24h window, graveyard & origin charts
         const now = new Date();
+        const nowMs = now.getTime();
         const currentYear = now.getFullYear();
         const weekdayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         const weekdayCounts = [0, 0, 0, 0, 0, 0, 0];
         const hourBuckets = [0, 0, 0, 0];
         let last30Count = 0;
         let thisYearCount = 0;
-        const thirtyDaysAgo = Date.now() - 30 * 86400000;
+        const thirtyDaysAgo = nowMs - 30 * 86400000;
         const recentFeed = [];
-        const activeDaysSet = new Set();
+
+        // Runtime lookup for accurate 24h peak binge hours + Countries/Languages tallies
+        const showRuntimeByImdb = new Map();
+        const movieRuntimeByImdb = new Map();
+        const countryCounts = new Map();
+        const languageCounts = new Map();
+
+        for (const entry of watchedShows) {
+            const s = entry?.show;
+            if (!s) continue;
+            if (s.ids?.imdb) showRuntimeByImdb.set(s.ids.imdb, Number(s.runtime || 42));
+            if (typeof s.country === "string" && s.country.trim()) {
+                const c = s.country.trim().toUpperCase();
+                countryCounts.set(c, (countryCounts.get(c) || 0) + 1);
+            }
+            if (typeof s.language === "string" && s.language.trim()) {
+                const l = s.language.trim().toLowerCase();
+                languageCounts.set(l, (languageCounts.get(l) || 0) + 1);
+            }
+        }
+        for (const entry of watchedMovies) {
+            const m = entry?.movie;
+            if (!m) continue;
+            if (m.ids?.imdb) movieRuntimeByImdb.set(m.ids.imdb, Number(m.runtime || 105));
+            if (typeof m.country === "string" && m.country.trim()) {
+                const c = m.country.trim().toUpperCase();
+                countryCounts.set(c, (countryCounts.get(c) || 0) + 1);
+            }
+            if (typeof m.language === "string" && m.language.trim()) {
+                const l = m.language.trim().toLowerCase();
+                languageCounts.set(l, (languageCounts.get(l) || 0) + 1);
+            }
+        }
+
+        const regionFmt = (() => {
+            try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; }
+        })();
+        const langFmt = (() => {
+            try { return new Intl.DisplayNames(["en"], { type: "language" }); } catch { return null; }
+        })();
+        const totalCountryTitles = Math.max(1, Array.from(countryCounts.values()).reduce((a, b) => a + b, 0));
+        const totalLangTitles = Math.max(1, Array.from(languageCounts.values()).reduce((a, b) => a + b, 0));
+
+        const topCountries = Array.from(countryCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 7)
+            .map(([code, count]) => {
+                let name = code;
+                try { name = regionFmt?.of(code) || code; } catch {}
+                return { code, name, count, pct: Math.round((count / totalCountryTitles) * 100) };
+            });
+
+        const topLanguages = Array.from(languageCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 7)
+            .map(([code, count]) => {
+                let name = code.toUpperCase();
+                try { name = langFmt?.of(code) || code.toUpperCase(); } catch {}
+                return { code: code.toUpperCase(), name: titleCase(name), count, pct: Math.round((count / totalLangTitles) * 100) };
+            });
 
         // Build last 12 months buckets
         const monthBuckets = [];
@@ -1746,59 +2298,199 @@
             monthBuckets.push({ key: mk, label: monthShortFmt.format(d), count: 0 });
         }
 
-        for (const h of recentHistory) {
-            if (!h?.watched_at) continue;
-            if (h.type === "episode" && Number(h.episode?.season) === 0) continue;
-            const dt = new Date(h.watched_at);
-            if (Number.isNaN(dt.getTime())) continue;
+        const normalizedHistory = [];
+        const latestShowHistoryMs = new Map();
+        for (const rawH of recentHistory) {
+            const h = normalizeCompactHistoryRow(rawH);
+            if (!h) continue;
+            normalizedHistory.push(h);
+            const dt = new Date(h.at);
             weekdayCounts[dt.getDay()]++;
             const hr = dt.getHours();
             if (hr < 6) hourBuckets[0]++;
             else if (hr < 12) hourBuckets[1]++;
             else if (hr < 18) hourBuckets[2]++;
             else hourBuckets[3]++;
-            if (dt.getTime() >= thirtyDaysAgo) last30Count++;
+            if (h.at >= thirtyDaysAgo) last30Count++;
             if (dt.getFullYear() === currentYear) thisYearCount++;
-            activeDaysSet.add(toLocalYMD(dt));
+
+            if (h.t === "e" && h.im) {
+                const prev = latestShowHistoryMs.get(h.im) || 0;
+                if (h.at > prev) latestShowHistoryMs.set(h.im, h.at);
+            }
 
             const mk = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
             if (monthIndexByKey.has(mk)) {
                 monthBuckets[monthIndexByKey.get(mk)].count++;
             }
 
-            if (recentFeed.length < 8) {
-                if (h.type === "episode" && h.show && h.episode) {
-                    const imdb = h.show.ids?.imdb || "";
+            if (recentFeed.length < 10) {
+                if (h.t === "e") {
                     recentFeed.push({
-                        title: h.show.title,
-                        sub: `S${pad2(h.episode.season)}E${pad2(h.episode.number)} · ${h.episode.title || ""}`,
-                        poster: imdb ? `https://images.metahub.space/poster/small/${imdb}/img` : "",
-                        link: imdb ? `#/detail/series/${imdb}` : "",
+                        title: h.s,
+                        sub: `S${pad2(h.se)}E${pad2(h.ep)} · ${h.et || ""}`,
+                        poster: h.im ? `https://images.metahub.space/poster/small/${h.im}/img` : "",
+                        link: h.im ? `#/detail/series/${h.im}` : "",
                         watchedAt: dt,
                     });
-                } else if (h.type === "movie" && h.movie) {
-                    const imdb = h.movie.ids?.imdb || "";
+                } else {
                     recentFeed.push({
-                        title: h.movie.title,
-                        sub: `Movie · ${h.movie.year || ""}`,
-                        poster: imdb ? `https://images.metahub.space/poster/small/${imdb}/img` : "",
-                        link: imdb ? `#/detail/movie/${imdb}` : "",
+                        title: h.s,
+                        sub: `Movie · ${h.yr || ""}`,
+                        poster: h.im ? `https://images.metahub.space/poster/small/${h.im}/img` : "",
+                        link: h.im ? `#/detail/movie/${h.im}` : "",
                         watchedAt: dt,
                     });
                 }
             }
         }
 
-        // Calculate current daily watch streak (today or yesterday counts as active)
-        let currentStreak = 0;
-        const cursor = startOfLocalDay(now);
-        if (!activeDaysSet.has(toLocalYMD(cursor))) {
-            cursor.setDate(cursor.getDate() - 1);
+        // Current & Longest consecutive-day watch streaks
+        const streakMetrics = computeStreakMetricsFromEvents(normalizedHistory, now);
+        const currentStreak = streakMetrics.currentStreak;
+        const longestStreak = {
+            days: streakMetrics.longestStreak,
+            start: streakMetrics.longestStart,
+            end: streakMetrics.longestEnd,
+        };
+
+        // Peak Binge Day: highest episode/play & hour count in any single 24-hour sliding window
+        let peakBinge = null;
+        if (normalizedHistory.length > 0) {
+            const asc = normalizedHistory.slice().sort((a, b) => a.at - b.at);
+            const showWinCounts = new Map();
+            let left = 0;
+            let winMins = 0;
+            let winEps = 0;
+            let winMovies = 0;
+            let bestScore = -1;
+            let bestMins = -1;
+            let bestSlice = null;
+
+            const minsOf = (ev) =>
+                ev.t === "m"
+                    ? (movieRuntimeByImdb.get(ev.im) || 105)
+                    : (showRuntimeByImdb.get(ev.im) || 42);
+
+            for (let right = 0; right < asc.length; right++) {
+                const rEv = asc[right];
+                winMins += minsOf(rEv);
+                if (rEv.t === "e") winEps++;
+                else winMovies++;
+                const sk = rEv.im || rEv.s;
+                const prevS = showWinCounts.get(sk) || { title: rEv.s, imdb: rEv.im, type: rEv.t, count: 0 };
+                prevS.count++;
+                showWinCounts.set(sk, prevS);
+
+                while (left < right && rEv.at - asc[left].at > 86400000) {
+                    const lEv = asc[left];
+                    winMins -= minsOf(lEv);
+                    if (lEv.t === "e") winEps--;
+                    else winMovies--;
+                    const lk = lEv.im || lEv.s;
+                    const curS = showWinCounts.get(lk);
+                    if (curS) {
+                        curS.count--;
+                        if (curS.count <= 0) showWinCounts.delete(lk);
+                    }
+                    left++;
+                }
+
+                const count = right - left + 1;
+                if (count > bestScore || (count === bestScore && winMins > bestMins)) {
+                    bestScore = count;
+                    bestMins = winMins;
+                    let topItem = null;
+                    for (const v of showWinCounts.values()) {
+                        if (!topItem || v.count > topItem.count) topItem = v;
+                    }
+                    bestSlice = {
+                        count,
+                        episodes: winEps,
+                        movies: winMovies,
+                        hours: Math.round((winMins / 60) * 10) / 10,
+                        dateMs: rEv.at,
+                        topTitle: topItem?.title || "",
+                        topImdb: topItem?.imdb || "",
+                        topType: topItem?.type || "e",
+                        topCount: topItem?.count || 0,
+                        otherTitles: Math.max(0, showWinCounts.size - 1),
+                    };
+                }
+            }
+            peakBinge = bestSlice;
         }
-        while (activeDaysSet.has(toLocalYMD(cursor))) {
-            currentStreak++;
-            cursor.setDate(cursor.getDate() - 1);
+
+        // Dropout Rate / Graveyard (started >=1 ep, incomplete, 6+ months inactive) & Active Completion %
+        const SIX_MONTHS_MS = 180 * 86400000;
+        const graveyardCutoff = nowMs - SIX_MONTHS_MS;
+        let startedShowsCount = 0;
+        const graveyardShows = [];
+        let activeWatchedEps = 0;
+        let activeAiredEps = 0;
+        let activeSeriesCount = 0;
+
+        for (const entry of watchedShows) {
+            const s = entry?.show;
+            const imdb = s?.ids?.imdb;
+            if (!s || !imdb) continue;
+            let uniqueEps = 0;
+            let latestEpMs = showDateMs(entry.last_watched_at) || 0;
+            if (Array.isArray(entry.seasons)) {
+                for (const sea of entry.seasons) {
+                    if (Number(sea.number) === 0 || !Array.isArray(sea.episodes)) continue;
+                    for (const ep of sea.episodes) {
+                        const isW = typeof ep?.completed === "boolean" ? ep.completed : Number(ep?.plays || 0) > 0;
+                        if (!isW) continue;
+                        uniqueEps++;
+                        const epMs = showDateMs(ep.last_watched_at);
+                        if (epMs > latestEpMs) latestEpMs = epMs;
+                    }
+                }
+            }
+            if (uniqueEps < 1) continue;
+            startedShowsCount++;
+
+            const histMs = latestShowHistoryMs.get(imdb) || 0;
+            if (histMs > latestEpMs) latestEpMs = histMs;
+
+            const aired = Number(s.aired_episodes || 0);
+            const isCompleted = aired > 0 && uniqueEps >= aired;
+            const isDropped = allDroppedIds.has(imdb);
+
+            if (!isDropped && aired > 0) {
+                activeSeriesCount++;
+                activeWatchedEps += Math.min(uniqueEps, aired);
+                activeAiredEps += aired;
+            }
+
+            if (!isCompleted && latestEpMs > 0 && latestEpMs <= graveyardCutoff) {
+                const monthsIdle = Math.max(6, Math.floor((nowMs - latestEpMs) / (30 * 86400000)));
+                graveyardShows.push({
+                    imdb,
+                    name: s.title || imdb,
+                    poster: `https://images.metahub.space/poster/small/${imdb}/img`,
+                    watched: uniqueEps,
+                    aired,
+                    lastWatchedMs: latestEpMs,
+                    monthsIdle,
+                    dropped: isDropped,
+                });
+            }
         }
+        graveyardShows.sort((a, b) => b.watched - a.watched || a.lastWatchedMs - b.lastWatchedMs);
+        const dropoutStats = {
+            count: graveyardShows.length,
+            startedShows: startedShowsCount,
+            rate: startedShowsCount > 0 ? Math.round((graveyardShows.length / startedShowsCount) * 1000) / 10 : 0,
+            shows: graveyardShows.slice(0, 8),
+        };
+        const completionStats = {
+            pct: activeAiredEps > 0 ? Math.round((activeWatchedEps / activeAiredEps) * 1000) / 10 : 0,
+            watchedEps: activeWatchedEps,
+            airedEps: activeAiredEps,
+            activeSeries: activeSeriesCount,
+        };
 
         const weekdayBars = weekdayLabels.map((label, idx) => ({ label, count: weekdayCounts[idx] }));
         const peakWeekdayIdx = weekdayCounts.indexOf(Math.max(...weekdayCounts));
@@ -1813,15 +2505,26 @@
         const flightsAroundWorld = Math.max(1, Math.round(totalHours / 45));
         const workWeeks = Math.max(1, Math.round(totalHours / 40));
 
+        const rewatches = Math.max(0, episodePlays - episodesWatched) + Math.max(0, moviePlays - moviesWatched);
         const milestones = [
             { label: "100 Episodes", current: episodesWatched, target: 100 },
             { label: "1,000 Episodes", current: episodesWatched, target: 1000 },
             { label: "5,000 Episodes", current: episodesWatched, target: 5000 },
             { label: "10,000 Episodes", current: episodesWatched, target: 10000 },
+            { label: "2,500 Hours", current: totalHours, target: 2500 },
+            { label: "5,000 Hours", current: totalHours, target: 5000 },
+            { label: "10,000 Hours", current: totalHours, target: 10000 },
             { label: "50 Series", current: showsWatched, target: 50 },
             { label: "150 Series", current: showsWatched, target: 150 },
+            { label: "300 Series", current: showsWatched, target: 300 },
+            { label: "50 Finished", current: completedShows, target: 50 },
+            { label: "150 Finished", current: completedShows, target: 150 },
             { label: "50 Movies", current: moviesWatched, target: 50 },
-            { label: "2,500 Hours", current: totalHours, target: 2500 },
+            { label: "150 Movies", current: moviesWatched, target: 150 },
+            { label: "100 Rewatches", current: rewatches, target: 100 },
+            { label: "14-Day Streak", current: longestStreak.days, target: 14 },
+            { label: "10-Play Binge", current: peakBinge?.count || 0, target: 10 },
+            { label: "15 Countries", current: countryCounts.size, target: 15 },
         ];
 
         return {
@@ -1837,7 +2540,7 @@
             moviePct: totalMinutes > 0 ? Math.round((movieMinutes / totalMinutes) * 100) : 50,
             episodesWatched,
             episodePlays,
-            rewatches: Math.max(0, episodePlays - episodesWatched) + Math.max(0, moviePlays - moviesWatched),
+            rewatches,
             showsWatched,
             completedShows,
             droppedShowsCount,
@@ -1858,13 +2561,20 @@
             decadeBars,
             monthBuckets,
             topShows: topShows.slice(0, 12),
+            topMovies: topMovies.slice(0, 12),
             weekdayBars,
             peakDay: weekdayLabels[peakWeekdayIdx] || "Fri",
             viewerRhythm: timeOfDayNames[peakBucketIdx] || "Prime-Time Viewer",
             last30Count,
             thisYearCount,
             currentStreak,
-            historySampleSize: recentHistory.length,
+            longestStreak,
+            peakBinge,
+            dropoutStats,
+            completionStats,
+            topCountries,
+            topLanguages,
+            historySampleSize: normalizedHistory.length,
             recentFeed,
             persona,
             funFacts: { lotrMarathons, flightsAroundWorld, workWeeks },
@@ -1887,6 +2597,7 @@
                       ],
                   };
         await traktFetch(endpoint, { method: "POST", body: JSON.stringify(body) });
+        void appendLocalHistoryWatchEvent(ep, markAsWatched);
         return true;
     }
 
@@ -3320,7 +4031,9 @@
         saveTrakt(false);
         void saveTraktToStremioCloud(true);
         state.stats = null;
+        state.lastStatsRawInputs = null;
         state.showTraktModal = false;
+        updateLiveStreak(0, 0, "", "");
         loadCalendarData(true);
     }
 
@@ -3427,8 +4140,7 @@
             .tvtc-detail-comments-btn:focus-visible .tvtc-native-tip,
             .tvtc-detail-status-btn:hover .tvtc-native-tip,
             .tvtc-detail-status-btn:focus-visible .tvtc-native-tip {
-                opacity: 1;
-                transform: translateX(-50%) translateY(0);
+                display: none !important;
             }
             #tvtc-status-popover-host {
                 position: fixed;
@@ -3480,6 +4192,39 @@
                 border-color: rgba(255, 255, 255, 0.24) !important;
                 color: #ffffff !important;
             }
+            /* Top-right navbar Fire Watch Streak Badge (borderless icon + count, left of fullscreen) */
+            .tvtc-streak-badge {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                height: 30px;
+                padding: 0 6px;
+                margin-right: 6px;
+                border: 0;
+                background: transparent;
+                color: rgba(255, 255, 255, 0.92);
+                font-family: inherit;
+                font-size: 13.5px;
+                font-weight: 800;
+                font-variant-numeric: tabular-nums;
+                line-height: 1;
+                cursor: pointer;
+                user-select: none;
+                flex: none;
+                transition: transform 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+                outline: none;
+            }
+            .tvtc-streak-badge:hover {
+                color: #ffffff;
+                transform: scale(1.07);
+            }
+            .tvtc-streak-badge svg {
+                width: 20px;
+                height: 20px;
+                display: block;
+                flex: none;
+                filter: drop-shadow(0 0 6px rgba(251, 146, 60, 0.55));
+            }
         `;
         document.head.appendChild(st);
     }
@@ -3490,16 +4235,20 @@
             width: 100%;
             height: 100%;
             color: #f3f4f6;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
             -webkit-font-smoothing: antialiased;
-            --surface: rgba(12, 16, 20, 0.44);
-            --surface-2: rgba(255, 255, 255, 0.04);
-            --surface-hover: rgba(255, 255, 255, 0.075);
-            --line: rgba(255, 255, 255, 0.08);
-            --line-strong: rgba(255, 255, 255, 0.16);
+            --surface: #19172C;
+            --surface-shell: rgba(25, 23, 44, 0.34);
+            --surface-mini: rgba(26, 24, 46, 0.76);
+            --surface-2: rgba(255, 255, 255, 0.045);
+            --surface-hover: #211F3A;
+            --line: rgba(255, 255, 255, 0.055);
+            --line-strong: rgba(255, 255, 255, 0.11);
             --text: #f3f4f6;
-            --text-2: rgba(243, 244, 246, 0.68);
-            --text-3: rgba(243, 244, 246, 0.44);
+            --text-2: rgba(243, 244, 246, 0.7);
+            --text-3: rgba(243, 244, 246, 0.46);
             --accent: #8b5cf6;
             --accent-light: #a78bfa;
             --accent-soft: rgba(139, 92, 246, 0.16);
@@ -3514,11 +4263,14 @@
             overflow-y: auto;
             overflow-x: hidden;
             padding: 18px 34px 72px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(255,255,255,0.16) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
-        .wrap::-webkit-scrollbar { width: 7px; }
-        .wrap::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 99px; }
+        .wrap::-webkit-scrollbar { width: 6px; }
+        .wrap::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .wrap::-webkit-scrollbar-track { background: transparent; }
+        .wrap::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 999px; }
+        .wrap::-webkit-scrollbar-thumb:hover { background: rgba(167, 139, 250, 0.45); }
         .container {
             width: 100%;
             max-width: none;
@@ -3558,8 +4310,8 @@
             justify-content: center;
             gap: 7px;
             height: 34px;
-            padding: 0 13px;
-            border-radius: 8px;
+            padding: 0 14px;
+            border-radius: 999px;
             border: 1px solid var(--line);
             background: var(--surface);
             color: var(--text-2);
@@ -3681,11 +4433,11 @@
         }
         .search-input {
             width: 100%;
-            height: 32px;
-            padding: 0 10px 0 32px;
-            border-radius: 7px;
+            height: 34px;
+            padding: 0 12px 0 34px;
+            border-radius: 999px;
             border: 1px solid var(--line);
-            background: rgba(0, 0, 0, 0.22);
+            background: var(--surface);
             color: var(--text);
             font-family: inherit;
             font-size: 12.5px;
@@ -3694,16 +4446,16 @@
         }
         .search-input:focus {
             border-color: var(--line-strong);
-            background: rgba(0, 0, 0, 0.34);
+            background: var(--surface-hover);
         }
         .search-input::placeholder { color: var(--text-3); }
         .show-sort {
-            height: 32px;
+            height: 34px;
             max-width: 205px;
-            padding: 0 10px;
-            border-radius: 7px;
+            padding: 0 12px;
+            border-radius: 999px;
             border: 1px solid var(--line);
-            background: var(--surface-2);
+            background: var(--surface);
             color: var(--text);
             font-family: inherit;
             font-size: 12.5px;
@@ -3711,12 +4463,12 @@
             outline: none;
         }
         .show-sort:focus { border-color: var(--line-strong); }
-        .show-sort option { background: #171526; color: #fff; }
+        .show-sort option { background: #19172C; color: #fff; }
 
         .toggle-btn {
-            height: 30px;
-            padding: 0 10px;
-            border-radius: 6px;
+            height: 32px;
+            padding: 0 12px;
+            border-radius: 999px;
             border: 1px solid transparent;
             background: transparent;
             color: var(--text-3);
@@ -3741,10 +4493,10 @@
         }
         .ep-banner {
             position: relative;
-            border-radius: 14px;
+            border-radius: 16px;
             overflow: hidden;
             border: 1px solid var(--line);
-            background: #0d1018;
+            background: #19172C;
             min-height: 136px;
             display: flex;
             align-items: stretch;
@@ -3780,8 +4532,8 @@
         .ep-banner-scrim {
             position: absolute;
             inset: 0;
-            background: linear-gradient(90deg, rgba(10, 10, 20, 0.96) 0%, rgba(10, 10, 20, 0.78) 46%, rgba(10, 10, 20, 0.52) 78%, rgba(10, 10, 20, 0.86) 100%),
-                        linear-gradient(0deg, rgba(10, 10, 20, 0.84) 0%, transparent 60%);
+            background: linear-gradient(90deg, rgba(20, 18, 36, 0.96) 0%, rgba(20, 18, 36, 0.78) 46%, rgba(20, 18, 36, 0.54) 78%, rgba(20, 18, 36, 0.88) 100%),
+                        linear-gradient(0deg, rgba(20, 18, 36, 0.86) 0%, transparent 60%);
             pointer-events: none;
         }
         .ep-banner-left {
@@ -4315,11 +5067,13 @@
             max-height: clamp(275px, 43vh, 375px);
             overflow-y: auto;
             padding: 2px 6px 2px 1px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(139, 92, 246, 0.3) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
         .comments-grid::-webkit-scrollbar { width: 5px; }
-        .comments-grid::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.3); border-radius: 99px; }
+        .comments-grid::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .comments-grid::-webkit-scrollbar-track { background: transparent; }
+        .comments-grid::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.3); border-radius: 999px; }
         @media (max-width: 680px) { .comments-grid { grid-template-columns: 1fr; } }
 
         .c-card {
@@ -4424,11 +5178,13 @@
             display: flex;
             flex-direction: column;
             gap: 9px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
         .c-body-scroll::-webkit-scrollbar { width: 3.5px; }
-        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 99px; }
+        .c-body-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .c-body-scroll::-webkit-scrollbar-track { background: transparent; }
+        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 999px; }
         .c-body-scroll::-webkit-scrollbar-thumb:hover { background: rgba(139, 92, 246, 0.45); }
 
         .c-body {
@@ -4615,7 +5371,7 @@
             gap: 18px;
         }
         .show-card {
-            border-radius: 10px;
+            border-radius: 14px;
             overflow: hidden;
             border: 1px solid var(--line);
             background: var(--surface);
@@ -4750,14 +5506,300 @@
         .stats-hero {
             position: relative;
             border-radius: 16px;
-            border: 1px solid var(--line-strong);
-            background: radial-gradient(circle at 85% 20%, rgba(139, 92, 246, 0.16), transparent 48%),
-                        radial-gradient(circle at 12% 85%, rgba(52, 211, 153, 0.08), transparent 45%),
-                        rgba(10, 14, 18, 0.72);
-            padding: 28px 30px;
-            margin-bottom: 18px;
+            border: 1px solid var(--line);
+            background: radial-gradient(circle at 86% 18%, rgba(116, 82, 235, 0.08), transparent 52%),
+                        radial-gradient(circle at 14% 86%, rgba(82, 54, 175, 0.06), transparent 54%),
+                        #19172C;
+            padding: 22px 24px 12px;
+            margin-bottom: 12px;
             overflow: hidden;
         }
+        .hero-expand-wrap {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-top: 16px;
+        }
+        .hero-expand-handle {
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            padding: 6px 36px 2px;
+            border: 0;
+            background: transparent;
+            cursor: pointer;
+            outline: none;
+            color: rgba(196, 181, 253, 0.52);
+            transition: color 0.18s ease;
+        }
+        .hero-expand-bar {
+            width: 48px;
+            height: 3.5px;
+            border-radius: 999px;
+            background: linear-gradient(90deg, rgba(139, 92, 246, 0.28), rgba(196, 181, 253, 0.72), rgba(139, 92, 246, 0.28));
+            transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease, box-shadow 0.2s ease;
+        }
+        .hero-expand-chev {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            opacity: 0.55;
+            transition: transform 0.22s ease, opacity 0.18s ease;
+        }
+        .hero-expand-chev svg {
+            width: 13px;
+            height: 13px;
+            display: block;
+        }
+        .hero-expand-handle:hover .hero-expand-bar,
+        .hero-expand-handle:focus-visible .hero-expand-bar {
+            width: 76px;
+            background: linear-gradient(90deg, rgba(139, 92, 246, 0.55), #ddd6fe, rgba(139, 92, 246, 0.55));
+            box-shadow: 0 0 12px rgba(167, 139, 250, 0.5);
+        }
+        .hero-expand-handle:hover .hero-expand-chev,
+        .hero-expand-handle:focus-visible .hero-expand-chev {
+            opacity: 0.95;
+            color: #e9d5ff;
+        }
+        .hero-expand-handle.is-open .hero-expand-chev {
+            transform: rotate(180deg);
+        }
+        .hero-insights-body {
+            margin-top: 18px;
+            padding-top: 18px;
+            border-top: 1px solid rgba(139, 92, 246, 0.14);
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            animation: tvtcFadeIn 180ms ease;
+        }
+        @keyframes tvtcFadeIn {
+            from { opacity: 0; transform: translateY(-4px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .hi-top-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+        }
+        .hi-bot-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+        @media (max-width: 860px) {
+            .hi-top-grid, .hi-bot-grid { grid-template-columns: 1fr; }
+        }
+        .hi-card {
+            border-radius: 14px;
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            background: rgba(13, 11, 26, 0.44);
+            padding: 15px 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            min-width: 0;
+        }
+        .hi-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .hi-kicker {
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--accent-light);
+        }
+        .hi-big {
+            font-size: 24px;
+            font-weight: 800;
+            letter-spacing: -0.025em;
+            color: #fff;
+            line-height: 1.15;
+            font-variant-numeric: tabular-nums;
+        }
+        .hi-sub {
+            font-size: 12px;
+            color: var(--text-2);
+            line-height: 1.45;
+        }
+        .hi-link {
+            color: #c4b5fd;
+            cursor: pointer;
+            font-weight: 600;
+        }
+        .hi-link:hover { text-decoration: underline; color: #fff; }
+        .hi-prog-track {
+            height: 7px;
+            border-radius: 99px;
+            background: rgba(255, 255, 255, 0.08);
+            overflow: hidden;
+            margin-top: 2px;
+        }
+        .hi-prog-fill {
+            height: 100%;
+            border-radius: 99px;
+            background: linear-gradient(90deg, #6d28d9, #a78bfa);
+        }
+        .hi-grave-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            margin-top: 4px;
+            max-height: 196px;
+            overflow-y: auto;
+            padding-right: 4px;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
+        }
+        .hi-grave-list::-webkit-scrollbar { width: 4px; }
+        .hi-grave-list::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .hi-grave-list::-webkit-scrollbar-track { background: transparent; }
+        .hi-grave-list::-webkit-scrollbar-thumb { background: rgba(167, 139, 250, 0.25); border-radius: 999px; }
+        .hi-grave-list::-webkit-scrollbar-thumb:hover { background: rgba(167, 139, 250, 0.55); }
+        .hi-grave-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 6px 8px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            cursor: pointer;
+            transition: background 0.14s ease, border-color 0.14s ease;
+        }
+        .hi-grave-row:hover {
+            background: rgba(139, 92, 246, 0.14);
+            border-color: rgba(167, 139, 250, 0.32);
+        }
+        .hi-grave-name {
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #f3f4f6;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
+        }
+        .hi-grave-meta {
+            font-size: 11px;
+            color: var(--text-3);
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+            flex: none;
+        }
+        .hi-mode-tabs {
+            display: inline-flex;
+            padding: 2px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            gap: 2px;
+        }
+        .hi-mode-btn {
+            border: 0;
+            background: transparent;
+            color: var(--text-3);
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 700;
+            padding: 3px 9px;
+            border-radius: 999px;
+            cursor: pointer;
+            transition: background 0.14s, color 0.14s;
+        }
+        .hi-mode-btn.active {
+            background: rgba(124, 58, 237, 0.45);
+            color: #fff;
+        }
+        .hi-origin-list {
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            margin-top: 4px;
+        }
+        .hi-origin-row {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .hi-origin-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 12px;
+        }
+        .hi-origin-lbl {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            color: #f3f4f6;
+            font-weight: 600;
+            min-width: 0;
+        }
+        .hi-code-chip {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 26px;
+            height: 18px;
+            padding: 0 5px;
+            border-radius: 4px;
+            background: rgba(124, 58, 237, 0.24);
+            border: 1px solid rgba(167, 139, 250, 0.28);
+            color: #ddd6fe;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+        }
+        .hi-origin-val {
+            font-size: 11.5px;
+            color: var(--text-3);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        .hi-origin-track {
+            height: 6px;
+            border-radius: 99px;
+            background: rgba(255, 255, 255, 0.07);
+            overflow: hidden;
+        }
+        .hi-origin-bar {
+            height: 100%;
+            border-radius: 99px;
+            background: linear-gradient(90deg, #5b21b6, #8b5cf6);
+        }
+        .hi-cache-foot {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            padding-top: 6px;
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            font-size: 11px;
+            color: var(--text-3);
+        }
+        .hi-resync-btn {
+            border: 1px solid rgba(139, 92, 246, 0.28);
+            background: rgba(109, 40, 217, 0.14);
+            color: #c4b5fd;
+            border-radius: 999px;
+            padding: 3px 10px;
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .hi-resync-btn:hover { background: rgba(109, 40, 217, 0.28); color: #fff; }
         .stats-hero-top {
             display: flex;
             flex-wrap: wrap;
@@ -4807,7 +5849,7 @@
             padding: 12px 16px;
             border-radius: 12px;
             border: 1px solid var(--line);
-            background: rgba(255, 255, 255, 0.03);
+            background: rgba(13, 11, 26, 0.36);
         }
         .persona-kicker {
             font-size: 10.5px;
@@ -4872,31 +5914,34 @@
             font-variant-numeric: tabular-nums;
         }
 
-        /* 4 KPI Bento Cards */
+        /* Compact 6-card KPI Strip */
         .kpi-grid {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 12px;
-            margin-bottom: 18px;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 10px;
+            margin-bottom: 0;
         }
-        @media (max-width: 860px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+        @media (max-width: 1120px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @media (max-width: 680px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         .kpi-card {
-            padding: 18px 20px;
-            border-radius: 13px;
+            padding: 13px 15px;
+            border-radius: 14px;
             border: 1px solid var(--line);
             background: var(--surface);
+            min-width: 0;
         }
         .kpi-head {
             display: flex;
             align-items: center;
             justify-content: space-between;
             color: var(--text-3);
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 600;
-            margin-bottom: 10px;
+            margin-bottom: 7px;
+            gap: 6px;
         }
         .kpi-val {
-            font-size: 30px;
+            font-size: 24px;
             font-weight: 800;
             letter-spacing: -0.03em;
             line-height: 1.1;
@@ -4904,58 +5949,143 @@
             color: #fff;
         }
         .kpi-sub {
-            margin-top: 6px;
-            font-size: 12px;
+            margin-top: 5px;
+            font-size: 11px;
             color: var(--text-3);
             font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
-        /* 2-Column Visual Charts Grid */
+        /* Visual Charts Grids */
         .charts-grid {
             display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 14px;
-            margin-bottom: 18px;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 0;
         }
-        @media (max-width: 860px) { .charts-grid { grid-template-columns: 1fr; } }
+        .charts-grid-3 {
+            display: grid;
+            grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.38fr) minmax(0, 1fr);
+            gap: 12px;
+            margin-bottom: 0;
+        }
+        .charts-grid-4 {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 0;
+        }
+        @media (min-width: 1540px) {
+            .charts-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        }
+        .charts-grid-3 > .panel,
+        .charts-grid-4 > .panel {
+            min-width: 0;
+            padding: 14px 16px;
+        }
+        .charts-grid-3 .vchart,
+        .charts-grid-4 .vchart {
+            height: 98px;
+            gap: 4px;
+            padding-top: 8px;
+        }
+        .charts-grid-3 .vbar,
+        .charts-grid-4 .vbar { max-width: 24px; }
+        .charts-grid-3 .vval,
+        .charts-grid-4 .vval { font-size: 10px; }
+        .charts-grid-3 .vlbl,
+        .charts-grid-4 .vlbl { font-size: 10.5px; }
+        @media (max-width: 1120px) {
+            .charts-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 860px) {
+            .charts-grid, .charts-grid-3, .charts-grid-4 { grid-template-columns: 1fr; }
+        }
+
+        /* 3-Panel Asymmetric Bento Grid: Left Recently Logged (wider) + Right Stack (Top Networks over Top Genres) */
+        .stats-trio-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+            gap: 12px;
+            align-items: stretch;
+        }
+        .stats-trio-left {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+        }
+        .stats-trio-left > .panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+        }
+        .stats-trio-left .feed-list {
+            flex: 1;
+            justify-content: space-between;
+        }
+        .stats-trio-right {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            min-width: 0;
+        }
+        .stats-trio-right > .panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-start;
+        }
+        .stats-trio-right .hbar-list { gap: 7px; }
+        .stats-trio-right .hbar-item { gap: 3px; }
+        .stats-trio-right .hbar-track { height: 5px; }
+        @media (max-width: 860px) {
+            .stats-trio-grid { grid-template-columns: 1fr; }
+        }
 
         .panel {
-            padding: 20px 22px;
-            border-radius: 14px;
+            padding: 16px 18px;
+            border-radius: 16px;
             border: 1px solid var(--line);
             background: var(--surface);
         }
+        .panel.panel-shell {
+            background: var(--surface-shell);
+            border-color: rgba(255, 255, 255, 0.055);
+        }
         .panel-head {
             display: flex;
-            align-items: baseline;
+            align-items: center;
             justify-content: space-between;
             gap: 10px;
-            margin-bottom: 16px;
+            margin-bottom: 12px;
+            flex-wrap: wrap;
         }
         .panel-title {
-            font-size: 14.5px;
+            font-size: 14px;
             font-weight: 700;
             color: var(--text);
             letter-spacing: -0.01em;
         }
         .panel-sub {
-            font-size: 12px;
+            font-size: 11.5px;
             color: var(--text-3);
         }
 
         /* Horizontal Weighted Bars (Genres & Networks) */
-        .hbar-list { display: flex; flex-direction: column; gap: 11px; }
-        .hbar-item { display: flex; flex-direction: column; gap: 5px; }
+        .hbar-list { display: flex; flex-direction: column; gap: 8px; }
+        .hbar-item { display: flex; flex-direction: column; gap: 4px; }
         .hbar-top {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            font-size: 12.5px;
+            font-size: 12px;
         }
         .hbar-name { font-weight: 600; color: var(--text-2); }
-        .hbar-count { font-variant-numeric: tabular-nums; color: var(--text-3); font-size: 12px; }
+        .hbar-count { font-variant-numeric: tabular-nums; color: var(--text-3); font-size: 11.5px; }
         .hbar-track {
-            height: 7px;
+            height: 6px;
             border-radius: 99px;
             background: rgba(255,255,255,0.06);
             overflow: hidden;
@@ -4971,9 +6101,9 @@
         .vchart {
             display: flex;
             align-items: flex-end;
-            gap: 8px;
-            height: 154px;
-            padding-top: 18px;
+            gap: 7px;
+            height: 118px;
+            padding-top: 12px;
         }
         .vcol {
             flex: 1;
@@ -5013,18 +6143,18 @@
             font-variant-numeric: tabular-nums;
         }
 
-        /* Top Most-Watched Shows Poster Leaderboard */
+        /* Top Most-Watched Shows / Movies Poster Leaderboard */
         .top-shows-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
-            gap: 14px;
+            grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
+            gap: 10px;
         }
         .top-show {
             position: relative;
-            border-radius: 10px;
+            border-radius: 12px;
             overflow: hidden;
             border: 1px solid var(--line);
-            background: rgba(0,0,0,0.28);
+            background: var(--surface-mini);
             cursor: pointer;
             transition: transform 0.15s, border-color 0.15s;
         }
@@ -5071,33 +6201,45 @@
             font-variant-numeric: tabular-nums;
         }
 
-        /* Milestones Grid */
+        /* Milestones Grid (Compact 6-column grid) */
         .milestones-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-            gap: 10px;
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+            gap: 7px;
         }
+        @media (max-width: 1180px) { .milestones-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+        @media (max-width: 860px) { .milestones-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @media (max-width: 560px) { .milestones-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         .milestone {
-            padding: 12px 14px;
+            padding: 8px 10px;
             border-radius: 10px;
             border: 1px solid var(--line);
-            background: rgba(255,255,255,0.02);
+            background: var(--surface-mini);
+            min-width: 0;
         }
         .milestone.done {
-            border-color: rgba(52, 211, 153, 0.35);
+            border-color: rgba(52, 211, 153, 0.32);
             background: rgba(52, 211, 153, 0.06);
         }
         .ms-top {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            font-size: 12.5px;
+            gap: 5px;
+            font-size: 11.5px;
             font-weight: 700;
-            margin-bottom: 8px;
+            margin-bottom: 5px;
         }
+        .ms-top > span:first-child {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
+        }
+        .ms-top svg { width: 12px; height: 12px; flex-shrink: 0; }
         .milestone.done .ms-top { color: var(--emerald); }
         .ms-bar {
-            height: 5px;
+            height: 4px;
             border-radius: 99px;
             background: rgba(255,255,255,0.08);
             overflow: hidden;
@@ -5109,29 +6251,32 @@
         }
         .milestone.done .ms-fill { background: var(--emerald); }
         .ms-sub {
-            margin-top: 6px;
-            font-size: 11px;
+            margin-top: 4px;
+            font-size: 10px;
             color: var(--text-3);
             font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         /* Recent Watch Feed */
-        .feed-list { display: flex; flex-direction: column; gap: 9px; }
+        .feed-list { display: flex; flex-direction: column; gap: 6px; }
         .feed-row {
             display: flex;
             align-items: center;
-            gap: 11px;
-            padding: 7px 9px;
-            border-radius: 9px;
+            gap: 10px;
+            padding: 5px 8px;
+            border-radius: 10px;
             border: 1px solid transparent;
-            background: rgba(255,255,255,0.025);
+            background: rgba(26, 24, 46, 0.56);
             cursor: pointer;
             transition: background 0.15s, border-color 0.15s;
         }
         .feed-row:hover { background: var(--surface-hover); border-color: var(--line); }
         .feed-poster {
-            width: 34px;
-            height: 50px;
+            width: 30px;
+            height: 44px;
             border-radius: 5px;
             object-fit: cover;
             background: rgba(255,255,255,0.06);
@@ -5146,9 +6291,9 @@
         .empty {
             text-align: center;
             padding: 68px 20px;
-            border-radius: 14px;
-            border: 1px dashed var(--line-strong);
-            background: rgba(0, 0, 0, 0.16);
+            border-radius: 16px;
+            border: 1px solid var(--line);
+            background: var(--surface);
         }
         .empty h3 { margin: 0 0 8px; font-size: 17px; font-weight: 700; }
         .empty p { margin: 0 auto 18px; max-width: 440px; font-size: 13px; color: var(--text-3); line-height: 1.6; }
@@ -5187,9 +6332,9 @@
             max-width: 500px;
             max-height: 90vh;
             overflow-y: auto;
-            border-radius: 14px;
+            border-radius: 16px;
             border: 1px solid var(--line-strong);
-            background: #11161b;
+            background: #19172C;
             box-shadow: 0 24px 70px rgba(0,0,0,0.65);
             padding: 22px 24px;
         }
@@ -5268,8 +6413,8 @@
             right: 24px;
             z-index: 100000;
             padding: 10px 15px;
-            border-radius: 9px;
-            background: #131920;
+            border-radius: 12px;
+            background: #19172C;
             border: 1px solid var(--line-strong);
             color: var(--text);
             font-size: 12.5px;
@@ -5284,7 +6429,7 @@
             display: inline-flex;
             align-items: center;
             padding: 3px;
-            border-radius: 9px;
+            border-radius: 999px;
             background: var(--surface);
             border: 1px solid var(--line);
             gap: 2px;
@@ -5295,8 +6440,8 @@
             color: var(--text-3);
             font-size: 12px;
             font-weight: 600;
-            padding: 5px 11px;
-            border-radius: 6px;
+            padding: 5px 12px;
+            border-radius: 999px;
             cursor: pointer;
             transition: background 0.15s, color 0.15s;
             white-space: nowrap;
@@ -5314,7 +6459,7 @@
             gap: 12px;
         }
         .show-group {
-            border-radius: 14px;
+            border-radius: 16px;
             border: 1px solid var(--line);
             background: var(--surface);
             overflow: hidden;
@@ -5526,12 +6671,12 @@
             gap: 5px;
         }
         .icon-sq {
-            width: 26px;
-            height: 26px;
+            width: 28px;
+            height: 28px;
             padding: 0;
-            border-radius: 6px;
-            border: 1px solid var(--line-strong);
-            background: rgba(255, 255, 255, 0.05);
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(255, 255, 255, 0.06);
             color: var(--text-2);
             display: inline-flex;
             align-items: center;
@@ -5540,8 +6685,8 @@
             transition: background 0.15s, color 0.15s, border-color 0.15s;
         }
         .icon-sq:hover:not(:disabled) {
-            background: rgba(139, 92, 246, 0.22);
-            border-color: rgba(139, 92, 246, 0.55);
+            background: rgba(139, 92, 246, 0.24);
+            border-color: rgba(167, 139, 250, 0.55);
             color: #fff;
         }
         .icon-sq:disabled {
@@ -5549,7 +6694,7 @@
             cursor: default;
         }
         .icon-sq.danger:hover:not(:disabled) {
-            background: rgba(244, 63, 94, 0.2);
+            background: rgba(244, 63, 94, 0.22);
             border-color: rgba(244, 63, 94, 0.55);
             color: #fecdd3;
         }
@@ -5564,12 +6709,12 @@
         .clist-stack {
             display: flex;
             flex-direction: column;
-            gap: 12px;
+            gap: 10px;
         }
         .clist-card {
-            border-radius: 12px;
+            border-radius: 14px;
             border: 1px solid var(--line);
-            background: rgba(10, 12, 18, 0.55);
+            background: var(--surface-mini);
             overflow: hidden;
         }
         .clist-card-head {
@@ -5577,9 +6722,31 @@
             align-items: center;
             justify-content: space-between;
             gap: 12px;
-            padding: 10px 14px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            padding: 11px 14px 4px;
             flex-wrap: wrap;
+        }
+        .clist-add-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            height: 28px;
+            padding: 0 12px;
+            border-radius: 999px;
+            border: 1px solid rgba(167, 139, 250, 0.48);
+            background: rgba(139, 92, 246, 0.24);
+            color: #f5f3ff;
+            font-family: inherit;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            white-space: nowrap;
+        }
+        .clist-add-btn:hover {
+            background: var(--accent);
+            border-color: var(--accent-light);
+            color: #fff;
         }
         .clist-card-left {
             display: flex;
@@ -5624,12 +6791,19 @@
         .clist-strip {
             display: flex;
             gap: 10px;
-            padding: 12px 14px;
+            padding: 6px 14px 10px;
             overflow-x: auto;
             align-items: flex-start;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
-        .clist-strip::-webkit-scrollbar { height: 5px; }
-        .clist-strip::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.35); border-radius: 99px; }
+        .clist-strip::-webkit-scrollbar { height: 4px; }
+        .clist-strip::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .clist-strip::-webkit-scrollbar-track { background: transparent; margin: 0 14px; }
+        .clist-strip::-webkit-scrollbar-thumb { background: rgba(167, 139, 250, 0.22); border-radius: 999px; }
+        .clist-card:hover .clist-strip::-webkit-scrollbar-thumb { background: rgba(167, 139, 250, 0.42); }
+        .clist-strip::-webkit-scrollbar-thumb:hover { background: rgba(167, 139, 250, 0.72); }
+        .clist-strip::-webkit-scrollbar-corner { background: transparent; }
         .clist-item {
             position: relative;
             width: 96px;
@@ -6762,7 +7936,7 @@
         const showsByImdb = new Map((Array.isArray(showsRef) ? showsRef : []).map((s) => [s.imdb, s]));
 
         return `
-            <div class="panel">
+            <div class="panel panel-shell">
                 <div class="panel-head" style="align-items:center;flex-wrap:wrap;">
                     <div>
                         <div class="panel-title" style="display:inline-flex;align-items:center;gap:8px;">${ICONS.list}<span>${escapeHtml(titleText)}</span></div>
@@ -6804,11 +7978,11 @@
                                                     readOnly
                                                         ? ""
                                                         : `<div class="clist-acts">
-                                                            <button type="button" class="btn" style="padding:4px 9px;font-size:11.5px;" data-open-picker="${escapeHtml(list.id)}">${ICONS.plus}<span>Add</span></button>
-                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:up" title="Move list up" ${idx === 0 ? "disabled" : ""}>${ICONS.arrowUp}</button>
-                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:down" title="Move list down" ${idx === safeLists.length - 1 ? "disabled" : ""}>${ICONS.arrowDown}</button>
-                                                            <button type="button" class="icon-sq" data-open-list-modal="rename:${escapeHtml(list.id)}" title="Rename list">${ICONS.edit}</button>
-                                                            <button type="button" class="icon-sq danger" data-delete-list="${escapeHtml(list.id)}" title="Delete list">${ICONS.close}</button>
+                                                            <button type="button" class="clist-add-btn" data-open-picker="${escapeHtml(list.id)}">${ICONS.plus}<span>Add</span></button>
+                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:up" aria-label="Move list up" ${idx === 0 ? "disabled" : ""}>${ICONS.arrowUp}</button>
+                                                            <button type="button" class="icon-sq" data-move-list="${escapeHtml(list.id)}:down" aria-label="Move list down" ${idx === safeLists.length - 1 ? "disabled" : ""}>${ICONS.arrowDown}</button>
+                                                            <button type="button" class="icon-sq" data-open-list-modal="rename:${escapeHtml(list.id)}" aria-label="Rename list">${ICONS.edit}</button>
+                                                            <button type="button" class="icon-sq danger" data-delete-list="${escapeHtml(list.id)}" aria-label="Delete list">${ICONS.close}</button>
                                                         </div>`
                                                 }
                                             </div>
@@ -7147,7 +8321,7 @@
                     <div class="persona-pill">
                         <span class="persona-kicker">Viewer Profile</span>
                         <span class="persona-name">${escapeHtml(st.persona)}</span>
-                        <span class="persona-sub">${escapeHtml(st.viewerRhythm)} · Peak: ${escapeHtml(st.peakDay)}${st.currentStreak > 1 ? ` · ${st.currentStreak}d streak` : ""}</span>
+                        <span class="persona-sub">${escapeHtml(st.viewerRhythm)} · Peak: ${escapeHtml(st.peakDay)}${st.currentStreak >= 1 ? ` · ${st.currentStreak}d streak` : ""}</span>
                     </div>
                 </div>
 
@@ -7167,45 +8341,389 @@
                     <div class="fun-fact">You could have binged the entire Lord of the Rings extended trilogy <strong>${formatNum(st.funFacts.lotrMarathons)}×</strong>.</div>
                     <div class="fun-fact">Enough watch time to fly non-stop around the Earth <strong>${formatNum(st.funFacts.flightsAroundWorld)}×</strong>.</div>
                 </div>
+
+                ${(() => {
+                    const fmtShortDate = (ymdOrMs) => {
+                        if (!ymdOrMs) return "";
+                        const d = typeof ymdOrMs === "number" ? new Date(ymdOrMs) : new Date(`${ymdOrMs}T12:00:00`);
+                        if (Number.isNaN(d.getTime())) return String(ymdOrMs);
+                        return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+                    };
+                    const expanded = Boolean(state.heroInsightsExpanded);
+                    const pb = st.peakBinge;
+                    const ls = st.longestStreak || { days: 0, start: "", end: "" };
+                    const dr = st.dropoutStats || { count: 0, startedShows: 0, rate: 0, shows: [] };
+                    const cp = st.completionStats || { pct: 0, watchedEps: 0, airedEps: 0, activeSeries: 0 };
+                    const originMode = state.originChartMode === "languages" ? "languages" : "countries";
+                    const originRows = originMode === "languages" ? (st.topLanguages || []) : (st.topCountries || []);
+                    const maxOrigin = Math.max(1, ...originRows.map((x) => x.count));
+                    const hs = state.historySyncStatus;
+                    const cacheLabel = readOnly
+                        ? `Computed from ${formatNum(st.historySampleSize || 0)} recent history plays`
+                        : hs.syncing
+                          ? `Syncing full Trakt history (page ${hs.page}/${hs.totalPages} · ${formatNum(hs.count)} cached)…`
+                          : hs.complete
+                            ? `${formatNum(hs.count || st.historySampleSize || 0)} Trakt history events cached locally · Instant mode`
+                            : `${formatNum(st.historySampleSize || 0)} history events loaded`;
+
+                    return `
+                        ${
+                            expanded
+                                ? `
+                            <div class="hero-insights-body">
+                                <div class="hi-top-grid">
+                                    <div class="hi-card">
+                                        <div class="hi-head"><span class="hi-kicker">Peak Binge Day (24h)</span></div>
+                                        ${
+                                            pb
+                                                ? `
+                                            <div class="hi-big">${formatNum(pb.count)} ${pb.count === 1 ? "play" : "plays"} · ${pb.hours}h</div>
+                                            <div class="hi-sub">
+                                                ${pb.topTitle ? `<span class="hi-link" ${pb.topImdb ? `data-open-link="#/detail/${pb.topType === "m" ? "movie" : "series"}/${escapeHtml(pb.topImdb)}"` : ""}>${escapeHtml(pb.topTitle)}</span>${pb.otherTitles > 0 ? ` + ${pb.otherTitles} more` : ""}` : "Mixed session"}
+                                                <br><span style="color:var(--text-3);">${escapeHtml(fmtShortDate(pb.dateMs))}</span>
+                                            </div>
+                                        `
+                                                : `<div class="hi-big">—</div><div class="hi-sub">Sync history to detect your biggest 24h marathon.</div>`
+                                        }
+                                    </div>
+
+                                    <div class="hi-card">
+                                        <div class="hi-head"><span class="hi-kicker">Longest Binge Streak</span></div>
+                                        <div class="hi-big">${formatNum(ls.days)} ${ls.days === 1 ? "day" : "days"}</div>
+                                        <div class="hi-sub">
+                                            ${ls.days > 0 ? `${escapeHtml(fmtShortDate(ls.start))}${ls.end && ls.end !== ls.start ? ` – ${escapeHtml(fmtShortDate(ls.end))}` : ""}` : "No consecutive streak yet"}
+                                            <br><span style="color:var(--text-3);">Current streak: ${st.currentStreak > 0 ? `${st.currentStreak}d active` : "Inactive"}</span>
+                                        </div>
+                                    </div>
+
+                                    <div class="hi-card">
+                                        <div class="hi-head"><span class="hi-kicker">Active Completion</span></div>
+                                        <div class="hi-big">${cp.pct}%</div>
+                                        <div class="hi-prog-track"><div class="hi-prog-fill" style="width:${Math.min(100, cp.pct)}%"></div></div>
+                                        <div class="hi-sub">${formatNum(cp.watchedEps)} / ${formatNum(cp.airedEps)} aired eps across ${formatNum(cp.activeSeries)} active series</div>
+                                    </div>
+                                </div>
+
+                                <div class="hi-bot-grid">
+                                    <div class="hi-card">
+                                        <div class="hi-head">
+                                            <span class="hi-kicker">Dropout Rate / Graveyard</span>
+                                            <span style="font-size:12px;font-weight:700;color:#fda4af;">${dr.rate}% (${formatNum(dr.count)}/${formatNum(dr.startedShows)})</span>
+                                        </div>
+                                        <div class="hi-sub">Started shows (≥1 ep) with no watch activity in 6+ months.</div>
+                                        ${
+                                            dr.shows.length
+                                                ? `
+                                            <div class="hi-grave-list">
+                                                ${dr.shows
+                                                    .map(
+                                                        (g) => `
+                                                    <div class="hi-grave-row" data-open-link="#/detail/series/${escapeHtml(g.imdb)}">
+                                                        <span class="hi-grave-name">${escapeHtml(g.name)}</span>
+                                                        <span class="hi-grave-meta">${g.watched}${g.aired ? `/${g.aired}` : ""} eps · ${g.monthsIdle >= 12 ? `${Math.floor(g.monthsIdle / 12)}y+ idle` : `${g.monthsIdle}m idle`}</span>
+                                                    </div>
+                                                `
+                                                    )
+                                                    .join("")}
+                                            </div>
+                                        `
+                                                : `<div class="hi-sub" style="color:var(--text-3);margin-top:4px;">No abandoned shows — everything started is either finished or active!</div>`
+                                        }
+                                    </div>
+
+                                    <div class="hi-card">
+                                        <div class="hi-head">
+                                            <span class="hi-kicker">Top ${originMode === "languages" ? "Languages" : "Countries"}</span>
+                                            <div class="hi-mode-tabs">
+                                                <button type="button" class="hi-mode-btn ${originMode === "countries" ? "active" : ""}" data-origin-mode="countries">Countries</button>
+                                                <button type="button" class="hi-mode-btn ${originMode === "languages" ? "active" : ""}" data-origin-mode="languages">Languages</button>
+                                            </div>
+                                        </div>
+                                        ${
+                                            originRows.length
+                                                ? `
+                                            <div class="hi-origin-list">
+                                                ${originRows
+                                                    .map((row) => {
+                                                        const wPct = Math.max(6, Math.round((row.count / maxOrigin) * 100));
+                                                        return `
+                                                            <div class="hi-origin-row">
+                                                                <div class="hi-origin-top">
+                                                                    <span class="hi-origin-lbl"><span class="hi-code-chip">${escapeHtml(row.code)}</span><span>${escapeHtml(row.name)}</span></span>
+                                                                    <span class="hi-origin-val">${formatNum(row.count)} · ${row.pct}%</span>
+                                                                </div>
+                                                                <div class="hi-origin-track"><div class="hi-origin-bar" style="width:${wPct}%"></div></div>
+                                                            </div>
+                                                        `;
+                                                    })
+                                                    .join("")}
+                                            </div>
+                                        `
+                                                : `<div class="hi-sub" style="color:var(--text-3);">No origin metadata found yet.</div>`
+                                        }
+                                    </div>
+                                </div>
+
+                                <div class="hi-cache-foot">
+                                    <span>${escapeHtml(cacheLabel)}</span>
+                                    ${readOnly ? "" : `<button type="button" class="hi-resync-btn" data-resync-history="1" ${hs.syncing ? "disabled" : ""}>${hs.syncing ? "Syncing…" : "Resync Full History"}</button>`}
+                                </div>
+                            </div>
+                        `
+                                : ""
+                        }
+                        <div class="hero-expand-wrap">
+                            <button type="button" class="hero-expand-handle ${expanded ? "is-open" : ""}" data-toggle-hero-insights="1" aria-expanded="${expanded ? "true" : "false"}" aria-label="${expanded ? "Collapse insights" : "Show more watch insights"}">
+                                <span class="hero-expand-bar"></span>
+                                <span class="hero-expand-chev">${ICONS.chevronDown}</span>
+                            </button>
+                        </div>
+                    `;
+                })()}
             </div>
         `;
 
         sections.kpis = `
-            <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));">
+            <div class="kpi-grid">
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Episodes Watched</span>${ICONS.tv}</div>
                     <div class="kpi-val">${formatNum(st.episodesWatched)}</div>
-                    <div class="kpi-sub">${formatNum(st.episodePlays)} plays · ${formatNum(Math.round(st.epMinutes / 60))}h total</div>
+                    <div class="kpi-sub">${formatNum(st.episodePlays)} plays · ${formatNum(Math.round(st.epMinutes / 60))}h</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Series Tracked</span>${ICONS.award}</div>
                     <div class="kpi-val">${formatNum(st.showsWatched)}</div>
-                    <div class="kpi-sub">${formatNum(st.completedShows)} completed${Number(st.droppedShowsCount || 0) > 0 ? ` · ${formatNum(st.droppedShowsCount)} dropped` : ""} · ${formatNum(st.showsWatchlist)} in watchlist</div>
+                    <div class="kpi-sub">${formatNum(st.completedShows)} done${Number(st.droppedShowsCount || 0) > 0 ? ` · ${formatNum(st.droppedShowsCount)} dropped` : ""} · ${formatNum(st.showsWatchlist)} saved</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Movies Watched</span>${ICONS.film}</div>
                     <div class="kpi-val">${formatNum(st.moviesWatched)}</div>
-                    <div class="kpi-sub">${formatNum(st.moviePlays)} plays · ${formatNum(st.moviesWatchlist)} in watchlist</div>
+                    <div class="kpi-sub">${formatNum(st.moviePlays)} plays · ${formatNum(st.moviesWatchlist)} saved</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Activity &amp; Pace</span>${ICONS.flame}</div>
-                    <div class="kpi-val">${formatNum(st.last30Count)}<span style="font-size:13px;color:var(--text-3);font-weight:600;"> / 30d</span></div>
-                    <div class="kpi-sub">${formatNum(st.thisYearCount)} this year · ${formatNum(st.rewatches)} rewatches</div>
+                    <div class="kpi-val">${formatNum(st.last30Count)}<span style="font-size:12px;color:var(--text-3);font-weight:600;"> / 30d</span></div>
+                    <div class="kpi-sub">${formatNum(st.thisYearCount)} this yr · ${formatNum(st.rewatches)} rewatches</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Average Rating</span>${ICONS.star}</div>
-                    <div class="kpi-val">${st.ratingsTotal > 0 ? st.avgRating.toFixed(1) : "—"}<span style="font-size:15px;color:var(--text-3);font-weight:600;">${st.ratingsTotal > 0 ? " / 10" : ""}</span></div>
-                    <div class="kpi-sub">${st.ratingsTotal > 0 ? `${formatNum(st.ratingsTotal)} titles rated` : "No ratings on Trakt yet"}</div>
+                    <div class="kpi-val">${st.ratingsTotal > 0 ? st.avgRating.toFixed(1) : "—"}<span style="font-size:13px;color:var(--text-3);font-weight:600;">${st.ratingsTotal > 0 ? " / 10" : ""}</span></div>
+                    <div class="kpi-sub">${st.ratingsTotal > 0 ? `${formatNum(st.ratingsTotal)} rated` : "No ratings yet"}</div>
                 </div>
                 <div class="kpi-card">
                     <div class="kpi-head"><span>Trakt Profile</span>${ICONS.clock}</div>
-                    <div class="kpi-val">${formatNum(st.showsWatchlist + st.moviesWatchlist)}<span style="font-size:13px;color:var(--text-3);font-weight:600;"> saved</span></div>
-                    <div class="kpi-sub">${formatNum(st.listsCount)} lists · ${formatNum(st.followersCount)} followers · ${formatNum(st.followingCount)} following</div>
+                    <div class="kpi-val">${formatNum(st.showsWatchlist + st.moviesWatchlist)}<span style="font-size:12px;color:var(--text-3);font-weight:600;"> saved</span></div>
+                    <div class="kpi-sub">${formatNum(st.listsCount)} lists · ${formatNum(st.followersCount)} flwrs</div>
                 </div>
             </div>
         `;
 
-        sections.monthly =
+        const topMoviesList = Array.isArray(st.topMovies) ? st.topMovies : [];
+        const activeMediaTab = state.topMediaTab === "movies" && topMoviesList.length ? "movies" : "series";
+        sections.top_shows = st.topShows.length || topMoviesList.length
+            ? `
+                <div class="panel panel-shell">
+                    <div class="panel-head">
+                        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                            <div class="panel-title">Most-Watched ${activeMediaTab === "movies" ? "Movies" : "Series"}</div>
+                            <div class="hi-mode-tabs">
+                                <button type="button" class="hi-mode-btn ${activeMediaTab === "series" ? "active" : ""}" data-top-media-tab="series">Series</button>
+                                <button type="button" class="hi-mode-btn ${activeMediaTab === "movies" ? "active" : ""}" data-top-media-tab="movies">Movies</button>
+                            </div>
+                        </div>
+                        <div class="panel-sub">${activeMediaTab === "movies" ? `Top ${topMoviesList.length} by plays & runtime` : `Top ${st.topShows.length} by episodes watched`}</div>
+                    </div>
+                    <div class="top-shows-grid">
+                        ${
+                            activeMediaTab === "movies"
+                                ? topMoviesList.length
+                                    ? topMoviesList
+                                          .map(
+                                              (m, idx) => `
+                                              <div class="top-show" data-open-link="#/detail/movie/${escapeHtml(m.imdb)}">
+                                                  <div class="top-show-poster-wrap">
+                                                      <img class="top-show-poster" src="${escapeHtml(m.poster)}" loading="lazy" alt="" />
+                                                      <span class="rank-badge">${idx + 1}</span>
+                                                  </div>
+                                                  <div class="top-show-info">
+                                                      <div class="top-show-name">${escapeHtml(m.name)}</div>
+                                                      <div class="top-show-stat">${formatNum(m.plays)} ${m.plays === 1 ? "play" : "plays"} · ~${m.hours}h${m.year ? ` · ${escapeHtml(m.year)}` : ""}</div>
+                                                  </div>
+                                              </div>
+                                          `
+                                          )
+                                          .join("")
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">No watched movies logged yet.</div>`
+                                : st.topShows
+                                      .map(
+                                          (s, idx) => `
+                                          <div class="top-show" data-open-link="#/detail/series/${escapeHtml(s.imdb)}">
+                                              <div class="top-show-poster-wrap">
+                                                  <img class="top-show-poster" src="${escapeHtml(s.poster)}" loading="lazy" alt="" />
+                                                  <span class="rank-badge">${idx + 1}</span>
+                                              </div>
+                                              <div class="top-show-info">
+                                                  <div class="top-show-name">${escapeHtml(s.name)}</div>
+                                                  <div class="top-show-stat">${formatNum(s.episodes)} eps · ~${formatNum(s.hours)}h${s.completion ? ` · ${s.completion}%` : ""}</div>
+                                                  ${
+                                                      s.completion > 0
+                                                          ? `<div class="ms-bar" style="margin-top:5px;height:3px;"><div class="ms-fill" style="width:${s.completion}%;background:${s.completion >= 100 ? "var(--emerald)" : "var(--accent)"}"></div></div>`
+                                                          : ""
+                                                  }
+                                              </div>
+                                          </div>
+                                      `
+                                      )
+                                      .join("")
+                        }
+                    </div>
+                </div>
+            `
+            : "";
+
+        const topNetRows = (st.topNetworks || []).slice(0, 8);
+        const topGenreRows = (st.topGenres || []).slice(0, 8);
+        sections.recent_networks_genres = `
+            <div class="stats-trio-grid">
+                <div class="stats-trio-left">
+                    <div class="panel panel-shell">
+                        <div class="panel-head">
+                            <div class="panel-title">Recently Logged</div>
+                            <div class="panel-sub">Latest watch history</div>
+                        </div>
+                        <div class="feed-list">
+                            ${
+                                st.recentFeed.length
+                                    ? st.recentFeed
+                                          .slice(0, 9)
+                                          .map(
+                                              (f) => `
+                                              <div class="feed-row" ${f.link ? `data-open-link="${escapeHtml(f.link)}"` : ""}>
+                                                  <img class="feed-poster" src="${escapeHtml(f.poster)}" loading="lazy" alt="" />
+                                                  <div class="feed-info">
+                                                      <div class="feed-title">${escapeHtml(f.title)}</div>
+                                                      <div class="feed-sub">${escapeHtml(f.sub)}</div>
+                                                  </div>
+                                                  <span class="feed-when">${escapeHtml(formatCountdown(f.watchedAt))}</span>
+                                              </div>
+                                          `
+                                          )
+                                          .join("")
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">No recent watch history yet.</div>`
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <div class="stats-trio-right">
+                    <div class="panel">
+                        <div class="panel-head">
+                            <div class="panel-title">Top Networks</div>
+                            <div class="panel-sub">Watched series</div>
+                        </div>
+                        <div class="hbar-list">
+                            ${
+                                topNetRows.length
+                                    ? topNetRows
+                                          .map((n) => {
+                                              const pct = Math.max(8, Math.round((n.count / maxNet) * 100));
+                                              return `
+                                                  <div class="hbar-item">
+                                                      <div class="hbar-top">
+                                                          <span class="hbar-name">${escapeHtml(n.name)}</span>
+                                                          <span class="hbar-count">${formatNum(n.count)} shows</span>
+                                                      </div>
+                                                      <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:var(--sky)"></div></div>
+                                                  </div>
+                                              `;
+                                          })
+                                          .join("")
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">No network data yet.</div>`
+                            }
+                        </div>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-head">
+                            <div class="panel-title">Top Genres</div>
+                            <div class="panel-sub">Shows &amp; movies</div>
+                        </div>
+                        <div class="hbar-list">
+                            ${
+                                topGenreRows.length
+                                    ? topGenreRows
+                                          .map((g, i) => {
+                                              const pct = Math.max(6, Math.round((g.count / maxGenre) * 100));
+                                              const color = genreColors[i % genreColors.length];
+                                              return `
+                                                  <div class="hbar-item">
+                                                      <div class="hbar-top">
+                                                          <span class="hbar-name">${escapeHtml(g.genre)}</span>
+                                                          <span class="hbar-count">${formatNum(g.count)} titles</span>
+                                                      </div>
+                                                      <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:${color}"></div></div>
+                                                  </div>
+                                              `;
+                                          })
+                                          .join("")
+                                    : `<div style="color:var(--text-3);font-size:12.5px;">No genre data yet.</div>`
+                            }
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const decadesPanel = `
+            <div class="panel">
+                <div class="panel-head">
+                    <div class="panel-title">Release Decades</div>
+                    <div class="panel-sub">All watched titles</div>
+                </div>
+                <div class="vchart">
+                    ${(st.decadeBars || [])
+                        .map((d) => {
+                            const hPct = d.count > 0 ? Math.max(10, Math.round((d.count / maxDecade) * 100)) : 4;
+                            const isPeak = d.count > 0 && d.count === maxDecade;
+                            return `
+                                <div class="vcol ${isPeak ? "peak" : ""}">
+                                    <span class="vval">${d.count || ""}</span>
+                                    <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                    <span class="vlbl">${escapeHtml(d.label)}</span>
+                                </div>
+                            `;
+                        })
+                        .join("")}
+                </div>
+            </div>
+        `;
+        const ratingsPanel =
+            st.ratingsTotal > 0
+                ? `
+                    <div class="panel">
+                        <div class="panel-head">
+                            <div class="panel-title">Rating Distribution</div>
+                            <div class="panel-sub">Avg ${st.avgRating.toFixed(2)} / 10</div>
+                        </div>
+                        <div class="vchart">
+                            ${st.ratingBars
+                                .map((r) => {
+                                    const hPct = r.count > 0 ? Math.max(10, Math.round((r.count / maxRating) * 100)) : 4;
+                                    const isPeak = r.count > 0 && r.count === maxRating;
+                                    return `
+                                        <div class="vcol ${isPeak ? "peak" : ""}">
+                                            <span class="vval">${r.count || ""}</span>
+                                            <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                            <span class="vlbl">${r.score}</span>
+                                        </div>
+                                    `;
+                                })
+                                .join("")}
+                        </div>
+                    </div>
+                `
+                : "";
+        const monthlyPanel =
             st.monthBuckets && st.monthBuckets.some((m) => m.count > 0)
                 ? `
                     <div class="panel">
@@ -7231,195 +8749,44 @@
                     </div>
                 `
                 : "";
-
-        sections.genres_rhythm = `
-            <div class="charts-grid">
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Top Genres</div>
-                        <div class="panel-sub">All Shows &amp; Movies</div>
-                    </div>
-                    <div class="hbar-list">
-                        ${
-                            st.topGenres.length
-                                ? st.topGenres
-                                      .map((g, i) => {
-                                          const pct = Math.max(6, Math.round((g.count / maxGenre) * 100));
-                                          const color = genreColors[i % genreColors.length];
-                                          return `
-                                              <div class="hbar-item">
-                                                  <div class="hbar-top">
-                                                      <span class="hbar-name">${escapeHtml(g.genre)}</span>
-                                                      <span class="hbar-count">${formatNum(g.count)} titles</span>
-                                                  </div>
-                                                  <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:${color}"></div></div>
-                                              </div>
-                                          `;
-                                      })
-                                      .join("")
-                                : `<div style="color:var(--text-3);font-size:12.5px;">Watch a few shows or movies to populate genres.</div>`
-                        }
-                    </div>
-                </div>
-
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Weekly Watch Rhythm</div>
-                        <div class="panel-sub">Peak: ${escapeHtml(st.peakDay)} (${formatNum(st.historySampleSize)} plays)</div>
-                    </div>
-                    <div class="vchart">
-                        ${st.weekdayBars
-                            .map((w) => {
-                                const hPct = w.count > 0 ? Math.max(10, Math.round((w.count / maxWeekday) * 100)) : 4;
-                                const isPeak = w.count > 0 && w.count === maxWeekday;
-                                return `
-                                    <div class="vcol ${isPeak ? "peak" : ""}">
-                                        <span class="vval">${w.count || ""}</span>
-                                        <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
-                                        <span class="vlbl">${escapeHtml(w.label)}</span>
-                                    </div>
-                                `;
-                            })
-                            .join("")}
-                    </div>
-                </div>
-            </div>
-        `;
-
-        sections.top_shows = st.topShows.length
-            ? `
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Most-Watched Series</div>
-                        <div class="panel-sub">Top ${st.topShows.length} by episodes watched</div>
-                    </div>
-                    <div class="top-shows-grid">
-                        ${st.topShows
-                            .map(
-                                (s, idx) => `
-                                <div class="top-show" data-open-link="#/detail/series/${escapeHtml(s.imdb)}">
-                                    <div class="top-show-poster-wrap">
-                                        <img class="top-show-poster" src="${escapeHtml(s.poster)}" loading="lazy" alt="" />
-                                        <span class="rank-badge">${idx + 1}</span>
-                                    </div>
-                                    <div class="top-show-info">
-                                        <div class="top-show-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-                                        <div class="top-show-stat">${formatNum(s.episodes)} eps · ~${formatNum(s.hours)}h${s.completion ? ` · ${s.completion}%` : ""}</div>
-                                        ${
-                                            s.completion > 0
-                                                ? `<div class="ms-bar" style="margin-top:5px;height:3px;"><div class="ms-fill" style="width:${s.completion}%;background:${s.completion >= 100 ? "var(--emerald)" : "var(--accent)"}"></div></div>`
-                                                : ""
-                                        }
-                                    </div>
-                                </div>
-                            `
-                            )
-                            .join("")}
-                    </div>
-                </div>
-            `
-            : "";
-
-        sections.networks_ratings = `
-            <div class="charts-grid">
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">Top Networks</div>
-                        <div class="panel-sub">All watched series</div>
-                    </div>
-                    <div class="hbar-list">
-                        ${
-                            st.topNetworks.length
-                                ? st.topNetworks
-                                      .map((n) => {
-                                          const pct = Math.max(8, Math.round((n.count / maxNet) * 100));
-                                          return `
-                                              <div class="hbar-item">
-                                                  <div class="hbar-top">
-                                                      <span class="hbar-name">${escapeHtml(n.name)}</span>
-                                                      <span class="hbar-count">${formatNum(n.count)} shows</span>
-                                                  </div>
-                                                  <div class="hbar-track"><div class="hbar-fill" style="width:${pct}%;background:var(--sky)"></div></div>
-                                              </div>
-                                          `;
-                                      })
-                                      .join("")
-                                : `<div style="color:var(--text-3);font-size:12.5px;">No network data available yet.</div>`
-                        }
-                    </div>
-                </div>
-
-                <div class="panel">
-                    <div class="panel-head">
-                        <div class="panel-title">${st.ratingsTotal > 0 ? "Rating Distribution" : "Release Decades"}</div>
-                        <div class="panel-sub">${st.ratingsTotal > 0 ? `Avg ${st.avgRating.toFixed(2)} / 10` : "All watched titles"}</div>
-                    </div>
-                    <div class="vchart">
-                        ${
-                            st.ratingsTotal > 0
-                                ? st.ratingBars
-                                      .map((r) => {
-                                          const hPct = r.count > 0 ? Math.max(10, Math.round((r.count / maxRating) * 100)) : 4;
-                                          const isPeak = r.count > 0 && r.count === maxRating;
-                                          return `
-                                              <div class="vcol ${isPeak ? "peak" : ""}">
-                                                  <span class="vval">${r.count || ""}</span>
-                                                  <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
-                                                  <span class="vlbl">${r.score}</span>
-                                              </div>
-                                          `;
-                                      })
-                                      .join("")
-                                : (st.decadeBars || [])
-                                      .map((d) => {
-                                          const hPct = d.count > 0 ? Math.max(10, Math.round((d.count / maxDecade) * 100)) : 4;
-                                          const isPeak = d.count > 0 && d.count === maxDecade;
-                                          return `
-                                              <div class="vcol ${isPeak ? "peak" : ""}">
-                                                  <span class="vval">${d.count || ""}</span>
-                                                  <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
-                                                  <span class="vlbl">${escapeHtml(d.label)}</span>
-                                              </div>
-                                          `;
-                                      })
-                                      .join("")
-                        }
-                    </div>
-                </div>
-            </div>
-        `;
-
-        sections.history = `
+        const weeklyPanel = `
             <div class="panel">
                 <div class="panel-head">
-                    <div class="panel-title">Recently Logged (Watch History)</div>
-                    <div class="panel-sub">Latest activity</div>
+                    <div class="panel-title">Weekly Watch Rhythm</div>
+                    <div class="panel-sub">Peak: ${escapeHtml(st.peakDay)} (${formatNum(st.historySampleSize)} plays)</div>
                 </div>
-                <div class="feed-list">
-                    ${
-                        st.recentFeed.length
-                            ? st.recentFeed
-                                  .map(
-                                      (f) => `
-                                      <div class="feed-row" ${f.link ? `data-open-link="${escapeHtml(f.link)}"` : ""}>
-                                          <img class="feed-poster" src="${escapeHtml(f.poster)}" loading="lazy" alt="" />
-                                          <div class="feed-info">
-                                              <div class="feed-title">${escapeHtml(f.title)}</div>
-                                              <div class="feed-sub">${escapeHtml(f.sub)}</div>
-                                          </div>
-                                          <span class="feed-when">${escapeHtml(formatCountdown(f.watchedAt))}</span>
-                                      </div>
-                                  `
-                                  )
-                                  .join("")
-                            : `<div style="color:var(--text-3);font-size:12.5px;">No recent watch history yet.</div>`
-                    }
+                <div class="vchart">
+                    ${st.weekdayBars
+                        .map((w) => {
+                            const hPct = w.count > 0 ? Math.max(10, Math.round((w.count / maxWeekday) * 100)) : 4;
+                            const isPeak = w.count > 0 && w.count === maxWeekday;
+                            return `
+                                <div class="vcol ${isPeak ? "peak" : ""}">
+                                    <span class="vval">${w.count || ""}</span>
+                                    <div class="vbar-wrap"><div class="vbar" style="height:${hPct}%"></div></div>
+                                    <span class="vlbl">${escapeHtml(w.label)}</span>
+                                </div>
+                            `;
+                        })
+                        .join("")}
                 </div>
             </div>
         `;
+        const chartPanels = [decadesPanel, monthlyPanel, weeklyPanel, ratingsPanel].filter(Boolean);
+        const chartGridCls =
+            chartPanels.length >= 4
+                ? "charts-grid-4"
+                : chartPanels.length === 3
+                  ? "charts-grid-3"
+                  : chartPanels.length === 2
+                    ? "charts-grid"
+                    : "";
+        sections.activity_charts = chartGridCls
+            ? `<div class="${chartGridCls}">${chartPanels.join("")}</div>`
+            : chartPanels[0] || "";
 
         sections.milestones = `
-            <div class="panel">
+            <div class="panel panel-shell">
                 <div class="panel-head">
                     <div class="panel-title" style="display:inline-flex;align-items:center;gap:7px;">${ICONS.award}<span>Milestones</span></div>
                     <div class="panel-sub">${st.milestones.filter((m) => m.current >= m.target).length} / ${st.milestones.length} unlocked</div>
@@ -8559,6 +9926,44 @@
                 return;
             }
 
+            if (target.closest("[data-toggle-hero-insights]")) {
+                e.stopPropagation();
+                state.heroInsightsExpanded = !state.heroInsightsExpanded;
+                render();
+                return;
+            }
+
+            const originBtn = target.closest("[data-origin-mode]");
+            if (originBtn) {
+                e.stopPropagation();
+                state.originChartMode = originBtn.getAttribute("data-origin-mode") === "languages" ? "languages" : "countries";
+                render();
+                return;
+            }
+
+            const topMediaBtn = target.closest("[data-top-media-tab]");
+            if (topMediaBtn) {
+                e.stopPropagation();
+                state.topMediaTab = topMediaBtn.getAttribute("data-top-media-tab") === "movies" ? "movies" : "series";
+                render();
+                return;
+            }
+
+            if (target.closest("[data-resync-history]")) {
+                e.stopPropagation();
+                const userSlug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+                if (userSlug && isTraktConnected()) {
+                    showToast("Refreshing full Trakt history cache…", "info");
+                    void syncTraktHistoryIncremental(userSlug, { forceFull: true, allowBackfill: true }).then((rec) => {
+                        if (state.lastStatsRawInputs && rec?.items) {
+                            state.stats = buildTraktStats({ ...state.lastStatsRawInputs, recentHistory: rec.items });
+                        }
+                        render();
+                    });
+                }
+                return;
+            }
+
             if (target.closest("[data-refresh]")) {
                 loadCalendarData(true);
                 return;
@@ -8567,6 +9972,7 @@
             const tabBtn = target.closest("[data-tab]");
             if (tabBtn) {
                 prefs.tab = tabBtn.getAttribute("data-tab");
+                state.heroInsightsExpanded = false;
                 savePrefs();
                 render();
                 if (prefs.tab === "shows" && prefs.showSort.startsWith("first-")) void loadFullShowWatchHistory();
@@ -8775,6 +10181,8 @@
             width: 100%;
             height: 100%;
             color: #f3f4f6;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
             -webkit-font-smoothing: antialiased;
         }
@@ -8990,11 +10398,13 @@
             min-height: 0;
             overflow-y: auto;
             padding: 2px 28px 24px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(139, 92, 246, 0.32) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
-        .dm-body::-webkit-scrollbar { width: 6px; }
-        .dm-body::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.32); border-radius: 99px; }
+        .dm-body::-webkit-scrollbar { width: 5px; }
+        .dm-body::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .dm-body::-webkit-scrollbar-track { background: transparent; }
+        .dm-body::-webkit-scrollbar-thumb { background: rgba(139, 92, 246, 0.32); border-radius: 999px; }
 
         .comments-grid {
             display: grid;
@@ -9104,11 +10514,13 @@
             display: flex;
             flex-direction: column;
             gap: 9px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+            scrollbar-width: auto;
+            scrollbar-color: auto;
         }
         .c-body-scroll::-webkit-scrollbar { width: 3.5px; }
-        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 99px; }
+        .c-body-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .c-body-scroll::-webkit-scrollbar-track { background: transparent; }
+        .c-body-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 999px; }
         .c-body {
             font-size: 12.8px;
             line-height: 1.56;
@@ -10964,6 +12376,7 @@
 
         if (!onCalendar) {
             state.friendView = null;
+            state.heroInsightsExpanded = false;
             if (currentContainer) currentContainer.classList.remove("tvtc-active");
             if (hostEl && hostEl.parentElement) hostEl.style.display = "none";
             return;
@@ -10977,6 +12390,7 @@
             hostEl.id = "tvtc-host";
             shadowRoot = hostEl.attachShadow({ mode: "open" });
             bindShadowEvents();
+            bindTooltipSuppression(shadowRoot);
         }
 
         if (currentContainer && currentContainer !== container) {
@@ -10995,6 +12409,125 @@
         loadCalendarData(false);
     }
 
+    // -------------------- Top-Right Navbar Fire Streak Badge --------------------
+    const STREAK_BADGE_CLASS = "tvtc-streak-badge";
+    const STREAK_FLAME_SVG = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><defs><linearGradient id="tvtcFlameG" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fde047"/><stop offset="48%" stop-color="#fb923c"/><stop offset="100%" stop-color="#ea580c"/></linearGradient></defs><path fill="url(#tvtcFlameG)" d="M12.7 2.2c.3 2.5-.6 4.4-2.1 5.9-1.1 1.1-2.1 2.2-2.2 3.8-.8-.6-1.3-1.5-1.5-2.6C5 11.1 4 13.4 4 15.6 4 19.6 7.5 22 12 22s8-2.8 8-7.2c0-4.3-2.9-8.8-7.3-12.6zm-.7 16.9c-2 0-3.5-1.3-3.5-3.2 0-1.3.7-2.4 1.8-3.3.2 1.1.9 1.9 1.9 2.2.3-1.4 1.1-2.6 2.1-3.5.9 1.3 1.4 2.8 1.4 4.3 0 2.1-1.6 3.5-3.7 3.5z"/></svg>`;
+    let wasOnPlayerRoute = /^#\/player(\/|$)/i.test(location.hash || "");
+    let playerLeaveSyncTimer = null;
+
+    function findVisibleFullscreenNavTarget() {
+        const navbars = Array.from(document.querySelectorAll('[class*="horizontal-nav-bar-container-"]'));
+        for (let i = navbars.length - 1; i >= 0; i--) {
+            const nav = navbars[i];
+            if (!isElementVisible(nav)) continue;
+            const btns = nav.querySelector('[class*="buttons-container-"]');
+            if (!btns || !isElementVisible(btns)) continue;
+            const fsBtn = btns.querySelector(
+                '[title="Enter fullscreen mode"], [title="Exit fullscreen mode"], [data-orig-title="Enter fullscreen mode"], [data-orig-title="Exit fullscreen mode"], [aria-label="Enter fullscreen mode"], [aria-label="Exit fullscreen mode"]'
+            );
+            if (fsBtn && fsBtn.parentElement === btns) {
+                return { container: btns, fsBtn };
+            }
+        }
+        return null;
+    }
+
+    const TOOLTIP_SUPPRESS_SELECTOR =
+        'a[title], button[title], [role="button"][title], [class*="button-container"][title], [class*="nav-tab-button"][title], [class*="icon-"][title], .btn[title], .circle-btn[title], .icon-sq[title], .toggle-btn[title], .view-seg-btn[title]';
+
+    function stripHoverTooltipFromTarget(event) {
+        let el = event.target instanceof Element ? event.target : null;
+        for (let depth = 0; depth < 6 && el; depth++, el = el.parentElement) {
+            if (el.hasAttribute("title") && el.matches(TOOLTIP_SUPPRESS_SELECTOR)) {
+                const t = el.getAttribute("title") || "";
+                if (t) {
+                    el.setAttribute("data-orig-title", t);
+                    if (!el.hasAttribute("aria-label")) el.setAttribute("aria-label", t);
+                }
+                el.removeAttribute("title");
+            }
+        }
+    }
+
+    let globalTooltipSuppressBound = false;
+    function bindTooltipSuppression(root) {
+        if (!root) return;
+        root.addEventListener("pointerover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+        root.addEventListener("mouseover", stripHoverTooltipFromTarget, { capture: true, passive: true });
+    }
+
+    function syncNavbarStreakBadge() {
+        ensureGlobalStyle();
+        const onPlayer = /^#\/player(\/|$)/i.test(location.hash || "");
+        // Validate live streak against today/yesterday so missing a full day immediately removes badge
+        const now = new Date();
+        const todayYmd = toLocalYMD(now);
+        const yestYmd = toLocalYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12));
+        const activeCount =
+            isTraktConnected() &&
+            liveStreakData.count >= 1 &&
+            (liveStreakData.lastWatchedYmd === todayYmd || liveStreakData.lastWatchedYmd === yestYmd)
+                ? liveStreakData.count
+                : 0;
+
+        if (onPlayer || activeCount < 1) {
+            document.querySelectorAll(`.${STREAK_BADGE_CLASS}`).forEach((el) => el.remove());
+            return;
+        }
+
+        const target = findVisibleFullscreenNavTarget();
+        if (!target) return;
+
+        // Remove stale badges mounted inside hidden inactive route navbars
+        document.querySelectorAll(`.${STREAK_BADGE_CLASS}`).forEach((el) => {
+            if (el.parentElement !== target.container) el.remove();
+        });
+
+        let badge = target.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`);
+        const tip = `${activeCount}-day watch streak${liveStreakData.longest > activeCount ? ` · Best: ${liveStreakData.longest}d` : ""} · Click for watch stats`;
+        if (!badge) {
+            badge = document.createElement("button");
+            badge.type = "button";
+            badge.className = STREAK_BADGE_CLASS;
+            badge.addEventListener("click", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                prefs.tab = "stats";
+                state.heroInsightsExpanded = false;
+                savePrefs();
+                if (isCalendarRoute()) {
+                    render();
+                } else {
+                    location.hash = "#/calendar";
+                }
+            });
+            target.container.insertBefore(badge, target.fsBtn);
+        } else if (badge.nextElementSibling !== target.fsBtn) {
+            target.container.insertBefore(badge, target.fsBtn);
+        }
+
+        const labelText = String(activeCount);
+        if (badge.dataset.count !== labelText) {
+            badge.dataset.count = labelText;
+            badge.innerHTML = `${STREAK_FLAME_SVG}<span>${labelText}</span>`;
+        }
+        badge.removeAttribute("title");
+        badge.setAttribute("aria-label", tip);
+    }
+
+    async function refreshBackgroundStreakFromTrakt() {
+        if (!isTraktConnected()) {
+            updateLiveStreak(0, 0, "", "");
+            return;
+        }
+        if (!traktConfig.slug) {
+            await fetchTraktProfile().catch(() => {});
+        }
+        const slug = String(traktConfig.slug || traktConfig.username || "").trim().toLowerCase();
+        if (!slug) return;
+        await syncTraktHistoryIncremental(slug, { allowBackfill: false }).catch(() => {});
+    }
+
     let mountDebounce = null;
     function scheduleMountCheck() {
         if (mountDebounce) return;
@@ -11004,11 +12537,28 @@
             syncDetailCommentsButton();
             syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
+            syncNavbarStreakBadge();
         }, 120);
     }
 
-    window.addEventListener("hashchange", scheduleMountCheck);
+    window.addEventListener("hashchange", () => {
+        if (!isCalendarRoute()) state.heroInsightsExpanded = false;
+        const nowPlayer = /^#\/player(\/|$)/i.test(location.hash || "");
+        if (wasOnPlayerRoute && !nowPlayer && isTraktConnected()) {
+            clearTimeout(playerLeaveSyncTimer);
+            playerLeaveSyncTimer = setTimeout(() => void refreshBackgroundStreakFromTrakt(), 6000);
+        }
+        wasOnPlayerRoute = nowPlayer;
+        scheduleMountCheck();
+    });
     const observer = new MutationObserver(() => {
+        if (liveStreakData.count >= 1 && !/^#\/player(\/|$)/i.test(location.hash || "")) {
+            const target = findVisibleFullscreenNavTarget();
+            if (target && !target.container.querySelector(`:scope > .${STREAK_BADGE_CLASS}`)) {
+                scheduleMountCheck();
+                return;
+            }
+        }
         if (isCalendarRoute()) {
             const container = findActiveCalendarContentContainer();
             if (container && (!hostEl || hostEl.parentElement !== container || !container.classList.contains("tvtc-active"))) {
@@ -11028,18 +12578,32 @@
 
     function init() {
         if (document.body) {
+            if (!globalTooltipSuppressBound) {
+                globalTooltipSuppressBound = true;
+                bindTooltipSuppression(document);
+            }
+            loadPersistedStreakSummary();
             observer.observe(document.body, { childList: true, subtree: true });
             syncCalendarMount();
             syncDetailCommentsButton();
             syncDetailStatusButton();
             syncEpisodeRowCommentsButtons();
+            syncNavbarStreakBadge();
+            setTimeout(() => void refreshBackgroundStreakFromTrakt(), 2500);
+            setInterval(() => syncNavbarStreakBadge(), 5 * 60 * 1000);
             void syncTraktCloudVault(false).then((restored) => {
-                if (restored && isCalendarRoute()) loadCalendarData(true);
+                if (restored) {
+                    void refreshBackgroundStreakFromTrakt();
+                    if (isCalendarRoute()) loadCalendarData(true);
+                }
             });
             window.addEventListener("storage", (e) => {
                 if (!e.key || e.key === "profile") {
                     void syncTraktCloudVault(false).then((restored) => {
-                        if (restored && isCalendarRoute()) loadCalendarData(true);
+                        if (restored) {
+                            void refreshBackgroundStreakFromTrakt();
+                            if (isCalendarRoute()) loadCalendarData(true);
+                        }
                     });
                 }
             });
