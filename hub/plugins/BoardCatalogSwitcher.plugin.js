@@ -1,10 +1,10 @@
 /**
  * @name Board Catalog Switcher
  * @description Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).
- * @version 1.1.0
+ * @version 1.1.1
  * @author iiMBdr
  * @default false
- * @changelog Complete native rewrite: embedded Stremio < > arrows right next to Series & Movie titles (no dropdown, no custom row), defaults to New, clones Stremio's own native poster cards for 100% native look and full theme/PosterSize compatibility.
+ * @changelog Fixed horizontal row container detection using Lowest Common Ancestor of cards[0] & cards[1] so all New/Featured posters replace the full horizontal row and work with Stremio's native right scroll arrow.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js
  */
 
@@ -154,12 +154,19 @@
             let rowEl = el.parentElement;
             let itemsContainer = null;
             let seeAllEl = null;
-            for (let depth = 0; depth < 6 && rowEl && rowEl !== document.body; depth++, rowEl = rowEl.parentElement) {
+            for (let depth = 0; depth < 7 && rowEl && rowEl !== document.body; depth++, rowEl = rowEl.parentElement) {
                 const cards = rowEl.querySelectorAll('a[href^="#/detail/"]');
                 if (cards.length >= 2) {
-                    itemsContainer = cards[0].parentElement;
-                    seeAllEl = rowEl.querySelector('a[href^="#/discover/"]');
-                    break;
+                    // Exact Lowest Common Ancestor of cards[0] and cards[1] = the REAL horizontal meta-items-container!
+                    let lca = cards[0].parentElement;
+                    while (lca && !lca.contains(cards[1])) {
+                        lca = lca.parentElement;
+                    }
+                    if (lca && rowEl.contains(lca)) {
+                        itemsContainer = lca;
+                        seeAllEl = rowEl.querySelector('a[href^="#/discover/"]');
+                        break;
+                    }
                 }
             }
             if (rowEl && itemsContainer) {
@@ -224,15 +231,17 @@
 
         if (card.tagName === "A") {
             card.setAttribute("href", href);
-        } else {
-            const innerA = card.querySelector("a[href]");
-            if (innerA) innerA.setAttribute("href", href);
         }
+        card.querySelectorAll("a[href]").forEach((a) => {
+            a.setAttribute("href", href);
+            a.setAttribute("title", title);
+        });
         card.setAttribute("title", title);
 
         // Update poster image
         const img = card.querySelector("img");
         if (img && poster) {
+            img.removeAttribute("srcset");
             img.src = poster;
             img.alt = title;
         }
@@ -247,10 +256,9 @@
         }
 
         // Sync watched checkmark badge if present in template
-        const watchedEl = card.querySelector('[class*="watched-icon-"]');
-        if (watchedEl) {
+        card.querySelectorAll('[class*="watched-icon-"], [class*="watched-badge-"]').forEach((watchedEl) => {
             watchedEl.style.display = watchedSet.has(id) ? "" : "none";
-        }
+        });
 
         card.addEventListener("click", (e) => {
             e.preventDefault();
