@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.0
+ * @version 1.1.1
  * @author iiMBdr
  * @default false
- * @changelog True alpha-masked seamless fade on left, right, and bottom edges (blends cleanly into any Stremio theme), removed the "Continue Watching" pill above the logo, and hid the duplicate Continue Watching row below the Spotlight.
+ * @changelog Permanently hides Stremio's native Spotlight (using React-safe & theme-safe data-attribute + structural detection) so Ray Gunn / default Spotlight never appears underneath, even across React re-renders or theme changes.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -61,9 +61,19 @@
         const st = document.createElement("style");
         st.id = STYLE_ID;
         st.textContent = `
-            .imberio-cw-native-spot-hidden,
-            .imberio-cw-row-hidden {
+            [data-imberio-cw-hidden="1"],
+            [class*="board-content-"] > [class*="spotlight" i]:not(#${HOST_ID}),
+            [class*="board-container-"] [class*="spotlight-container" i]:not(#${HOST_ID}),
+            [class*="board-content-"] > [class*="hero" i]:not(#${HOST_ID}) {
                 display: none !important;
+                visibility: hidden !important;
+                height: 0 !important;
+                min-height: 0 !important;
+                max-height: 0 !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                overflow: hidden !important;
+                pointer-events: none !important;
             }
             #${HOST_ID} {
                 display: block;
@@ -133,24 +143,40 @@
         return null;
     }
 
-    function findNativeSpotlight(boardContent, cwRow) {
-        if (!boardContent) return null;
-        // Direct spotlight/hero class match
-        const explicit = boardContent.querySelector('[class*="spotlight-container-"], [class*="spotlight-"], [class*="hero-container-"]');
-        if (explicit && explicit.id !== HOST_ID && (!cwRow || !cwRow.contains(explicit))) {
-            return explicit;
-        }
-        // Fallback: first direct child before Continue Watching row that isn't a meta-row
-        if (cwRow && cwRow.parentElement === boardContent) {
-            let prev = cwRow.previousElementSibling;
-            while (prev) {
-                if (prev.id !== HOST_ID && !/meta-row/i.test(prev.className || "")) {
-                    return prev;
-                }
-                prev = prev.previousElementSibling;
+    function findNativeSpotlights(boardContent, cwRow) {
+        if (!boardContent) return [];
+        const found = new Set();
+
+        // 1. Any explicit spotlight/hero/featured/carousel container inside boardContent
+        boardContent.querySelectorAll('[class*="spotlight" i], [class*="hero" i], [class*="featured" i], [class*="banner" i]').forEach((el) => {
+            if (el.id === HOST_ID || el.closest(`#${HOST_ID}`)) return;
+            if (cwRow && (el === cwRow || cwRow.contains(el) || el.contains(cwRow))) return;
+            // Climb to the direct child of boardContent so we hide the entire Spotlight section cleanly
+            let top = el;
+            while (top.parentElement && top.parentElement !== boardContent) {
+                top = top.parentElement;
             }
-        }
-        return null;
+            if (top.parentElement === boardContent && top.id !== HOST_ID && top !== cwRow && !/meta-row/i.test(top.className || "")) {
+                found.add(top);
+            }
+        });
+
+        // 2. Structural check: any direct child of boardContent that is NOT our host, NOT a meta-row (no "See All" link),
+        //    and looks like a large hero/spotlight banner (contains a Watch link/button or big artwork).
+        Array.from(boardContent.children).forEach((child) => {
+            if (child.id === HOST_ID || child === cwRow) return;
+            if (/meta-row/i.test(child.className || "")) return;
+            const text = (child.textContent || "").trim();
+            if (/\bSee All\b/i.test(text)) return;
+            const hasWatchOrMedia =
+                /\bWatch\b/i.test(text) ||
+                Boolean(child.querySelector('img[class*="background" i], [class*="logo" i], [class*="carousel" i], [class*="slide" i], [class*="indicator" i]'));
+            if (hasWatchOrMedia) {
+                found.add(child);
+            }
+        });
+
+        return Array.from(found);
     }
 
     function buildItemFromData(id, type, libItem, domTitle, domHref) {
@@ -766,19 +792,19 @@
         if (!boardContent) return;
 
         const cwRow = findContinueWatchingRow(boardContent);
-        const nativeSpot = findNativeSpotlight(boardContent, cwRow);
+        const nativeSpots = findNativeSpotlights(boardContent, cwRow);
         const nextItems = collectContinueWatchingItems(boardContent);
 
         // If user has 0 Continue Watching items, leave Stremio's native Spotlight & row untouched
         if (!nextItems.length) {
-            if (nativeSpot) nativeSpot.classList.remove("imberio-cw-native-spot-hidden");
-            if (cwRow) cwRow.classList.remove("imberio-cw-row-hidden");
+            nativeSpots.forEach((el) => el.removeAttribute("data-imberio-cw-hidden"));
+            if (cwRow) cwRow.removeAttribute("data-imberio-cw-hidden");
             document.getElementById(HOST_ID)?.remove();
             return;
         }
 
-        if (nativeSpot) nativeSpot.classList.add("imberio-cw-native-spot-hidden");
-        if (cwRow) cwRow.classList.add("imberio-cw-row-hidden");
+        nativeSpots.forEach((el) => el.setAttribute("data-imberio-cw-hidden", "1"));
+        if (cwRow) cwRow.setAttribute("data-imberio-cw-hidden", "1");
 
         let host = document.getElementById(HOST_ID);
         if (!host) {
@@ -786,14 +812,8 @@
             host.id = HOST_ID;
             host.attachShadow({ mode: "open" });
         }
-        if (host.parentElement !== boardContent) {
-            if (nativeSpot && nativeSpot.parentElement === boardContent) {
-                nativeSpot.insertAdjacentElement("afterend", host);
-            } else if (cwRow && cwRow.parentElement === boardContent) {
-                boardContent.insertBefore(host, cwRow);
-            } else {
-                boardContent.insertBefore(host, boardContent.firstChild);
-            }
+        if (host.parentElement !== boardContent || boardContent.firstElementChild !== host) {
+            boardContent.insertBefore(host, boardContent.firstChild);
         }
 
         // Preserve already-fetched Cinemeta metadata across refreshes
@@ -832,7 +852,10 @@
         const board = findActiveBoardContent();
         if (!board) return;
         const host = document.getElementById(HOST_ID);
-        if (!host || host.parentElement !== board) {
+        const cwRow = findContinueWatchingRow(board);
+        const hasUnhiddenNativeSpot = findNativeSpotlights(board, cwRow).some((el) => el.getAttribute("data-imberio-cw-hidden") !== "1");
+        const hasUnhiddenCwRow = Boolean(cwRow && items.length > 0 && cwRow.getAttribute("data-imberio-cw-hidden") !== "1");
+        if (!host || host.parentElement !== board || hasUnhiddenNativeSpot || hasUnhiddenCwRow) {
             scheduleSync();
         }
     });
@@ -852,8 +875,8 @@
         window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
         document.getElementById(HOST_ID)?.remove();
         document.getElementById(STYLE_ID)?.remove();
-        document.querySelectorAll(".imberio-cw-native-spot-hidden, .imberio-cw-row-hidden").forEach((el) => {
-            el.classList.remove("imberio-cw-native-spot-hidden", "imberio-cw-row-hidden");
+        document.querySelectorAll('[data-imberio-cw-hidden="1"]').forEach((el) => {
+            el.removeAttribute("data-imberio-cw-hidden");
         });
     }
 
