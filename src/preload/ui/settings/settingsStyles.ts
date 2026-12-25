@@ -85,8 +85,14 @@ export const SETTINGS_STYLES = `
 }
 [class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"]))),
 [class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"]))),
-[class*="settings-content-"] [class*="hub-"] > div[class*="label-"]:not([data-enhanced-hub-nav]):has(+ div[class*="card-"]:not([data-enhanced-hub-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"])))) {
+[class*="settings-content-"] [data-enhanced-hidden-empty="true"] {
     display: none !important;
+}
+[class*="settings-content-"] [class*="account-row-"] [class*="text-"],
+[class*="settings-content-"] [class*="account-row-"] [class*="title-"],
+[class*="settings-content-"] [class*="account-row-"] [class*="caption-"] {
+    background: transparent !important;
+    background-color: transparent !important;
 }
 
 /* Account page: embedded Manage Profiles (expanded) & Help and about (collapsed) */

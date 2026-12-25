@@ -763,6 +763,20 @@ export const settingsBuilder = {
         const content = document.querySelector(SELECTORS.SETTINGS_CONTENT);
         if (content) {
             observeSettingsNav(content);
+            // Hide any Hub group label whose adjacent card has only relocated/hidden links
+            const hiddenHrefs = new Set(["#/settings/content", "#/settings/manage-profiles", "#/settings/help"]);
+            for (const card of Array.from(content.querySelectorAll<HTMLElement>('[class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav])'))) {
+                const links = Array.from(card.querySelectorAll<HTMLAnchorElement>("a[href]"));
+                const allHidden = links.length > 0 && links.every((a) => hiddenHrefs.has(a.getAttribute("href") || ""));
+                const prev = card.previousElementSibling as HTMLElement | null;
+                if (prev && prev.matches('div[class*="label-"]:not([data-enhanced-hub-nav])')) {
+                    if (allHidden) {
+                        prev.setAttribute("data-enhanced-hidden-empty", "true");
+                    } else {
+                        prev.removeAttribute("data-enhanced-hidden-empty");
+                    }
+                }
+            }
         }
         const injectedDesktop = injectDesktopNav(navGroupConfig.title, navGroupConfig.items);
         const injectedHub = injectHubNav(navGroupConfig.title, navGroupConfig.items);
