@@ -1,10 +1,10 @@
 /**
  * @name Windows Native Title Bar
  * @description Replaces the colored title bar strips with authentic Windows 11 window controls that automatically match your Windows Dark/Light theme and Accent Color in real time.
- * @version 1.0.0
+ * @version 1.0.1
  * @author iiMBdr
  * @default false
- * @changelog Initial release: native Windows 11 Minimize, Maximize/Restore, and Close controls that adapt live to your Windows Dark/Light theme, Windows Accent Color, and window focus state.
+ * @changelog Removed the 1px top accent line above the title bar for a completely seamless edge.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/WindowsTitleBar.plugin.js
  */
 
@@ -51,14 +51,12 @@
                 --imberio-wtb-border: transparent;
                 --imberio-wtb-btn-hover: rgba(255, 255, 255, 0.09);
                 --imberio-wtb-btn-active: rgba(255, 255, 255, 0.055);
-                --imberio-wtb-accent-line: transparent;
             }
 
             @supports (background: color-mix(in srgb, AccentColor 18%, transparent)) {
                 html[${ATTR_ACTIVE}="1"] {
                     --imberio-wtb-btn-hover: color-mix(in srgb, AccentColor 22%, rgba(255, 255, 255, 0.08));
                     --imberio-wtb-btn-active: color-mix(in srgb, AccentColor 32%, rgba(255, 255, 255, 0.05));
-                    --imberio-wtb-accent-line: color-mix(in srgb, AccentColor 55%, transparent);
                 }
             }
 
@@ -90,25 +88,6 @@
             html[${ATTR_ACTIVE}="1"][${ATTR_MODE}="light"] #enhanced-win-titlebar {
                 backdrop-filter: blur(20px) saturate(1.4) !important;
                 -webkit-backdrop-filter: blur(20px) saturate(1.4) !important;
-            }
-
-            /* Subtle Windows Accent top hairline when window is focused */
-            html[${ATTR_ACTIVE}="1"] #enhanced-win-titlebar::before {
-                content: "";
-                position: absolute;
-                top: 0;
-                left: 0;
-                right: 0;
-                height: 1px;
-                background: var(--imberio-wtb-accent-line);
-                opacity: 0.75;
-                pointer-events: none;
-                transition: opacity 0.18s ease;
-                z-index: 4;
-            }
-
-            html[${ATTR_ACTIVE}="1"][${ATTR_FOCUS}="0"] #enhanced-win-titlebar::before {
-                opacity: 0;
             }
 
             /* Title label */
