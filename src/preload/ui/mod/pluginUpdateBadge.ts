@@ -112,13 +112,17 @@ function ensureBadgeStyles(): void {
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
+        @keyframes imberioPupdPulse {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55); }
+            50% { box-shadow: 0 0 0 4px rgba(52, 211, 153, 0); }
+        }
         .imberio-pupd-wrap {
             position: relative;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            margin-right: 10px;
-            padding: 4px 2px;
+            margin-right: 6px;
+            padding: 0;
             flex: none;
             z-index: 41;
             overflow: visible !important;
@@ -128,48 +132,39 @@ function ensureBadgeStyles(): void {
             width: 34px;
             height: 34px;
             padding: 0;
+            border: 0;
             border-radius: 50%;
-            border: 1px solid rgba(167, 139, 250, 0.55);
-            background: rgba(123, 91, 245, 0.22);
-            color: #ede9fe;
+            background: transparent;
+            color: #6ee7b7;
             cursor: pointer;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+            transition: transform 0.14s ease, filter 0.14s ease, color 0.14s ease;
             outline: none;
             box-sizing: border-box;
         }
         .imberio-pupd-btn:hover {
-            background: rgba(123, 91, 245, 0.4);
-            border-color: rgba(196, 181, 253, 0.92);
-            box-shadow: inset 0 0 0 1px rgba(196, 181, 253, 0.28);
-            color: #ffffff;
+            color: #a7f3d0;
+            transform: translateY(-1px);
+            filter: drop-shadow(0 0 7px rgba(52, 211, 153, 0.55));
         }
         .imberio-pupd-btn svg {
-            width: 16px;
-            height: 16px;
+            width: 19px;
+            height: 19px;
             display: block;
             pointer-events: none;
         }
-        .imberio-pupd-count {
+        .imberio-pupd-dot {
             position: absolute;
-            top: -3px;
-            right: -3px;
-            min-width: 16px;
-            height: 16px;
-            padding: 0 4px;
-            border-radius: 999px;
-            background: #22c55e;
-            color: #052e16;
-            border: 2px solid #0e0c1b;
-            font-size: 9.5px;
-            font-weight: 800;
-            line-height: 12px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
+            top: 5px;
+            right: 5px;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #34d399;
+            border: 1.5px solid #120f28;
+            animation: imberioPupdPulse 2s infinite;
             pointer-events: none;
             box-sizing: border-box;
         }
@@ -493,9 +488,9 @@ export function renderPluginUpdateBadgeUI(): void {
 
     if (wrap) {
         wrap.innerHTML = `
-            <button type="button" id="imberio-plugin-upd-btn" class="imberio-pupd-btn" aria-label="Plugin updates available">
-                ${getPluginIcon()}
-                <span class="imberio-pupd-count">${count}</span>
+            <button type="button" id="imberio-plugin-upd-btn" class="imberio-pupd-btn" aria-label="${count} plugin ${count === 1 ? "update" : "updates"} available">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+                <span class="imberio-pupd-dot"></span>
             </button>
         `;
         wrap.querySelector("#imberio-plugin-upd-btn")?.addEventListener("click", (e) => {
