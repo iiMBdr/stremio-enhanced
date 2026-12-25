@@ -169,13 +169,15 @@ function applyNativeWinTitleBarColor(win: BrowserWindow, hexColor = "#19163A", t
         const capRef = toColorRef(hexColor, 0x003A1619);
         const txtRef = toColorRef(textHex, 0x00FFFFFF);
         const ps = [
-            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Dwm { [DllImport(\"dwmapi.dll\")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size); }';",
-            `$h = [IntPtr]::new([Int64]${hwndStr});`,
-            `$c = ${capRef}; $t = ${txtRef};`,
-            "[void][Dwm]::DwmSetWindowAttribute($h, 35, [ref]$c, 4);",
-            "[void][Dwm]::DwmSetWindowAttribute($h, 36, [ref]$t, 4);",
-        ].join(" ");
-        const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps], {
+            'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class Dwm { [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size); }\'',
+            `$h = [IntPtr]::new([Int64]${hwndStr})`,
+            `$c = ${capRef}`,
+            `$t = ${txtRef}`,
+            "[void][Dwm]::DwmSetWindowAttribute($h, 35, [ref]$c, 4)",
+            "[void][Dwm]::DwmSetWindowAttribute($h, 36, [ref]$t, 4)",
+        ].join("\n");
+        const encoded = Buffer.from(ps, "utf16le").toString("base64");
+        const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded], {
             stdio: "ignore",
             windowsHide: true,
         });
