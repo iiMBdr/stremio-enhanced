@@ -1,10 +1,10 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.2.0
+ * @version 3.2.1
  * @author iiMBdr
  * @default true
- * @changelog Add collapsible Deep Watch Insights (peak binge 24h, longest streak, active completion, 6m+ graveyard, top countries/languages) backed by incremental local Trakt history cache, borderless top-right fire streak badge, settings-matched translucent styling, compact Stats layout with Most-Watched Series/Movies tabs, 8-row Networks/Genres, 3-up activity charts, 18 compact Trakt milestones, sleek tier scrollbars, and tooltip cleanup.
+ * @changelog Match top-right watch streak badge color (#636179, white on hover) to native Fullscreen and Watch Party navbar icons.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js
  */
 
@@ -4202,28 +4202,27 @@
                 margin-right: 6px;
                 border: 0;
                 background: transparent;
-                color: rgba(255, 255, 255, 0.92);
+                color: #636179;
                 font-family: inherit;
                 font-size: 13.5px;
-                font-weight: 800;
+                font-weight: 700;
                 font-variant-numeric: tabular-nums;
                 line-height: 1;
                 cursor: pointer;
                 user-select: none;
                 flex: none;
-                transition: transform 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+                transition: transform 0.14s ease, color 0.14s ease;
                 outline: none;
             }
             .tvtc-streak-badge:hover {
-                color: #ffffff;
-                transform: scale(1.07);
+                color: var(--primary-foreground-color, #ffffff);
+                transform: scale(1.06);
             }
             .tvtc-streak-badge svg {
                 width: 20px;
                 height: 20px;
                 display: block;
                 flex: none;
-                filter: drop-shadow(0 0 6px rgba(251, 146, 60, 0.55));
             }
         `;
         document.head.appendChild(st);
@@ -12411,7 +12410,7 @@
 
     // -------------------- Top-Right Navbar Fire Streak Badge --------------------
     const STREAK_BADGE_CLASS = "tvtc-streak-badge";
-    const STREAK_FLAME_SVG = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><defs><linearGradient id="tvtcFlameG" x1="12" y1="2" x2="12" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fde047"/><stop offset="48%" stop-color="#fb923c"/><stop offset="100%" stop-color="#ea580c"/></linearGradient></defs><path fill="url(#tvtcFlameG)" d="M12.7 2.2c.3 2.5-.6 4.4-2.1 5.9-1.1 1.1-2.1 2.2-2.2 3.8-.8-.6-1.3-1.5-1.5-2.6C5 11.1 4 13.4 4 15.6 4 19.6 7.5 22 12 22s8-2.8 8-7.2c0-4.3-2.9-8.8-7.3-12.6zm-.7 16.9c-2 0-3.5-1.3-3.5-3.2 0-1.3.7-2.4 1.8-3.3.2 1.1.9 1.9 1.9 2.2.3-1.4 1.1-2.6 2.1-3.5.9 1.3 1.4 2.8 1.4 4.3 0 2.1-1.6 3.5-3.7 3.5z"/></svg>`;
+    const STREAK_FLAME_SVG = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path fill="currentColor" d="M12.7 2.2c.3 2.5-.6 4.4-2.1 5.9-1.1 1.1-2.1 2.2-2.2 3.8-.8-.6-1.3-1.5-1.5-2.6C5 11.1 4 13.4 4 15.6 4 19.6 7.5 22 12 22s8-2.8 8-7.2c0-4.3-2.9-8.8-7.3-12.6zm-.7 16.9c-2 0-3.5-1.3-3.5-3.2 0-1.3.7-2.4 1.8-3.3.2 1.1.9 1.9 1.9 2.2.3-1.4 1.1-2.6 2.1-3.5.9 1.3 1.4 2.8 1.4 4.3 0 2.1-1.6 3.5-3.7 3.5z"/></svg>`;
     let wasOnPlayerRoute = /^#\/player(\/|$)/i.test(location.hash || "");
     let playerLeaveSyncTimer = null;
 
