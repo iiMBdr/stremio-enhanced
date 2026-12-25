@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.2
+ * @version 1.1.3
  * @author iiMBdr
  * @default false
- * @changelog Fixed Continue Watching list matching Stremio's exact Continue Watching row (no extra finished/old shows) and continuously syncs when Stremio finishes loading the row.
+ * @changelog Fixed Continue Watching row detection using exact leaf-text matching so ONLY your real Continue Watching items appear (never items from Popular/New rows).
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -134,11 +134,23 @@
 
     function findContinueWatchingRow(boardContent) {
         if (!boardContent) return null;
-        const rows = Array.from(boardContent.querySelectorAll('[class*="meta-row-container-"], [class*="row-container-"]'));
-        for (const row of rows) {
-            const titleEl = row.querySelector('[class*="title-container-"], [class*="header-container-"], h2, h3');
-            const txt = (titleEl?.textContent || "").trim().toLowerCase();
-            if (txt.includes("continue watching")) return row;
+        // Find the exact leaf text element that says "Continue watching" (never match an outer wrapper containing other rows!)
+        const candidates = boardContent.querySelectorAll("div, span, h1, h2, h3, p");
+        for (const el of candidates) {
+            if (el.id === HOST_ID || el.closest(`#${HOST_ID}`)) continue;
+            if (el.children.length > 0) continue;
+            const txt = (el.textContent || "").trim();
+            if (!/^continue\s+watching$/i.test(txt)) continue;
+
+            // Climb up to the smallest ancestor that holds Continue Watching cards (and NOT other board rows)
+            let row = el.parentElement;
+            for (let depth = 0; depth < 6 && row && row !== boardContent; depth++, row = row.parentElement) {
+                if (row.parentElement === boardContent) return row;
+                const links = row.querySelectorAll('a[href^="#/detail/"]');
+                if (links.length > 0 && row.parentElement && row.parentElement.children.length > 2) {
+                    return row;
+                }
+            }
         }
         return null;
     }
@@ -235,9 +247,9 @@
         const out = [];
         const seen = new Set();
 
-        // 1. Prefer the exact ordered items currently in Stremio's "Continue watching" row
+        // 1. STRICTLY use the exact ordered items currently in Stremio's own "Continue watching" row
         if (cwRow) {
-            const links = Array.from(cwRow.querySelectorAll('a[href^="#/detail/"], a[href^="#/player/"]'));
+            const links = Array.from(cwRow.querySelectorAll('a[href^="#/detail/"]'));
             for (const a of links) {
                 const href = a.getAttribute("href") || "";
                 const m = href.match(/^#\/detail\/(series|movie)\/([^/?#]+)(?:\/([^/?#]+))?/i);
@@ -252,7 +264,6 @@
                 const domTitle = (titleEl?.textContent || a.getAttribute("title") || "").trim();
 
                 const built = buildItemFromData(id, type, libItem, domTitle, href);
-                // If DOM card shows a progress bar even when library_recent hasn't flushed yet
                 const domProg = a.querySelector('[class*="progress-bar-"] [style*="width"]');
                 if (domProg && !built.isPaused) {
                     const wm = String(domProg.getAttribute("style") || "").match(/width:\s*([\d.]+)%/i);
@@ -263,35 +274,6 @@
                     }
                 }
                 out.push(built);
-                if (out.length >= 10) break;
-            }
-        }
-
-        // 2. Fallback to library_recent ONLY if cwRow doesn't exist in DOM yet (strictly active/unfinished items only)
-        if (!out.length && !cwRow && libMap.size) {
-            const candidates = Array.from(libMap.values())
-                .filter((it) => {
-                    if (!it || it.removed || it.temp) return false;
-                    if (it.type !== "series" && it.type !== "movie") return false;
-                    const st = it.state || {};
-                    const offset = Number(st.timeOffset || 0);
-                    const dur = Number(st.duration || 0);
-                    const finished = dur > 0 && offset / dur >= 0.92;
-                    if (offset > 15000 && !finished) return true;
-                    return false;
-                })
-                .sort((a, b) => {
-                    const ta = new Date(a?.state?.lastWatched || a?._mtime || 0).getTime() || 0;
-                    const tb = new Date(b?.state?.lastWatched || b?._mtime || 0).getTime() || 0;
-                    return tb - ta;
-                })
-                .slice(0, 6);
-
-            for (const it of candidates) {
-                const id = String(it._id);
-                if (seen.has(id)) continue;
-                seen.add(id);
-                out.push(buildItemFromData(id, it.type, it, it.name, ""));
             }
         }
 

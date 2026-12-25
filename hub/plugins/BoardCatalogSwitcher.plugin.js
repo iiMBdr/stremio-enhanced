@@ -1,10 +1,10 @@
 /**
  * @name Board Catalog Switcher
  * @description Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).
- * @version 1.1.2
+ * @version 1.1.3
  * @author iiMBdr
  * @default false
- * @changelog Fixed right-arrow scrolling in New/Featured modes so it scrolls smoothly through all 50 New/Featured posters and never mixes in Popular cards.
+ * @changelog Fixed horizontal scroll container and added working native < > scroll arrows next to See All in New & Featured modes.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js
  */
 
@@ -57,16 +57,61 @@
         st.id = STYLE_ID;
         st.textContent = `
             [data-imberio-bcs-custom="1"] > :not([data-imberio-bcs-clone="1"]),
-            [data-imberio-bcs-orig="1"] {
+            [data-imberio-bcs-orig="1"],
+            [data-imberio-bcs-orig-nav="1"] {
                 display: none !important;
             }
             [data-imberio-bcs-custom="1"] {
+                display: flex !important;
+                flex-direction: row !important;
+                flex-wrap: nowrap !important;
                 overflow-x: auto !important;
+                overflow-y: hidden !important;
                 scroll-behavior: smooth !important;
                 scrollbar-width: none !important;
+                max-width: 100% !important;
             }
             [data-imberio-bcs-custom="1"]::-webkit-scrollbar {
                 display: none !important;
+            }
+            [data-imberio-bcs-custom="1"] > [data-imberio-bcs-clone="1"] {
+                flex: 0 0 auto !important;
+            }
+            .imberio-bcs-scroll-nav {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                margin-right: 10px;
+                flex: none;
+            }
+            .imberio-bcs-scroll-btn {
+                width: 30px;
+                height: 30px;
+                padding: 0;
+                border-radius: 50%;
+                border: 0;
+                background: rgba(255, 255, 255, 0.08);
+                color: rgba(255, 255, 255, 0.82);
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                transition: background 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+                outline: none;
+            }
+            .imberio-bcs-scroll-btn:hover:not(:disabled) {
+                background: rgba(255, 255, 255, 0.18);
+                color: #ffffff;
+            }
+            .imberio-bcs-scroll-btn:disabled {
+                opacity: 0.28;
+                cursor: default;
+            }
+            .imberio-bcs-scroll-btn svg {
+                width: 15px;
+                height: 15px;
+                display: block;
+                pointer-events: none;
             }
             .imberio-bcs-arrows {
                 display: inline-flex;
@@ -278,6 +323,61 @@
         return card;
     }
 
+    function syncCustomScrollArrows(info, isCustomMode) {
+        if (!info || !info.seeAllEl || !info.seeAllEl.parentElement) return;
+        const headerRightParent = info.seeAllEl.parentElement;
+
+        // Find Stremio's native scroll arrow buttons sitting beside See All
+        const nativeNavBtns = Array.from(headerRightParent.children).filter(
+            (el) =>
+                el !== info.seeAllEl &&
+                !el.classList.contains("imberio-bcs-scroll-nav") &&
+                !el.contains(info.titleEl) &&
+                !el.classList.contains("imberio-bcs-arrows") &&
+                Boolean(el.querySelector("svg"))
+        );
+
+        if (!isCustomMode) {
+            nativeNavBtns.forEach((el) => el.removeAttribute("data-imberio-bcs-orig-nav"));
+            info.scrollNavEl?.remove();
+            info.scrollNavEl = null;
+            return;
+        }
+
+        nativeNavBtns.forEach((el) => el.setAttribute("data-imberio-bcs-orig-nav", "1"));
+
+        if (!info.scrollNavEl || !info.scrollNavEl.isConnected) {
+            const nav = document.createElement("span");
+            nav.className = "imberio-bcs-scroll-nav";
+            nav.innerHTML = `
+                <button type="button" class="imberio-bcs-scroll-btn" data-bcs-scroll="-1" aria-label="Scroll left">${CHEV_LEFT}</button>
+                <button type="button" class="imberio-bcs-scroll-btn" data-bcs-scroll="1" aria-label="Scroll right">${CHEV_RIGHT}</button>
+            `;
+            const updateDisabled = () => {
+                const c = info.itemsContainer;
+                const prevBtn = nav.querySelector('[data-bcs-scroll="-1"]');
+                const nextBtn = nav.querySelector('[data-bcs-scroll="1"]');
+                if (prevBtn) prevBtn.disabled = c.scrollLeft <= 4;
+                if (nextBtn) nextBtn.disabled = c.scrollLeft + c.clientWidth >= c.scrollWidth - 8;
+            };
+            nav.querySelectorAll("[data-bcs-scroll]").forEach((btn) => {
+                btn.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const dir = Number(btn.getAttribute("data-bcs-scroll") || 1);
+                    const c = info.itemsContainer;
+                    const step = Math.max(360, Math.round(c.clientWidth * 0.82));
+                    c.scrollBy({ left: dir * step, behavior: "smooth" });
+                    setTimeout(updateDisabled, 350);
+                });
+            });
+            info.itemsContainer.addEventListener("scroll", updateDisabled, { passive: true });
+            info.seeAllEl.insertAdjacentElement("beforebegin", nav);
+            info.scrollNavEl = nav;
+            setTimeout(updateDisabled, 120);
+        }
+    }
+
     async function applyRowMode(type) {
         if (!alive) return;
         const info = attachedRows[type];
@@ -329,6 +429,7 @@
         if (mode.id === "top") {
             container.removeAttribute("data-imberio-bcs-custom");
             origCards.forEach((el) => el.removeAttribute("data-imberio-bcs-orig"));
+            syncCustomScrollArrows(info, false);
             container.scrollLeft = 0;
             return;
         }
@@ -359,6 +460,7 @@
         }
         container.appendChild(frag);
         container.scrollLeft = 0;
+        syncCustomScrollArrows(info, true);
     }
 
     function attachRow(type) {
@@ -384,51 +486,8 @@
             itemsContainer: found.itemsContainer,
             origSeeAllHref: found.seeAllEl ? found.seeAllEl.getAttribute("href") || "" : "",
             controlsEl,
+            scrollNavEl: null,
         };
-
-        // Intercept Stremio's native row pagination/scroll arrows (the > / < buttons next to "See All")
-        // when on New or Featured so they scroll smoothly through our New/Featured cards instead of loading Popular!
-        if (found.rowEl.getAttribute("data-imberio-bcs-nav-bound") !== "1") {
-            found.rowEl.setAttribute("data-imberio-bcs-nav-bound", "1");
-            found.rowEl.addEventListener(
-                "click",
-                (e) => {
-                    if (!alive) return;
-                    const mode = MODES[modeIdx[type]];
-                    if (!mode || mode.id === "top") return;
-                    const target = e.target;
-                    if (!(target instanceof Element)) return;
-                    if (target.closest(".imberio-bcs-arrows") || target.closest('a[href^="#/discover/"]')) return;
-                    if (found.itemsContainer.contains(target)) return;
-
-                    // Any circular/nav arrow button inside the row header (next to See All)
-                    const navBtn = target.closest('button, [role="button"], [tabindex="0"]');
-                    if (!navBtn || !found.rowEl.contains(navBtn) || navBtn.contains(found.titleEl)) return;
-                    if (!navBtn.querySelector("svg")) return;
-
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-
-                    // Detect left vs right arrow by aria-label/title/class or position relative to sibling arrows
-                    const hint = `${navBtn.getAttribute("aria-label") || ""} ${navBtn.getAttribute("title") || ""} ${navBtn.className || ""}`.toLowerCase();
-                    let dir = 1;
-                    if (/\b(prev|left|back)\b/.test(hint)) {
-                        dir = -1;
-                    } else if (/\b(next|right|forward)\b/.test(hint)) {
-                        dir = 1;
-                    } else {
-                        const siblingBtns = Array.from(navBtn.parentElement?.children || []).filter(
-                            (el) => el.matches('button, [role="button"], [tabindex="0"]') && el.querySelector("svg")
-                        );
-                        if (siblingBtns.length >= 2 && siblingBtns[0] === navBtn) dir = -1;
-                    }
-                    const step = Math.max(320, Math.round(found.itemsContainer.clientWidth * 0.82));
-                    found.itemsContainer.scrollBy({ left: dir * step, behavior: "smooth" });
-                },
-                true
-            );
-        }
 
         void applyRowMode(type);
     }
@@ -474,6 +533,7 @@
         (["series", "movie"]).forEach((type) => {
             const info = attachedRows[type];
             if (!info) return;
+            syncCustomScrollArrows(info, false);
             info.controlsEl?.remove();
             if (info.titleEl?.isConnected) {
                 setTitleText(info.titleEl, type === "series" ? "Popular - Series" : "Popular - Movie");
