@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.0.0
+ * @version 1.1.0
  * @author iiMBdr
  * @default false
- * @changelog Initial release: transforms the Home Spotlight into a live Continue Watching showcase with Resume/Watch detection, episode progress bar, Cinemeta logos & artwork, and carousel controls.
+ * @changelog True alpha-masked seamless fade on left, right, and bottom edges (blends cleanly into any Stremio theme), removed the "Continue Watching" pill above the logo, and hid the duplicate Continue Watching row below the Spotlight.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -61,7 +61,8 @@
         const st = document.createElement("style");
         st.id = STYLE_ID;
         st.textContent = `
-            .imberio-cw-native-spot-hidden {
+            .imberio-cw-native-spot-hidden,
+            .imberio-cw-row-hidden {
                 display: none !important;
             }
             #${HOST_ID} {
@@ -70,6 +71,7 @@
                 flex: 0 0 auto;
                 position: relative;
                 z-index: 2;
+                margin-bottom: -18px;
             }
         `;
         document.head.appendChild(st);
@@ -308,12 +310,25 @@
             .hero {
                 position: relative;
                 width: 100%;
-                height: clamp(460px, 56vh, 580px);
+                height: clamp(490px, 60vh, 620px);
                 overflow: hidden;
                 display: flex;
                 align-items: flex-end;
                 user-select: none;
-                background: #0d0b1a;
+                background: transparent;
+            }
+            .bg-stage {
+                position: absolute;
+                inset: 0;
+                pointer-events: none;
+                -webkit-mask-image:
+                    linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, #000 14%, #000 54%, rgba(0, 0, 0, 0.45) 78%, transparent 100%),
+                    linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.45) 6%, #000 20%, #000 84%, rgba(0, 0, 0, 0.5) 94%, transparent 100%);
+                -webkit-mask-composite: source-in;
+                mask-image:
+                    linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, #000 14%, #000 54%, rgba(0, 0, 0, 0.45) 78%, transparent 100%),
+                    linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.45) 6%, #000 20%, #000 84%, rgba(0, 0, 0, 0.5) 94%, transparent 100%);
+                mask-composite: intersect;
             }
             .bg-img {
                 position: absolute;
@@ -333,20 +348,14 @@
             .scrim-left {
                 position: absolute;
                 inset: 0;
-                background: linear-gradient(90deg, rgba(11, 10, 22, 0.96) 0%, rgba(11, 10, 22, 0.78) 34%, rgba(11, 10, 22, 0.22) 66%, transparent 100%);
-                pointer-events: none;
-            }
-            .scrim-bottom {
-                position: absolute;
-                inset: 0;
-                background: linear-gradient(180deg, rgba(11, 10, 22, 0.35) 0%, transparent 28%, rgba(11, 10, 22, 0.55) 72%, rgba(12, 11, 23, 1) 100%);
+                background: radial-gradient(75% 90% at 14% 72%, rgba(10, 9, 20, 0.72) 0%, rgba(10, 9, 20, 0.35) 52%, transparent 82%);
                 pointer-events: none;
             }
             .content {
                 position: relative;
                 z-index: 3;
                 width: 100%;
-                padding: 0 56px 46px;
+                padding: 0 56px 56px;
                 display: flex;
                 align-items: flex-end;
                 justify-content: space-between;
@@ -620,19 +629,17 @@
         shadow.innerHTML = `
             <style>${getShadowStyles()}</style>
             <div class="hero" id="cw-hero">
-                ${bgUrl ? `<img class="bg-img" src="${escapeHtml(bgUrl)}" alt="" />` : ""}
-                <div class="scrim-left"></div>
-                <div class="scrim-bottom"></div>
+                <div class="bg-stage">
+                    ${bgUrl ? `<img class="bg-img" src="${escapeHtml(bgUrl)}" alt="" />` : ""}
+                    <div class="scrim-left"></div>
+                </div>
                 <div class="content">
                     <div class="left">
-                        <div class="kicker-row">
-                            <span class="kicker-pill"><span class="kicker-dot"></span>Continue Watching</span>
-                            ${
-                                epCode
-                                    ? `<span class="kicker-ep">${escapeHtml(epCode)}${epTitle ? ` · ${escapeHtml(epTitle)}` : ""}</span>`
-                                    : ""
-                            }
-                        </div>
+                        ${
+                            epCode
+                                ? `<div class="kicker-row"><span class="kicker-ep">${escapeHtml(epCode)}${epTitle ? ` · ${escapeHtml(epTitle)}` : ""}</span></div>`
+                                : ""
+                        }
                         ${
                             item.logo
                                 ? `<img class="logo" id="cw-logo" src="${escapeHtml(item.logo)}" alt="${escapeHtml(item.name)}" />`
@@ -762,14 +769,16 @@
         const nativeSpot = findNativeSpotlight(boardContent, cwRow);
         const nextItems = collectContinueWatchingItems(boardContent);
 
-        // If user has 0 Continue Watching items, leave Stremio's native Spotlight untouched
+        // If user has 0 Continue Watching items, leave Stremio's native Spotlight & row untouched
         if (!nextItems.length) {
             if (nativeSpot) nativeSpot.classList.remove("imberio-cw-native-spot-hidden");
+            if (cwRow) cwRow.classList.remove("imberio-cw-row-hidden");
             document.getElementById(HOST_ID)?.remove();
             return;
         }
 
         if (nativeSpot) nativeSpot.classList.add("imberio-cw-native-spot-hidden");
+        if (cwRow) cwRow.classList.add("imberio-cw-row-hidden");
 
         let host = document.getElementById(HOST_ID);
         if (!host) {
@@ -843,8 +852,8 @@
         window.removeEventListener("imberio:plugins-changed", onPluginsChanged);
         document.getElementById(HOST_ID)?.remove();
         document.getElementById(STYLE_ID)?.remove();
-        document.querySelectorAll(".imberio-cw-native-spot-hidden").forEach((el) => {
-            el.classList.remove("imberio-cw-native-spot-hidden");
+        document.querySelectorAll(".imberio-cw-native-spot-hidden, .imberio-cw-row-hidden").forEach((el) => {
+            el.classList.remove("imberio-cw-native-spot-hidden", "imberio-cw-row-hidden");
         });
     }
 
