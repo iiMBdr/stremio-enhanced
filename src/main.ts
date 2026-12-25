@@ -195,11 +195,6 @@ async function createWindow() {
         backgroundColor: transparencyEnabled ? "#00000000" : "#0c0b11",
         ...(process.platform === "win32" && !transparencyEnabled ? {
             titleBarStyle: "hidden" as const,
-            titleBarOverlay: {
-                color: "#00000000",
-                symbolColor: "#e2e0f0",
-                height: 32,
-            },
         } : {}),
     });
 
@@ -221,6 +216,18 @@ async function createWindow() {
     }
 
     if (transparencyEnabled || process.platform === "win32") {
+        if (!transparencyEnabled) {
+            mainWindow.on("maximize", () => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED, true);
+                }
+            });
+            mainWindow.on("unmaximize", () => {
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED, false);
+                }
+            });
+        }
         mainWindow.on("enter-full-screen", () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send(IPC_CHANNELS.FULLSCREEN_CHANGED, true);
@@ -428,7 +435,7 @@ app.on("ready", async () => {
     setupMacApplicationMenu();
     pipController.initIPC();
     createWindow();
-    if (transparencyEnabled) initWindowControlsIPC();
+    if (transparencyEnabled || process.platform === "win32") initWindowControlsIPC();
     setupWindowTransparency(transparencyFlagPath);
     gpuController.initIPC(userDataPath);
     externalPlayerController.initIPC();

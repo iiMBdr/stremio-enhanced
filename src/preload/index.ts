@@ -58,6 +58,12 @@ export const stremioEnhancedAPI = {
     captureBackdrop: (): Promise<string> => ipcRenderer.invoke("imberio-capture-backdrop"),
     oauthAuthorize: (opts: { authorizeUrl: string; redirectUri: string; title?: string }): Promise<{ ok: boolean; code?: string; callbackUrl?: string; error?: string; cancelled?: boolean }> =>
         ipcRenderer.invoke(IPC_CHANNELS.OAUTH_AUTHORIZE, opts),
+    windowControls: {
+        minimize: () => ipcRenderer.send(IPC_CHANNELS.MINIMIZE_WINDOW),
+        maximize: () => ipcRenderer.send(IPC_CHANNELS.MAXIMIZE_WINDOW),
+        close: () => ipcRenderer.send(IPC_CHANNELS.CLOSE_WINDOW),
+        isMaximized: () => ipcRenderer.invoke(IPC_CHANNELS.IS_MAXIMIZED) as Promise<boolean>,
+    },
 };
 
 // Patch the history methods to trigger a hashchange event when they are called
