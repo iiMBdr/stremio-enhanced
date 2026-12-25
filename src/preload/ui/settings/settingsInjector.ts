@@ -8,6 +8,7 @@ import ExtractMetaData from "../../../utils/ExtractMetaData";
 import { getDefaultThemeTemplate } from "../../../components/default-theme/defaultTheme";
 import { CHANNEL, STORAGE_KEYS, SELECTORS, FILE_EXTENSIONS } from "../../../constants";
 import {
+    getContentIcon,
     getThemeIcon,
     getPluginIcon,
     getPlayerIcon,
@@ -48,6 +49,7 @@ export function checkSettings() {
     logger.info("Adding 'Enhanced' sections...");
     settingsBuilder.addSection("enhanced", CHANNEL.appName);
     settingsBuilder.addNavGroup(CHANNEL.appName, [
+        { id: "content", label: "Content", icon: getContentIcon(), summary: "Catalogs and stream presets", href: "#/settings/content" },
         { id: "themes", label: "Themes", icon: getThemeIcon(), summary: "Customize the look and feel" },
         { id: "plugins", label: "Plugins", icon: getPluginIcon(), summary: "Manage and browse plugins" },
         { id: "player", label: "Player", icon: getPlayerIcon(), summary: "Thumbnails, chapters, shaders, and playback" },

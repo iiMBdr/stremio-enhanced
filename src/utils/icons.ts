@@ -6,6 +6,11 @@ export function getThemeIcon(): string {
         <path d="${ICONS.THEME}" style="fill: currentcolor;"></path></g></svg>`;
 }
 
+export function getContentIcon(): string {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="icon" style="fill: currentcolor;">
+        <path d="M3 5h18v2H3V5zm0 6h18v2H3v-2zm0 6h12v2H3v-2z"></path></svg>`;
+}
+
 export function getPluginIcon(): string {
     return `<svg icon="addons-outline" class="icon" viewBox="0 0 512 512" style="fill: currentcolor;">
         <path d="${ICONS.PLUGIN}" style="stroke:currentcolor;stroke-linecap:round;stroke-linejoin:round;stroke-width:32;fill: currentColor;"></path></svg>`;

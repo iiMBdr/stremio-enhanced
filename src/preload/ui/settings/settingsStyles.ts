@@ -74,6 +74,241 @@ export const SETTINGS_STYLES = `
     height: 1.25rem;
     flex-shrink: 0;
 }
+/* Hide relocated native Settings items in sidebar & hub (never inside search results) */
+[class*="settings-content-"] > nav a[data-page="content"],
+[class*="settings-content-"] > nav a[data-page="manage-profiles"],
+[class*="settings-content-"] > nav a[data-page="help"],
+[class*="settings-content-"] [class*="hub-"] a[data-page="content"],
+[class*="settings-content-"] [class*="hub-"] a[data-page="manage-profiles"],
+[class*="settings-content-"] [class*="hub-"] a[data-page="help"] {
+    display: none !important;
+}
+[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]):not(:has(a:not([data-page="content"]):not([data-page="manage-profiles"]):not([data-page="help"]))),
+[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not(:has(a:not([data-page="content"]):not([data-page="manage-profiles"]):not([data-page="help"]))),
+[class*="settings-content-"] [class*="hub-"] > div[class*="label-"]:has(+ div[class*="card-"]:not(:has(a:not([data-page="content"]):not([data-page="manage-profiles"]):not([data-page="help"])))) {
+    display: none !important;
+}
+
+/* Account page: embedded Manage Profiles (expanded) & Help and about (collapsed) */
+.enhanced-account-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    margin-top: 0.5rem;
+}
+.enhanced-account-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0 0.15rem;
+}
+.enhanced-account-section-title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--foreground-color-primary, var(--primary-foreground-color, #fff));
+}
+.enhanced-account-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+}
+.enhanced-account-count {
+    font-size: 0.85rem;
+    color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.55));
+}
+.enhanced-account-subhead {
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.55));
+    margin: 0.9rem 0 0.35rem 0.2rem;
+}
+.enhanced-account-card {
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--border-radius, 0.9rem);
+    background: var(--surface-background-color, var(--overlay-color, rgba(255, 255, 255, 0.05)));
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+}
+.enhanced-profiles-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 0.65rem;
+    padding: 0.9rem;
+}
+.enhanced-profile-card {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.65rem 0.8rem;
+    border-radius: 0.75rem;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    color: var(--foreground-color-primary, #fff);
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+    min-width: 0;
+}
+.enhanced-profile-card:hover {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+.enhanced-profile-card.selected {
+    border-color: rgba(123, 91, 245, 0.55);
+    background: rgba(123, 91, 245, 0.12);
+}
+.enhanced-profile-avatar {
+    width: 2.6rem;
+    height: 2.6rem;
+    border-radius: 50%;
+    flex-shrink: 0;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(123, 91, 245, 0.22);
+    color: #fff;
+    font-size: 0.9rem;
+    font-weight: 700;
+}
+.enhanced-profile-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.enhanced-profile-add-icon {
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.85);
+}
+.enhanced-profile-add-icon svg {
+    width: 1.25rem;
+    height: 1.25rem;
+}
+.enhanced-profile-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+    min-width: 0;
+    flex: 1;
+}
+.enhanced-profile-name {
+    font-size: 0.95rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.enhanced-profile-badges {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-wrap: wrap;
+}
+.enhanced-profile-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 0.1rem 0.42rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.82);
+}
+.enhanced-profile-badge.admin {
+    background: rgba(123, 91, 245, 0.25);
+    color: #c4b5fd;
+}
+.enhanced-profile-badge.active {
+    background: rgba(81, 207, 102, 0.2);
+    color: #8ce99a;
+}
+.enhanced-profile-badge.locked svg {
+    width: 0.72rem;
+    height: 0.72rem;
+}
+.enhanced-account-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.95rem 1.2rem;
+}
+.enhanced-account-row + .enhanced-account-row {
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.enhanced-account-row.compact {
+    padding: 0.72rem 1.2rem;
+}
+.enhanced-account-row-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+}
+.enhanced-account-row-label {
+    font-size: 0.96rem;
+    font-weight: 500;
+    color: var(--foreground-color-primary, #fff);
+}
+.enhanced-account-row-desc {
+    font-size: 0.83rem;
+    color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.55));
+}
+.enhanced-account-row-value {
+    font-size: 0.88rem;
+    color: var(--foreground-color-secondary, rgba(255, 255, 255, 0.68));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: nowrap;
+}
+.enhanced-account-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.5rem 1.05rem;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--foreground-color-primary, #fff);
+    font: inherit;
+    font-size: 0.88rem;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.enhanced-account-pill-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+.enhanced-account-pill-btn svg {
+    width: 0.9rem;
+    height: 0.9rem;
+    opacity: 0.8;
+}
+.enhanced-account-help {
+    margin-top: 1.15rem;
+    padding-bottom: 1.5rem;
+}
+.enhanced-account-help-toggle {
+    padding: 0.65rem 0.85rem;
+    border-radius: var(--border-radius, 0.75rem);
+    background: var(--surface-background-color, var(--overlay-color, rgba(255, 255, 255, 0.04)));
+    border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.enhanced-account-help-inner {
+    padding-top: 0.6rem;
+    gap: 0;
+}
+
 .enhanced-nav-toggle {
     display: flex !important;
     align-items: center !important;

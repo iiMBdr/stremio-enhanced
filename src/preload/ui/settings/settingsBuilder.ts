@@ -22,6 +22,7 @@ import { buildGeneralCategoryContent } from "./generalSettings";
 import { buildServerCategoryContent } from "./serverSettings";
 import { buildUpdatesCategoryContent } from "./updatesSettings";
 import { settingsSearch } from "./settingsSearch";
+import { syncAccountPage } from "./accountEnhancements";
 
 const logger = getLogger("SettingsBuilder");
 
@@ -404,6 +405,7 @@ export interface NavItem {
     label: string;
     icon: string;
     summary?: string;
+    href?: string;
 }
 
 // Stremio's class names carry a build hash ("group-d0WuG") that changes with every Stremio Web
@@ -543,10 +545,19 @@ function injectDesktopNav(title: string, items: NavItem[]): boolean {
     for (const item of items) {
         const link = document.createElement("a");
         link.className = itemClass;
-        link.href = `${ENHANCED_ROUTE}/${item.id}`;
+        link.href = item.href ?? `${ENHANCED_ROUTE}/${item.id}`;
         link.setAttribute("data-enhanced-item", item.id);
         link.setAttribute("tabindex", navGroupExpanded ? "0" : "-1");
-        link.innerHTML = item.icon.replace(`class="icon"`, `class="${iconClass}"`);
+        const nativeIcon = item.href
+            ? nav.querySelector<SVGElement>(`a[data-page="${item.id}"] svg`)
+            : null;
+        if (nativeIcon) {
+            const clonedIcon = nativeIcon.cloneNode(true) as SVGElement;
+            if (iconClass) clonedIcon.setAttribute("class", iconClass);
+            link.appendChild(clonedIcon);
+        } else {
+            link.innerHTML = item.icon.replace(`class="icon"`, `class="${iconClass}"`);
+        }
         const text = document.createElement("div");
         text.className = labelClass;
         text.textContent = item.label;
@@ -603,9 +614,18 @@ function injectHubNav(title: string, items: NavItem[]): boolean {
         link.setAttribute("tabindex", navGroupExpanded ? "0" : "-1");
         link.setAttribute("title", item.label);
         link.className = rowClass;
-        link.href = `${ENHANCED_ROUTE}/${item.id}`;
+        link.href = item.href ?? `${ENHANCED_ROUTE}/${item.id}`;
         link.setAttribute("data-enhanced-item", item.id);
-        link.innerHTML = item.icon.replace(`class="icon"`, `class="${iconClass}"`);
+        const nativeIcon = item.href
+            ? hub.querySelector<SVGElement>(`a[data-page="${item.id}"] svg`)
+            : null;
+        if (nativeIcon) {
+            const clonedIcon = nativeIcon.cloneNode(true) as SVGElement;
+            if (iconClass) clonedIcon.setAttribute("class", iconClass);
+            link.appendChild(clonedIcon);
+        } else {
+            link.innerHTML = item.icon.replace(`class="icon"`, `class="${iconClass}"`);
+        }
 
         const text = document.createElement("div");
         text.className = textClass;
@@ -655,6 +675,7 @@ function observeSettingsNav(content: Element): void {
         }
         settingsBuilder.syncNav();
         settingsSearch.sync(observedSettingsContent);
+        syncAccountPage();
     });
     settingsSearch.attach(content);
     navObserver.observe(content, { childList: true, subtree: true });
@@ -753,7 +774,9 @@ export const settingsBuilder = {
      */
     addNavGroup: (title: string, items: NavItem[]): void => {
         navGroupConfig = { title, items };
-        settingsSearch.setNavSummaries(items.map(({ id, label, summary }) => ({ id, label, summary })));
+        settingsSearch.setNavSummaries(
+            items.filter((item) => !item.href).map(({ id, label, summary }) => ({ id, label, summary }))
+        );
         Helpers.waitForElm(SELECTORS.SETTINGS_CONTENT).then((content) => {
             observeSettingsNav(content);
             settingsBuilder.syncNav();
@@ -770,17 +793,19 @@ export const settingsBuilder = {
             const content = document.querySelector(SELECTORS.SETTINGS_CONTENT);
             if (!content) return false;
             const match = location.hash.match(/^#\/settings\/enhanced(?:\/([a-z]+))?/);
-            const current = match ? (match[1] === "marketplace" ? "plugins" : match[1] || "themes") : "";
+            const currentEnhanced = match ? (match[1] === "marketplace" ? "plugins" : match[1] || "themes") : "";
+            const isContentRoute = /^#\/settings\/content(?:[/?]|$)/.test(location.hash);
+            const activeNavId = currentEnhanced || (isContentRoute ? "content" : "");
             if (match?.[1] === "marketplace") location.hash = `${ENHANCED_ROUTE}/plugins`;
             const selected = selectedClass();
 
             content.classList.toggle("enhanced-open", !!match);
             const page = document.getElementById("enhanced");
-            if (page) page.setAttribute("data-show", current);
-            syncListLayoutUI(current);
+            if (page) page.setAttribute("data-show", currentEnhanced);
+            syncListLayoutUI(currentEnhanced);
 
             for (const link of Array.from(document.querySelectorAll(`${SELECTORS.NAV_MENU} [data-enhanced-item]`))) {
-                link.classList.toggle(selected, link.getAttribute("data-enhanced-item") === current);
+                link.classList.toggle(selected, link.getAttribute("data-enhanced-item") === activeNavId);
             }
             // Stremio shows its first page for addresses it doesn't know; unhighlight its item.
             if (match) {
@@ -788,7 +813,8 @@ export const settingsBuilder = {
                     link.classList.remove(selected);
                 }
             }
-            return !!match;
+            syncAccountPage();
+            return !!match || isContentRoute || location.hash.startsWith("#/settings/account");
         };
 
         if (applyRouteState()) {

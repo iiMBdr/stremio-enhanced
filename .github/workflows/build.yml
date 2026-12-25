@@ -100,9 +100,9 @@ jobs:
             "## iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr & iMAboud)"
             ""
             '### Highlights'
-            '- **Collapsible `iMBerio` Settings Menu**: All 7 iMBerio settings sections (`Themes`, `Plugins`, `Player`, `Controller`, `General`, `Streaming Server`, `Client Updates`) now live inside a clean collapsible **iMBerio** menu that always starts collapsed on relaunch.'
-            '- **Fast Atomic Updates**: App updates hot-swap a ~660 KB `app.asar.gz` in seconds and update installed plugins together, automatically falling back to the full installer when Electron/libmpv changes.'
-            '- **Faster CI Releases**: Windows releases build NSIS Setup + delta `app.asar.gz` in ~95 seconds.'
+            '- **Cleaner Settings & Account Pages**: Moved `Content` into the collapsible **iMBerio** menu, embedded **Manage profiles** (expanded) directly below email/Log out in **Account**, and placed **Help and about** (collapsed by default) below Account deletion.'
+            '- **Collapsible `iMBerio` Settings Menu**: All iMBerio settings sections live inside a clean collapsible **iMBerio** menu that always starts collapsed on relaunch.'
+            '- **Fast Atomic Updates**: App updates hot-swap a ~660 KB `app.asar.gz` in under a second (`485ms` verified) and update installed plugins together.'
             ""
             '### Recent Changes'
             $commits
