@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.4
+ * @version 1.1.5
  * @author iiMBdr
  * @default false
- * @changelog Fixed Continue Watching row lookup to stop at the exact Continue Watching row (never climbing into the parent board wrapper or picking up New/Popular series).
+ * @changelog Added a cinematic top & edge vignette over the Spotlight artwork so the top search bar and right-side navbar icons always stay crisp even on bright backgrounds.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -336,11 +336,11 @@
                 inset: 0;
                 pointer-events: none;
                 -webkit-mask-image:
-                    linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, #000 14%, #000 54%, rgba(0, 0, 0, 0.45) 78%, transparent 100%),
+                    linear-gradient(180deg, rgba(0, 0, 0, 0.28) 0%, rgba(0, 0, 0, 0.88) 18%, #000 28%, #000 56%, rgba(0, 0, 0, 0.45) 78%, transparent 100%),
                     linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.45) 6%, #000 20%, #000 84%, rgba(0, 0, 0, 0.5) 94%, transparent 100%);
                 -webkit-mask-composite: source-in;
                 mask-image:
-                    linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, #000 14%, #000 54%, rgba(0, 0, 0, 0.45) 78%, transparent 100%),
+                    linear-gradient(180deg, rgba(0, 0, 0, 0.28) 0%, rgba(0, 0, 0, 0.88) 18%, #000 28%, #000 56%, rgba(0, 0, 0, 0.45) 78%, transparent 100%),
                     linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.45) 6%, #000 20%, #000 84%, rgba(0, 0, 0, 0.5) 94%, transparent 100%);
                 mask-composite: intersect;
             }
@@ -362,7 +362,10 @@
             .scrim-left {
                 position: absolute;
                 inset: 0;
-                background: radial-gradient(75% 90% at 14% 72%, rgba(10, 9, 20, 0.72) 0%, rgba(10, 9, 20, 0.35) 52%, transparent 82%);
+                background:
+                    linear-gradient(180deg, rgba(9, 8, 18, 0.86) 0%, rgba(9, 8, 18, 0.52) 14%, rgba(9, 8, 18, 0.16) 28%, transparent 42%),
+                    radial-gradient(ellipse 88% 82% at 52% 48%, transparent 44%, rgba(9, 8, 18, 0.42) 76%, rgba(9, 8, 18, 0.82) 100%),
+                    radial-gradient(75% 90% at 14% 72%, rgba(10, 9, 20, 0.72) 0%, rgba(10, 9, 20, 0.35) 52%, transparent 82%);
                 pointer-events: none;
             }
             .content {

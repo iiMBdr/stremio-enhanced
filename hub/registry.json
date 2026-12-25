@@ -13,7 +13,7 @@
       "name": "Continue Watching Spotlight",
       "author": "iiMBdr",
       "description": "Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
-      "version": "1.1.4",
+      "version": "1.1.5",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "default": false
