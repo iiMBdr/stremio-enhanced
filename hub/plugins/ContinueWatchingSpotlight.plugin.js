@@ -1,10 +1,10 @@
 /**
  * @name Continue Watching Spotlight
  * @description Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.
- * @version 1.1.1
+ * @version 1.1.2
  * @author iiMBdr
  * @default false
- * @changelog Permanently hides Stremio's native Spotlight (using React-safe & theme-safe data-attribute + structural detection) so Ray Gunn / default Spotlight never appears underneath, even across React re-renders or theme changes.
+ * @changelog Fixed Continue Watching list matching Stremio's exact Continue Watching row (no extra finished/old shows) and continuously syncs when Stremio finishes loading the row.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js
  */
 
@@ -267,25 +267,25 @@
             }
         }
 
-        // 2. Fallback to library_recent if the DOM row hasn't populated yet
-        if (!out.length && libMap.size) {
+        // 2. Fallback to library_recent ONLY if cwRow doesn't exist in DOM yet (strictly active/unfinished items only)
+        if (!out.length && !cwRow && libMap.size) {
             const candidates = Array.from(libMap.values())
                 .filter((it) => {
                     if (!it || it.removed || it.temp) return false;
                     if (it.type !== "series" && it.type !== "movie") return false;
                     const st = it.state || {};
-                    const hasOffset = Number(st.timeOffset || 0) > 15000;
+                    const offset = Number(st.timeOffset || 0);
                     const dur = Number(st.duration || 0);
-                    const finished = dur > 0 && Number(st.timeOffset || 0) / dur >= 0.92;
-                    if (it.type === "movie") return hasOffset && !finished;
-                    return Boolean(st.video_id || hasOffset);
+                    const finished = dur > 0 && offset / dur >= 0.92;
+                    if (offset > 15000 && !finished) return true;
+                    return false;
                 })
                 .sort((a, b) => {
                     const ta = new Date(a?.state?.lastWatched || a?._mtime || 0).getTime() || 0;
                     const tb = new Date(b?.state?.lastWatched || b?._mtime || 0).getTime() || 0;
                     return tb - ta;
                 })
-                .slice(0, 10);
+                .slice(0, 6);
 
             for (const it of candidates) {
                 const id = String(it._id);
@@ -853,9 +853,11 @@
         if (!board) return;
         const host = document.getElementById(HOST_ID);
         const cwRow = findContinueWatchingRow(board);
+        const cwDomCount = cwRow ? cwRow.querySelectorAll('a[href^="#/detail/"]').length : 0;
         const hasUnhiddenNativeSpot = findNativeSpotlights(board, cwRow).some((el) => el.getAttribute("data-imberio-cw-hidden") !== "1");
         const hasUnhiddenCwRow = Boolean(cwRow && items.length > 0 && cwRow.getAttribute("data-imberio-cw-hidden") !== "1");
-        if (!host || host.parentElement !== board || hasUnhiddenNativeSpot || hasUnhiddenCwRow) {
+        const cwListChanged = cwDomCount > 0 && cwDomCount !== items.length;
+        if (!host || host.parentElement !== board || hasUnhiddenNativeSpot || hasUnhiddenCwRow || cwListChanged) {
             scheduleSync();
         }
     });

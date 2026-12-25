@@ -4,7 +4,7 @@
       "name": "Board Catalog Switcher",
       "author": "iiMBdr",
       "description": "Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
       "default": false
@@ -13,7 +13,7 @@
       "name": "Continue Watching Spotlight",
       "author": "iiMBdr",
       "description": "Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/ContinueWatchingSpotlight.plugin.js",
       "default": false

@@ -1,10 +1,10 @@
 /**
  * @name Board Catalog Switcher
  * @description Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).
- * @version 1.1.1
+ * @version 1.1.2
  * @author iiMBdr
  * @default false
- * @changelog Fixed horizontal row container detection using Lowest Common Ancestor of cards[0] & cards[1] so all New/Featured posters replace the full horizontal row and work with Stremio's native right scroll arrow.
+ * @changelog Fixed right-arrow scrolling in New/Featured modes so it scrolls smoothly through all 50 New/Featured posters and never mixes in Popular cards.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js
  */
 
@@ -56,7 +56,16 @@
         const st = document.createElement("style");
         st.id = STYLE_ID;
         st.textContent = `
+            [data-imberio-bcs-custom="1"] > :not([data-imberio-bcs-clone="1"]),
             [data-imberio-bcs-orig="1"] {
+                display: none !important;
+            }
+            [data-imberio-bcs-custom="1"] {
+                overflow-x: auto !important;
+                scroll-behavior: smooth !important;
+                scrollbar-width: none !important;
+            }
+            [data-imberio-bcs-custom="1"]::-webkit-scrollbar {
                 display: none !important;
             }
             .imberio-bcs-arrows {
@@ -199,7 +208,7 @@
             const resp = await fetch(`${CINEMETA_BASE}/catalog/${type}/${encodeURIComponent(modeId)}.json`);
             if (resp.ok) {
                 const data = await resp.json();
-                entry.metas = Array.isArray(data?.metas) ? data.metas.slice(0, 20) : [];
+                entry.metas = Array.isArray(data?.metas) ? data.metas.slice(0, 50) : [];
                 entry.ts = Date.now();
             }
         } catch {}
@@ -318,6 +327,7 @@
 
         // 4. If mode is "Popular" (top), simply reveal Stremio's own untouched original cards!
         if (mode.id === "top") {
+            container.removeAttribute("data-imberio-bcs-custom");
             origCards.forEach((el) => el.removeAttribute("data-imberio-bcs-orig"));
             container.scrollLeft = 0;
             return;
@@ -336,6 +346,7 @@
 
         // Re-clean in case of concurrent call
         container.querySelectorAll('[data-imberio-bcs-clone="1"]').forEach((el) => el.remove());
+        container.setAttribute("data-imberio-bcs-custom", "1");
         const currentOrig = Array.from(container.children).filter((el) => el.getAttribute("data-imberio-bcs-clone") !== "1");
         currentOrig.forEach((el) => el.setAttribute("data-imberio-bcs-orig", "1"));
 
@@ -374,6 +385,50 @@
             origSeeAllHref: found.seeAllEl ? found.seeAllEl.getAttribute("href") || "" : "",
             controlsEl,
         };
+
+        // Intercept Stremio's native row pagination/scroll arrows (the > / < buttons next to "See All")
+        // when on New or Featured so they scroll smoothly through our New/Featured cards instead of loading Popular!
+        if (found.rowEl.getAttribute("data-imberio-bcs-nav-bound") !== "1") {
+            found.rowEl.setAttribute("data-imberio-bcs-nav-bound", "1");
+            found.rowEl.addEventListener(
+                "click",
+                (e) => {
+                    if (!alive) return;
+                    const mode = MODES[modeIdx[type]];
+                    if (!mode || mode.id === "top") return;
+                    const target = e.target;
+                    if (!(target instanceof Element)) return;
+                    if (target.closest(".imberio-bcs-arrows") || target.closest('a[href^="#/discover/"]')) return;
+                    if (found.itemsContainer.contains(target)) return;
+
+                    // Any circular/nav arrow button inside the row header (next to See All)
+                    const navBtn = target.closest('button, [role="button"], [tabindex="0"]');
+                    if (!navBtn || !found.rowEl.contains(navBtn) || navBtn.contains(found.titleEl)) return;
+                    if (!navBtn.querySelector("svg")) return;
+
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+
+                    // Detect left vs right arrow by aria-label/title/class or position relative to sibling arrows
+                    const hint = `${navBtn.getAttribute("aria-label") || ""} ${navBtn.getAttribute("title") || ""} ${navBtn.className || ""}`.toLowerCase();
+                    let dir = 1;
+                    if (/\b(prev|left|back)\b/.test(hint)) {
+                        dir = -1;
+                    } else if (/\b(next|right|forward)\b/.test(hint)) {
+                        dir = 1;
+                    } else {
+                        const siblingBtns = Array.from(navBtn.parentElement?.children || []).filter(
+                            (el) => el.matches('button, [role="button"], [tabindex="0"]') && el.querySelector("svg")
+                        );
+                        if (siblingBtns.length >= 2 && siblingBtns[0] === navBtn) dir = -1;
+                    }
+                    const step = Math.max(320, Math.round(found.itemsContainer.clientWidth * 0.82));
+                    found.itemsContainer.scrollBy({ left: dir * step, behavior: "smooth" });
+                },
+                true
+            );
+        }
 
         void applyRowMode(type);
     }
@@ -429,6 +484,7 @@
                 info.seeAllEl.setAttribute("href", info.origSeeAllHref);
             }
             if (info.itemsContainer?.isConnected) {
+                info.itemsContainer.removeAttribute("data-imberio-bcs-custom");
                 info.itemsContainer.querySelectorAll('[data-imberio-bcs-clone="1"]').forEach((el) => el.remove());
                 info.itemsContainer.querySelectorAll('[data-imberio-bcs-orig="1"]').forEach((el) => el.removeAttribute("data-imberio-bcs-orig"));
             }
