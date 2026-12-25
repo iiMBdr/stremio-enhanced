@@ -78,13 +78,15 @@ export const SETTINGS_STYLES = `
 [class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]) a[href="#/settings/content"],
 [class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]) a[href="#/settings/manage-profiles"],
 [class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]) a[href="#/settings/help"],
+[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]) a[href="#/settings/shortcuts"]:not([data-enhanced-moved="shortcuts"]),
 [class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]) a[href="#/settings/content"],
 [class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]) a[href="#/settings/manage-profiles"],
-[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]) a[href="#/settings/help"] {
+[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]) a[href="#/settings/help"],
+[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]) a[href="#/settings/shortcuts"]:not([data-enhanced-moved="shortcuts"]) {
     display: none !important;
 }
-[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"]))),
-[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"]))),
+[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"]):not([href="#/settings/shortcuts"]))),
+[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"]):not([href="#/settings/shortcuts"]))),
 [class*="settings-content-"] [data-enhanced-hidden-empty="true"] {
     display: none !important;
 }
@@ -93,6 +95,16 @@ export const SETTINGS_STYLES = `
 [class*="settings-content-"] [class*="account-row-"] [class*="caption-"] {
     background: transparent !important;
     background-color: transparent !important;
+    border: 0 !important;
+    border-top: 0 !important;
+    border-bottom: 0 !important;
+    box-shadow: none !important;
+    text-decoration: none !important;
+}
+[class*="settings-content-"] [class*="account-row-"] [class*="title-"]::after,
+[class*="settings-content-"] [class*="account-row-"] [class*="caption-"]::before {
+    display: none !important;
+    content: none !important;
 }
 
 /* Account page: embedded Manage Profiles (expanded) & Help and about (collapsed) */

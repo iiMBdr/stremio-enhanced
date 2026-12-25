@@ -120,3 +120,108 @@ export function addTitleBar(): void {
         ipcRenderer.send(IPC_CHANNELS.MAXIMIZE_WINDOW);
     });
 }
+
+let blendedTitleBarInitialized = false;
+let lastSentTitleBarHex = "";
+
+function rgbStringToHex(raw: string): string | null {
+    const m = raw.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    if (m[4] !== undefined && parseFloat(m[4]) === 0) return null;
+    const toHex = (n: string) => Math.max(0, Math.min(255, parseInt(n, 10) || 0)).toString(16).padStart(2, "0");
+    return `#${toHex(m[1])}${toHex(m[2])}${toHex(m[3])}`;
+}
+
+function sampleAppBackgroundHex(): string {
+    const candidates: Array<Element | null> = [
+        document.querySelector('[class*="main-nav-bars-container-"]'),
+        document.querySelector('[class*="horizontal-nav-bar-container-"]'),
+        document.querySelector('[class*="nav-content-container-"]'),
+        document.body,
+        document.documentElement,
+    ];
+    for (const el of candidates) {
+        if (!el) continue;
+        const hex = rgbStringToHex(getComputedStyle(el).backgroundColor);
+        if (hex) return hex;
+    }
+    return "#0c0b11";
+}
+
+function syncBlendedTitleBarColor(): void {
+    const hex = sampleAppBackgroundHex();
+    const bar = document.getElementById("enhanced-win-titlebar");
+    if (bar) {
+        bar.style.backgroundColor = hex;
+    }
+    if (hex === lastSentTitleBarHex) return;
+    lastSentTitleBarHex = hex;
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const symbolColor = luminance > 0.6 ? "#18181f" : "#d8d6e8";
+    ipcRenderer.send(IPC_CHANNELS.SET_TITLEBAR_COLOR, { color: hex, symbolColor });
+}
+
+export function setupBlendedWindowsTitleBar(): void {
+    if (process.platform !== "win32" || blendedTitleBarInitialized) return;
+    blendedTitleBarInitialized = true;
+
+    ipcRenderer.on(IPC_CHANNELS.FULLSCREEN_CHANGED, (_, isFullscreen: boolean) => {
+        isWindowFullscreen = isFullscreen;
+        document.body?.classList.toggle("is-fullscreen", isFullscreen);
+    });
+
+    if (!document.getElementById("enhanced-win-titlebar-style")) {
+        const style = document.createElement("style");
+        style.id = "enhanced-win-titlebar-style";
+        style.textContent = `
+            #enhanced-win-titlebar {
+                position: fixed;
+                top: 0;
+                left: 0;
+                right: 0;
+                height: 32px;
+                z-index: 9998;
+                background-color: var(--primary-background-color, #0c0b11);
+                -webkit-app-region: drag;
+                pointer-events: auto;
+            }
+            html.enhanced-win-titlebar-active body > #app,
+            html.enhanced-win-titlebar-active body > [class*="router-"] {
+                padding-top: 32px !important;
+                box-sizing: border-box !important;
+            }
+            body.is-fullscreen #enhanced-win-titlebar {
+                display: none !important;
+            }
+            html.enhanced-win-titlebar-active body.is-fullscreen > #app,
+            html.enhanced-win-titlebar-active body.is-fullscreen > [class*="router-"] {
+                padding-top: 0 !important;
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    if (!document.getElementById("enhanced-win-titlebar") && document.body) {
+        const bar = document.createElement("div");
+        bar.id = "enhanced-win-titlebar";
+        document.body.prepend(bar);
+    }
+    document.documentElement.classList.add("enhanced-win-titlebar-active");
+
+    const scheduleSync = () => window.setTimeout(syncBlendedTitleBarColor, 80);
+    scheduleSync();
+    window.setTimeout(syncBlendedTitleBarColor, 600);
+    window.setTimeout(syncBlendedTitleBarColor, 1800);
+
+    const headObserver = new MutationObserver((mutations) => {
+        const themeTouched = mutations.some((m) => {
+            const nodes = [...Array.from(m.addedNodes), ...Array.from(m.removedNodes)];
+            return nodes.some((n) => n instanceof Element && (n.id === "activeTheme" || n.tagName === "LINK" || n.tagName === "STYLE"));
+        });
+        if (themeTouched) scheduleSync();
+    });
+    headObserver.observe(document.head, { childList: true });
+}

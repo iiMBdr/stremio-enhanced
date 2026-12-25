@@ -763,11 +763,35 @@ export const settingsBuilder = {
         const content = document.querySelector(SELECTORS.SETTINGS_CONTENT);
         if (content) {
             observeSettingsNav(content);
+            // Move Shortcuts into Preferences (at the end, below Integrations) in desktop <nav> and Hub
+            const nav = content.querySelector(SELECTORS.NAV_MENU);
+            if (nav) {
+                const prefsGroup = nav.querySelector('a[href="#/settings/integrations"]')?.closest<HTMLElement>('div[class*="group-"]');
+                const origShortcuts = nav.querySelector<HTMLAnchorElement>('a[href="#/settings/shortcuts"]:not([data-enhanced-moved])');
+                if (prefsGroup && origShortcuts && !prefsGroup.querySelector('[data-enhanced-moved="shortcuts"]')) {
+                    const cloned = origShortcuts.cloneNode(true) as HTMLAnchorElement;
+                    cloned.setAttribute("data-enhanced-moved", "shortcuts");
+                    cloned.className = Array.from(origShortcuts.classList).filter((c) => !c.startsWith("selected-")).join(" ");
+                    prefsGroup.appendChild(cloned);
+                }
+            }
+            const hub = content.querySelector(SELECTORS.SETTINGS_HUB);
+            if (hub) {
+                const prefsCard = hub.querySelector('a[href="#/settings/integrations"]')?.closest<HTMLElement>('div[class*="card-"]');
+                const origShortcuts = hub.querySelector<HTMLAnchorElement>('a[href="#/settings/shortcuts"]:not([data-enhanced-moved])');
+                if (prefsCard && origShortcuts && !prefsCard.querySelector('[data-enhanced-moved="shortcuts"]')) {
+                    const cloned = origShortcuts.cloneNode(true) as HTMLAnchorElement;
+                    cloned.setAttribute("data-enhanced-moved", "shortcuts");
+                    cloned.className = Array.from(origShortcuts.classList).filter((c) => !c.startsWith("selected-")).join(" ");
+                    prefsCard.appendChild(cloned);
+                }
+            }
             // Hide any Hub group label whose adjacent card has only relocated/hidden links
-            const hiddenHrefs = new Set(["#/settings/content", "#/settings/manage-profiles", "#/settings/help"]);
+            const hiddenHrefs = new Set(["#/settings/content", "#/settings/manage-profiles", "#/settings/help", "#/settings/shortcuts"]);
             for (const card of Array.from(content.querySelectorAll<HTMLElement>('[class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav])'))) {
-                const links = Array.from(card.querySelectorAll<HTMLAnchorElement>("a[href]"));
-                const allHidden = links.length > 0 && links.every((a) => hiddenHrefs.has(a.getAttribute("href") || ""));
+                const links = Array.from(card.querySelectorAll<HTMLAnchorElement>("a[href]:not([data-enhanced-moved])"));
+                const hasMoved = Boolean(card.querySelector("a[data-enhanced-moved]"));
+                const allHidden = !hasMoved && links.length > 0 && links.every((a) => hiddenHrefs.has(a.getAttribute("href") || ""));
                 const prev = card.previousElementSibling as HTMLElement | null;
                 if (prev && prev.matches('div[class*="label-"]:not([data-enhanced-hub-nav])')) {
                     if (allHidden) {
@@ -814,6 +838,7 @@ export const settingsBuilder = {
             const match = location.hash.match(/^#\/settings\/enhanced(?:\/([a-z]+))?/);
             const currentEnhanced = match ? (match[1] === "marketplace" ? "plugins" : match[1] || "themes") : "";
             const isContentRoute = /^#\/settings\/content(?:[/?]|$)/.test(location.hash);
+            const isShortcutsRoute = /^#\/settings\/shortcuts(?:[/?]|$)/.test(location.hash);
             const activeNavId = currentEnhanced || (isContentRoute ? "content" : "");
             if (match?.[1] === "marketplace") location.hash = `${ENHANCED_ROUTE}/plugins`;
             const selected = selectedClass();
@@ -826,6 +851,9 @@ export const settingsBuilder = {
             for (const link of Array.from(document.querySelectorAll(`${SELECTORS.NAV_MENU} [data-enhanced-item]`))) {
                 link.classList.toggle(selected, link.getAttribute("data-enhanced-item") === activeNavId);
             }
+            for (const link of Array.from(document.querySelectorAll(`${SELECTORS.NAV_MENU} [data-enhanced-moved="shortcuts"]`))) {
+                link.classList.toggle(selected, isShortcutsRoute);
+            }
             // Stremio shows its first page for addresses it doesn't know; unhighlight its item.
             if (match) {
                 for (const link of Array.from(document.querySelectorAll(`${SELECTORS.NAV_MENU} a:not([data-enhanced-item])`))) {
@@ -833,7 +861,7 @@ export const settingsBuilder = {
                 }
             }
             syncAccountPage();
-            return !!match || isContentRoute || location.hash.startsWith("#/settings/account");
+            return !!match || isContentRoute || isShortcutsRoute || location.hash.startsWith("#/settings/account");
         };
 
         if (applyRouteState()) {
