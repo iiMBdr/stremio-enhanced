@@ -193,14 +193,6 @@ async function createWindow() {
         hasShadow: !transparencyEnabled,
         accentColor: false,
         backgroundColor: transparencyEnabled ? "#00000000" : "#0c0b11",
-        ...(process.platform === "win32" && !transparencyEnabled ? {
-            titleBarStyle: "hidden" as const,
-            titleBarOverlay: {
-                color: "#0c0b11",
-                symbolColor: "#d8d6e8",
-                height: 32,
-            },
-        } : {}),
     });
 
     configureWindowFullscreen(mainWindow, { useSimpleFullscreen: useMacSimpleFullscreen });
@@ -218,19 +210,7 @@ async function createWindow() {
 
     if (transparencyEnabled) {
         attachWindowControls(mainWindow);
-    }
 
-    if (transparencyEnabled || process.platform === "win32") {
-        mainWindow.on("enter-full-screen", () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send(IPC_CHANNELS.FULLSCREEN_CHANGED, true);
-            }
-        });
-        mainWindow.on("leave-full-screen", () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send(IPC_CHANNELS.FULLSCREEN_CHANGED, false);
-            }
-        });
         mainWindow.webContents.on('did-finish-load', () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send(IPC_CHANNELS.FULLSCREEN_CHANGED, isWindowFullscreen(mainWindow));
@@ -424,17 +404,6 @@ app.on("ready", async () => {
     trayController.setup(userDataPath, () => mainWindow, () => createWindow());
     ipcMain.on(IPC_CHANNELS.SET_ESC_EXIT_FULLSCREEN, (_, enabled: boolean) => {
         escExitFullscreenEnabled = Boolean(enabled);
-    });
-    ipcMain.on(IPC_CHANNELS.SET_TITLEBAR_COLOR, (_, opts: { color?: string; symbolColor?: string }) => {
-        if (process.platform !== "win32" || transparencyEnabled || !mainWindow || mainWindow.isDestroyed()) return;
-        const color = typeof opts?.color === "string" && /^#[0-9a-f]{6}$/i.test(opts.color) ? opts.color : "#0c0b11";
-        const symbolColor = typeof opts?.symbolColor === "string" && /^#[0-9a-f]{6}$/i.test(opts.symbolColor) ? opts.symbolColor : "#d8d6e8";
-        try {
-            mainWindow.setTitleBarOverlay({ color, symbolColor, height: 32 });
-            mainWindow.setBackgroundColor(color);
-        } catch {
-            // ignore on unsupported OS builds
-        }
     });
     setupMacApplicationMenu();
     pipController.initIPC();

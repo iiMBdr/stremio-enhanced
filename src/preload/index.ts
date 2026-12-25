@@ -12,7 +12,7 @@ import { settingsAPI } from './api/settings';
 
 // controllers
 import { initializeUserSettings, reloadServer, applyUserTheme, loadEnabledPlugins } from "./setup/initialization";
-import { addTitleBar, getTransparencyStatus, setupBlendedWindowsTitleBar } from "./ui/titleBar";
+import { addTitleBar, getTransparencyStatus } from "./ui/titleBar";
 import { checkSettings } from "./ui/settings/settingsInjector";
 import { initUnifiedUpdateLoop } from "./ui/settings/updatesSettings";
 import { checkExternalPlayer, initExternalPlayerSync } from "./ui/externalPlayerInterceptor";
@@ -294,8 +294,6 @@ window.addEventListener("load", () => {
             const root = document.getElementById('app') || document.body;
             observer.observe(root, { childList: true, subtree: true });
             addTitleBar();
-        } else {
-            setupBlendedWindowsTitleBar();
         }
     }).catch(console.error);
 });

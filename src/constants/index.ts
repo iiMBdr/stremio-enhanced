@@ -128,7 +128,6 @@ export const IPC_CHANNELS = {
     EXTERNAL_PLAYER_CLOSED: 'external-player-closed',
     SET_TRANSPARENCY: 'set-transparency',
     GET_TRANSPARENCY_STATUS: 'get-transparency-status',
-    SET_TITLEBAR_COLOR: 'set-titlebar-color',
     SET_AUTOKILL_SERVICE: 'set-autokill-service',
     GET_AUTOKILL_SERVICE_STATUS: 'get-autokill-service-status',
     UPDATE_CHECK_STARTUP: 'update-check-on-startup',
