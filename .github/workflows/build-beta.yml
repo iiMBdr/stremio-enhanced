@@ -1,0 +1,182 @@
+name: Build and Release Windows Beta
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - beta
+    paths:
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'version'
+      - 'copyComponents.js'
+      - 'scripts/bundle-app.js'
+      - 'scripts/build-update-manifest.js'
+      - 'scripts/bundle-libmpv.js'
+      - 'images/icon.*'
+      - '.github/workflows/build-beta.yml'
+
+concurrency:
+  group: build-win-beta-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Beta Installer & Delta
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout beta branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Compute beta version & tag
+        id: meta
+        shell: pwsh
+        run: |
+          $rawVer = (Get-Content version -Raw).Trim()
+          $baseVer = ($rawVer -replace '-.*$', '')
+          if (-not $baseVer) { $baseVer = '2.7.0' }
+          $runNum = $env:GITHUB_RUN_NUMBER
+          $betaVer = "$baseVer-beta.$runNum"
+          $tagName = "v$betaVer"
+          "version=$betaVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "build_number=$runNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Beta release: $tagName"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Cache dependencies, Electron & libmpv
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            node_modules
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+            resources/libmpv
+          key: v4-${{ runner.os }}-x64-deps-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            v4-${{ runner.os }}-x64-deps-
+
+      - name: Install Python (only on cache miss)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install & rebuild native dependencies (only on cache miss)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: |
+          npm install
+          npx @electron/rebuild -f --arch=x64 -o electron-libmpv
+        env:
+          PYTHON: python3
+
+      - name: Generate release notes
+        shell: pwsh
+        run: |
+          git fetch --tags --depth=1 2>$null | Out-Null
+          $prevTag = (git tag -l "v*-beta.*" --sort=-creatordate | Select-Object -First 1)
+          if ($prevTag) {
+            $commits = git log "$prevTag..HEAD" --pretty=format:"- %s (%h)" --no-merges
+          } else {
+            $commits = git log -n 10 --pretty=format:"- %s (%h)" --no-merges
+          }
+          if (-not $commits) {
+            $commits = "- Automated beta build ($($env:GITHUB_SHA.Substring(0, 7)))"
+          }
+          $notesBody = @(
+            "## iMBerio Beta v${{ steps.meta.outputs.version }}"
+            ""
+            "### Changes in this Beta Build"
+            $commits
+          ) -join "`n"
+          Set-Content -Path release-notes.md -Value $notesBody -Encoding utf8
+
+      - name: Typecheck, bundle & copy assets
+        run: npm run dist
+
+      - name: Bundle libmpv (only if missing)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "resources/libmpv/win-x64/libmpv-2.dll")) {
+            node ./scripts/bundle-libmpv.js --platform win --arch x64
+          } else {
+            Write-Host "Using cached libmpv-2.dll"
+          }
+
+      - name: Stamp build metadata & runtime hash
+        run: >
+          node ./scripts/build-update-manifest.js prepare
+          --channel beta
+          --version "${{ steps.meta.outputs.version }}"
+          --tag "${{ steps.meta.outputs.tag }}"
+          --build-number "${{ steps.meta.outputs.build_number }}"
+          --commit-sha "${{ github.sha }}"
+          --platform win
+          --arch x64
+          --sync-pkg
+
+      - name: Build Windows NSIS installer with electron-builder
+        run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Prepare delta asar & update manifest
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          Get-ChildItem "release-builds/*.exe" | ForEach-Object {
+            $safeName = $_.Name -replace ' ', '-'
+            Copy-Item $_.FullName (Join-Path "release-artifacts" $safeName) -Force
+          }
+          node ./scripts/build-update-manifest.js finalize `
+            --unpacked-dir release-builds/win-unpacked `
+            --artifacts-dir release-artifacts `
+            --repo "${{ github.repository }}" `
+            --notes-file release-notes.md
+          Get-ChildItem release-artifacts
+
+      - name: Publish Versioned Beta Pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "iMBerio Beta v${{ steps.meta.outputs.version }}"
+          body_path: release-notes.md
+          prerelease: true
+          make_latest: 'false'
+          files: |
+            release-artifacts/*.exe
+            release-artifacts/*.asar.gz
+            release-artifacts/update-manifest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update beta-latest pointer tag
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f beta-latest "${{ github.sha }}"
+          git push origin refs/tags/beta-latest --force
+
+      - name: Publish atomic beta-latest manifest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: beta-latest
+          name: "iMBerio Beta Channel (Latest: v${{ steps.meta.outputs.version }})"
+          body_path: release-notes.md
+          prerelease: true
+          make_latest: 'false'
+          files: |
+            release-artifacts/update-manifest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

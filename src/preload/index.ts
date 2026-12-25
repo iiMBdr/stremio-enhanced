@@ -14,7 +14,7 @@ import { settingsAPI } from './api/settings';
 import { initializeUserSettings, reloadServer, applyUserTheme, loadEnabledPlugins } from "./setup/initialization";
 import { addTitleBar, getTransparencyStatus } from "./ui/titleBar";
 import { checkSettings } from "./ui/settings/settingsInjector";
-import { checkClientUpdate } from "./ui/settings/updatesSettings";
+import { initUnifiedUpdateLoop } from "./ui/settings/updatesSettings";
 import { checkExternalPlayer, initExternalPlayerSync } from "./ui/externalPlayerInterceptor";
 import { applyThemeAPI } from "./api/applyTheme";
 import { mpvPlayerAPI } from "./api/mpvPlayer";
@@ -56,6 +56,8 @@ export const stremioEnhancedAPI = {
     ...pluginPlayerAPI,
     ...downloadsAPI,
     captureBackdrop: (): Promise<string> => ipcRenderer.invoke("imberio-capture-backdrop"),
+    oauthAuthorize: (opts: { authorizeUrl: string; redirectUri: string; title?: string }): Promise<{ ok: boolean; code?: string; callbackUrl?: string; error?: string; cancelled?: boolean }> =>
+        ipcRenderer.invoke(IPC_CHANNELS.OAUTH_AUTHORIZE, opts),
 };
 
 // Patch the history methods to trigger a hashchange event when they are called
@@ -224,10 +226,8 @@ window.addEventListener("load", () => {
         }
     });
 
-    // Auto update check
-    if (localStorage.getItem(STORAGE_KEYS.CHECK_UPDATES_ON_STARTUP) === "true") {
-        checkClientUpdate(false).catch(console.error);
-    }
+    // Unified auto update check (app + plugins in parallel, startup + periodic + focus)
+    initUnifiedUpdateLoop();
 
     // Always bind external player Discord IPC listeners so runtime Discord RPC toggles
     // work without restart and _externalPlayerActive is always cleared on player close.

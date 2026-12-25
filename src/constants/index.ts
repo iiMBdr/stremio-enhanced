@@ -3,6 +3,10 @@
  * Using constants instead of magic strings improves maintainability
  */
 
+import { CHANNEL } from "./channel";
+
+export { BUILD_META, CHANNEL } from "./channel";
+
 // CSS Selectors used to interact with Stremio's UI
 // Note: These may need updating when Stremio updates their class names
 export const SELECTORS = {
@@ -162,6 +166,11 @@ export const IPC_CHANNELS = {
     SERVER_SKIP_VERSION: 'server-skip-version',
     EXPORT_SETTINGS: 'export-settings',
     IMPORT_SETTINGS: 'import-settings',
+    UPDATE_GET_RUNTIME_INFO: 'update-get-runtime-info',
+    UPDATE_GET_LAST_RESULT: 'update-get-last-result',
+    UPDATE_APPLY: 'update-apply',
+    RELOAD_APP_CLEAN: 'reload-app-clean',
+    OAUTH_AUTHORIZE: 'oauth-authorize',
 } as const;
 
 // File extensions for mods
@@ -176,11 +185,13 @@ export const URLS = {
     STREMIO_WEB: 'https://web.stremio.com/',
     STREMIO_WEB_ADD_ADDON: 'https://web.stremio.com/#/addons?addon=',
     REGISTRY: 'https://raw.githubusercontent.com/REVENGE977/stremio-enhanced-registry/refs/heads/main/registry.json',
-    CUSTOM_HUB_REGISTRY: 'https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/registry.json',
-    CUSTOM_HUB_REPO: 'https://github.com/iiMBdr/stremio-enhanced/tree/main/hub',
-    VERSION_CHECK: 'https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/version',
-    RELEASES_API: 'https://api.github.com/repos/iiMBdr/stremio-enhanced/releases/latest',
-    RELEASES_PAGE: 'https://github.com/iiMBdr/stremio-enhanced/releases/latest',
+    CUSTOM_HUB_REGISTRY: CHANNEL.customHubRegistry,
+    CUSTOM_HUB_REPO: CHANNEL.customHubRepo,
+    VERSION_CHECK: CHANNEL.versionCheck,
+    RELEASES_API: CHANNEL.releasesApi,
+    RELEASES_PAGE: CHANNEL.releasesPage,
+    UPDATE_MANIFEST: CHANNEL.manifestUrl,
+    HUB_COMMITS_API: CHANNEL.commitsApi,
     STREMIO_SERVICE_GITHUB_API: "https://api.github.com/repos/Stremio/stremio-service/releases/latest",
     STREMIO_SERVICE_DOWNLOAD_PAGE: "https://www.stremio.com/download-service"
 } as const;

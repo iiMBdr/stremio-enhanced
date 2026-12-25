@@ -1,8 +1,12 @@
 import { Client as DiscordClient, StatusDisplayType } from '@xhayper/discord-rpc';
 import { getLogger } from '../utils/logger';
-import { ActivityType } from 'discord-api-types/v10';
 import type { SetActivity } from '@xhayper/discord-rpc/dist/structures/ClientUser';
 import { DISCORD } from '../constants';
+
+const ActivityType = {
+    Playing: 0,
+    Watching: 3,
+} as const;
 
 class DiscordPresence {
     private static logger = getLogger("DiscordPresence");

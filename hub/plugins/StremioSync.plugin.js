@@ -2,9 +2,10 @@
  * @name StremioSync
  * @description Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js
- * @version 1.9.0
+ * @version 1.9.1
  * @author LogicalKarma & iiMBdr
  * @default true
+ * @changelog Hide Watch Together on Stremio login screen, detect your Stremio account name instead of Anonymous/Guest, and add a clean Welcome prompt with an unsaved pre-filled username input.
  * @license AGPL-3.0-or-later
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -3474,8 +3475,44 @@
       if (timeline.length > 60) timeline.shift();
       log.debug(...a);
     };
+    function isPlaceholderName(raw) {
+      const s = String(raw || "").trim();
+      if (!s) return true;
+      return /^(anonymous(\s+user)?|guest(-\d+)?|log\s*in|sign\s*in|sign\s*up|account|profile|unknown)$/i.test(s);
+    }
+    function readStremioAccountName() {
+      try {
+        const raw = localStorage.getItem("profile");
+        if (!raw) return null;
+        const p = JSON.parse(raw);
+        const u = p && p.auth && p.auth.user;
+        if (!u) return null;
+        const full = String(u.fullname || "").replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim();
+        if (full && !full.includes("@") && !isPlaceholderName(full)) {
+          return [...full].slice(0, 24).join("").trim();
+        }
+        const email = String(u.email || "").trim();
+        if (email.includes("@")) {
+          const prefix = email.split("@")[0].replace(/[\u0000-\u001f\u007f]/g, "").trim();
+          if (prefix && !isPlaceholderName(prefix)) {
+            return [...prefix].slice(0, 24).join("").trim();
+          }
+        }
+      } catch (e) {
+      }
+      return null;
+    }
+    function suggestedWelcomeName() {
+      const acct = readStremioAccountName();
+      if (acct) return acct;
+      if (settings.profileName && !isPlaceholderName(settings.profileName)) return settings.profileName;
+      return "";
+    }
+    function isNameConfirmed() {
+      return Boolean(settings.nameConfirmed && settings.name && !isPlaceholderName(settings.name));
+    }
     function defaultName() {
-      return settings.profileName || "Guest-" + Math.floor(Math.random() * 9e3 + 1e3);
+      return suggestedWelcomeName() || "Viewer";
     }
     const settings = Object.assign({
       name: "",
@@ -3552,8 +3589,20 @@
       settings.untrusted = 1;
       save();
     }
+    if (isPlaceholderName(settings.profileName)) settings.profileName = "";
+    if (isPlaceholderName(settings.name)) settings.name = "";
     if (settings.nameAuto === void 0) settings.nameAuto = true;
-    if (!settings.name || settings.nameAuto && settings.profileName) settings.name = defaultName();
+    if (settings.nameConfirmed === void 0) {
+      const hasSavedHandle = typeof settings.username === "string" && settings.username.trim().length >= 2;
+      const hasCustomName = !settings.nameAuto && Boolean(settings.name) && !isPlaceholderName(settings.name);
+      settings.nameConfirmed = hasSavedHandle || hasCustomName;
+      if (settings.nameConfirmed && !settings.name && hasSavedHandle) {
+        settings.name = settings.username.trim();
+      }
+    }
+    if (settings.nameConfirmed && settings.nameAuto && settings.profileName && !isPlaceholderName(settings.profileName)) {
+      settings.name = settings.profileName;
+    }
     if (!Array.isArray(settings.servers)) settings.servers = [];
     settings.servers = settings.servers.filter((x) => x && typeof x.addr === "string" && x.addr.trim());
     if (!settings.passwords || typeof settings.passwords !== "object") settings.passwords = {};
@@ -3602,6 +3651,12 @@
     const PROFILE_NAME_SPOTS = '[class*="account-row"] [class*="text-"] > [class*="title-"], [class*="user-info"] [class*="email-label"]';
     const nameSeen = { name: null, at: 0, spot: "", skipped: [] };
     function readProfileName() {
+      const fromProfile = readStremioAccountName();
+      if (fromProfile) {
+        if (fromProfile !== nameSeen.name) note("profile name read from Stremio account:", fromProfile);
+        Object.assign(nameSeen, { name: fromProfile, spot: "profile", at: Date.now(), skipped: [] });
+        return fromProfile;
+      }
       const skipped = [];
       let found = null;
       for (const el of document.querySelectorAll(PROFILE_NAME_SPOTS)) {
@@ -3614,6 +3669,10 @@
         }
         if (t.includes("@")) {
           skipped.push(cls + ": an email");
+          continue;
+        }
+        if (isPlaceholderName(t)) {
+          skipped.push(cls + ": placeholder");
           continue;
         }
         if (readAvatar() === "anonymous") {
@@ -9130,7 +9189,7 @@ ${SERVERS_CSS}
       }
 
       function suggestedUsername() {
-        const base = normalizeUsername(settings.name || settings.profileName || "");
+        const base = normalizeUsername(settings.name || suggestedWelcomeName());
         return base.length >= 2 ? base : "";
       }
 
@@ -9603,6 +9662,8 @@ ${SERVERS_CSS}
         const u = normalizeUsername(raw);
         if (u.length < 2) return { err: "Username must be at least 2 characters (letters, numbers, . _ -)" };
         settings.username = u;
+        if (!settings.name || isPlaceholderName(settings.name)) settings.name = String(raw || u).trim().slice(0, 24);
+        settings.nameConfirmed = true;
         editingUsername = false;
         save();
         publishProfile();
@@ -10487,6 +10548,7 @@ ${SERVERS_CSS}
         myId: () => formatFriendId(myPub),
         myShortId: () => shortId(myPub),
         myUsername: () => normalizeUsername(settings.username),
+        normalizeUsername,
         suggestedUsername,
         isEditingUsername: () => editingUsername || !normalizeUsername(settings.username),
         setUsername,
@@ -10566,7 +10628,30 @@ ${SERVERS_CSS}
       bindGap(el);
       return el;
     }
+    function isOnAuthScreen() {
+      const h = String(location.hash || "").toLowerCase();
+      if (h === "#/intro" || h.startsWith("#/intro/") || h.startsWith("#/intro?")) return true;
+      for (const el of document.querySelectorAll('[class*="intro-container-"], [class*="login-form-"], [class*="credentials-container-"]')) {
+        if (shown(el)) return true;
+      }
+      return false;
+    }
     function syncDock() {
+      if (isOnAuthScreen()) {
+        if (dock) {
+          dock.remove();
+          dock = null;
+        }
+        if (paceEl && paceEl.isConnected) paceEl.remove();
+        if (pill) pill.hidden = true;
+        if (panel && !panel.hidden) {
+          panel.hidden = true;
+          S.open = false;
+        }
+        if (hostEl) hostEl.style.display = "none";
+        return;
+      }
+      if (hostEl && hostEl.style.display === "none") hostEl.style.display = "";
       const t = settings.dock !== "floating" ? dockTarget() : null;
       if (t && t.kind === "player" && dock && dock.parentNode === t.box) {
         if (!paceEl) paceEl = makePaceEl();
@@ -10607,7 +10692,7 @@ ${SERVERS_CSS}
       document.documentElement.appendChild(host);
       root = host.attachShadow({ mode: "open" });
       host.addEventListener("mousedown", (e) => e.stopPropagation());
-      root.innerHTML = `<style>${CSS}</style><div class="pill" id="pill"><span class="dot" id="pdot"></span><span id="plabel">Watch together</span><span class="pace" id="ppace" hidden>0.0s</span></div><div class="panel" id="panel" hidden></div><div class="toasts" id="toasts"></div><div class="fr-popups" id="frPopups"></div><div class="wait" id="wait" role="status" aria-live="polite" hidden></div><div class="cover" id="cover" hidden><div class="cover-card" role="status" aria-live="polite"><div class="cover-spin" aria-hidden="true"></div><div class="cover-title"></div><div class="cover-sub"></div><button class="btn ghost" data-a="showsources">Show sources</button></div></div>`;
+      root.innerHTML = `<style>${CSS}</style><div class="pill" id="pill" hidden><span class="dot" id="pdot"></span><span id="plabel">Watch together</span><span class="pace" id="ppace" hidden>0.0s</span></div><div class="panel" id="panel" hidden></div><div class="toasts" id="toasts"></div><div class="fr-popups" id="frPopups"></div><div class="wait" id="wait" role="status" aria-live="polite" hidden></div><div class="cover" id="cover" hidden><div class="cover-card" role="status" aria-live="polite"><div class="cover-spin" aria-hidden="true"></div><div class="cover-title"></div><div class="cover-sub"></div><button class="btn ghost" data-a="showsources">Show sources</button></div></div>`;
       pill = root.getElementById("pill");
       panel = root.getElementById("panel");
       panel.addEventListener("animationend", (e) => {
@@ -10813,6 +10898,7 @@ ${SERVERS_CSS}
       if (inRoom()) return "room";
       if (S.session && Date.now() - (S.sessionAt || 0) < BUSY_AFTER && lastView.startsWith("idle")) return lastView;
       if (S.session) return "busy";
+      if (!isNameConfirmed()) return "welcome";
       return "idle:" + settings.tab;
     }
     let swapT = 0;
@@ -10839,6 +10925,10 @@ ${SERVERS_CSS}
     }
     function render() {
       if (!uiBuilt) return;
+      if (isOnAuthScreen()) {
+        syncDock();
+        return;
+      }
       if (dock) dock.classList.toggle("active", !!S.open && dock.dataset.kind === "nav");
       syncSpeedButton();
       const dot = root.getElementById("pdot"), label = root.getElementById("plabel");
@@ -11439,6 +11529,27 @@ ${SERVERS_CSS}
       } else if (v === "busy") {
         panel.innerHTML = header("Watch Together") + `<div class="card"><div style="font-weight:700" id="busyText"></div><div class="note" id="busySub"></div></div>
               <button class="btn ghost" data-a="leave">Cancel</button>`;
+      } else if (v === "welcome") {
+        const prefill = suggestedWelcomeName();
+        panel.innerHTML = header("Watch Together") + `
+              <div class="fr-setup" style="margin-top:4px">
+                <div class="fr-setup-title">Welcome to Watch Together</div>
+                <div class="note" style="margin-bottom:10px">Pick your username to get started. Nothing is saved until you confirm.</div>
+                <label style="margin-top:4px">Username</label>
+                <input id="welcomeNameInput" maxlength="24" placeholder="Enter your username" value="${esc(prefill)}" spellcheck="false" autocomplete="off">
+                <button class="btn" style="margin-top:12px" data-a="confirmwelcome">Save &amp; Continue</button>
+              </div>
+              <div id="err"></div>`;
+        const wInput = root.getElementById("welcomeNameInput");
+        if (wInput) {
+          wInput.addEventListener("input", clearError);
+          wInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              const btn2 = panel.querySelector("[data-a=confirmwelcome]");
+              if (btn2) btn2.click();
+            }
+          });
+        }
       } else if (v.startsWith("idle")) {
         const tab = settings.tab === "create" || settings.tab === "friends" ? settings.tab : "join";
         const unread = Friends.unreadCount();
@@ -11488,10 +11599,14 @@ ${SERVERS_CSS}
         const n = root.getElementById("name");
         n.addEventListener("change", () => {
           const typed = n.value.trim();
-          settings.nameAuto = !typed;
-          settings.name = typed || defaultName();
-          if (!typed) n.value = settings.name;
-          save();
+          if (typed && !isPlaceholderName(typed)) {
+            settings.nameAuto = false;
+            settings.nameConfirmed = true;
+            settings.name = typed;
+            save();
+          } else {
+            n.value = settings.name || suggestedWelcomeName();
+          }
         });
         ["invite", "code"].forEach((id) => {
           const el = root.getElementById(id);
@@ -11557,6 +11672,22 @@ ${SERVERS_CSS}
         root.getElementById("busyText").textContent = a && a.joining ? "The host disconnected" : (s.code ? settings.hideCode ? "Joining the room" : "Joining room " + Nostr.showCode(s.code) : "Creating a room") + "…";
         const rb = s.nostr ? relayNow(s) : null;
         root.getElementById("busySub").textContent = a && a.joining ? "You'll join once they're back." : s.nostr ? "via " + (rb.primary ? rb.kind + " " + rb.primary : s.label) : "on " + (s.label || "");
+        return;
+      }
+      if (v === "welcome") {
+        if (S.conn === "error" && S.connMsg) {
+          if (S.errShown !== S.connMsg) {
+            S.errShown = S.connMsg;
+            S.errAt = Date.now();
+          } else if (Date.now() - S.errAt > ERROR_MS) clearError();
+        }
+        const err = root.getElementById("err");
+        if (err) setHTML(err, S.conn === "error" && S.connMsg ? `<div class="banner err-box">${esc(S.connMsg)}</div>` : "");
+        const wInput = root.getElementById("welcomeNameInput");
+        if (wInput && !wInput.value && root.activeElement !== wInput) {
+          const sug = suggestedWelcomeName();
+          if (sug) wInput.value = sug;
+        }
         return;
       }
       if (v.startsWith("idle")) {
@@ -11840,6 +11971,35 @@ ${SERVERS_CSS}
           if (S.room && S.room.media && titlePage(S.room.media.key)) openTitle(S.room.media.key);
           else note("Open room's title: the room has nothing to open");
           break;
+        case "confirmwelcome": {
+          const raw = val("welcomeNameInput");
+          if (!raw || isPlaceholderName(raw)) {
+            S.conn = "error";
+            S.connMsg = "Enter a valid username (at least 2 characters)";
+            render();
+            break;
+          }
+          const norm = Friends.normalizeUsername(raw);
+          if (norm.length < 2) {
+            S.conn = "error";
+            S.connMsg = "Username must be at least 2 characters (letters, numbers, . _ -)";
+            render();
+            break;
+          }
+          settings.name = raw.slice(0, 24);
+          settings.nameAuto = false;
+          settings.nameConfirmed = true;
+          const res = Friends.setUsername(norm);
+          if (res.err) {
+            S.conn = "error";
+            S.connMsg = res.err;
+            render();
+          } else {
+            lastView = "";
+            render();
+          }
+          break;
+        }
         case "saveusername": {
           const u = val("usernameInput");
           const res = Friends.setUsername(u);
@@ -11953,11 +12113,11 @@ ${SERVERS_CSS}
         }
         readDefaultPicture();
         const pn = readProfileName();
-        if (pn && pn !== settings.profileName) {
+        if (pn && !isPlaceholderName(pn) && pn !== settings.profileName) {
           settings.profileName = pn;
           save();
         }
-        if (pn && settings.nameAuto && pn !== settings.name) {
+        if (pn && !isPlaceholderName(pn) && isNameConfirmed() && settings.nameAuto && pn !== settings.name) {
           settings.name = pn;
           save();
           const box = root.getElementById("name");
@@ -11994,7 +12154,11 @@ ${SERVERS_CSS}
         save();
       }
       joinFromLink();
-      window.addEventListener("hashchange", joinFromLink);
+      window.addEventListener("hashchange", () => {
+        syncDock();
+        render();
+        joinFromLink();
+      });
       Friends.start();
       log.info("loaded");
     }

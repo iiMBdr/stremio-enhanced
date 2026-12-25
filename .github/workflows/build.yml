@@ -11,6 +11,11 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'version'
+      - 'copyComponents.js'
+      - 'scripts/bundle-app.js'
+      - 'scripts/build-update-manifest.js'
+      - 'scripts/bundle-libmpv.js'
+      - 'images/icon.*'
       - '.github/workflows/build.yml'
 
 concurrency:
@@ -31,24 +36,39 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Determine Release Tag
+        id: tag
+        shell: pwsh
+        run: |
+          $appVer = (Get-Content version -Raw).Trim() -replace '-.*$', ''
+          if (-not $appVer) { $appVer = '2.7.0' }
+          $tagName = "v$appVer"
+          $existing = (git tag -l $tagName | Out-String).Trim()
+          if ($existing) {
+              $tagName = "v$appVer-r$env:GITHUB_RUN_NUMBER"
+          }
+          "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "build_number=$env:GITHUB_RUN_NUMBER" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Selected release tag: $tagName (v$appVer, build #$env:GITHUB_RUN_NUMBER)"
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '23.x'
+          node-version: '22.x'
 
       - name: Cache dependencies, Electron & libmpv
         id: cache-deps
         uses: actions/cache@v4
         with:
           path: |
-            ~/.npm
             node_modules
             ~/AppData/Local/electron/Cache
             ~/AppData/Local/electron-builder/Cache
             resources/libmpv
-          key: v3-${{ runner.os }}-x64-deps-${{ hashFiles('**/package-lock.json') }}
+          key: v4-${{ runner.os }}-x64-deps-${{ hashFiles('**/package-lock.json') }}
           restore-keys: |
-            v3-${{ runner.os }}-x64-deps-
+            v4-${{ runner.os }}-x64-deps-
 
       - name: Install Python (only on cache miss)
         if: steps.cache-deps.outputs.cache-hit != 'true'
@@ -59,12 +79,38 @@ jobs:
       - name: Install & rebuild native dependencies (only on cache miss)
         if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
-          npm install --no-optional
+          npm install
           npx @electron/rebuild -f --arch=x64 -o electron-libmpv
         env:
           PYTHON: python3
 
-      - name: Build TypeScript & copy assets
+      - name: Generate release notes
+        shell: pwsh
+        run: |
+          $prevTag = (git tag -l "v*" --sort=-creatordate | Where-Object { $_ -notmatch '-beta' -and $_ -ne 'beta-latest' } | Select-Object -First 1)
+          if ($prevTag) {
+            $commits = git log "$prevTag..HEAD" --pretty=format:"- %s (%h)" --no-merges -n 25
+          } else {
+            $commits = git log -n 15 --pretty=format:"- %s (%h)" --no-merges
+          }
+          if (-not $commits) {
+            $commits = "- Automated release build ($($env:GITHUB_SHA.Substring(0, 7)))"
+          }
+          $notesBody = @(
+            "## iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr & iMAboud)"
+            ""
+            '### Highlights'
+            '- **Fast Atomic Updates**: Future app updates hot-swap a ~650 KB `app.asar.gz` in seconds and update installed plugins together, automatically falling back to the full installer when Electron/libmpv changes.'
+            '- **1-Click Trakt Device Sign-In (`TVTime Calendar v3.1.5`)**: Sign in directly with a short code on `trakt.tv/activate` using the approved Production Trakt Client ID, plus encrypted Stremio cloud backup.'
+            '- **New Optional Hub Plugins**: `Board Catalog Switcher` (switch Home rows between New/Popular/Featured) and `Continue Watching Spotlight` (replace the Home hero banner with Continue Watching & live progress).'
+            '- **Smaller & Faster Builds**: Bundled with `esbuild` and trimmed to `en-US` locales (~50 MB lighter install).'
+            ""
+            '### Recent Changes'
+            $commits
+          ) -join "`n"
+          Set-Content -Path release-notes.md -Value $notesBody -Encoding utf8
+
+      - name: Typecheck, bundle & copy assets
         run: npm run dist
 
       - name: Bundle libmpv (only if missing)
@@ -76,67 +122,50 @@ jobs:
             Write-Host "Using cached libmpv-2.dll"
           }
 
-      - name: Build Windows installer with electron-builder
+      - name: Stamp build metadata & runtime hash
+        run: >
+          node ./scripts/build-update-manifest.js prepare
+          --channel stable
+          --version "${{ steps.tag.outputs.version }}"
+          --tag "${{ steps.tag.outputs.tag }}"
+          --build-number "${{ steps.tag.outputs.build_number }}"
+          --commit-sha "${{ github.sha }}"
+          --platform win
+          --arch x64
+          --sync-pkg
+
+      - name: Build Windows installer & portable with electron-builder
         run: npx electron-builder --win --x64 --publish never
 
-      - name: Prepare release files
+      - name: Prepare release files, delta asar & update manifest
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
-          if (Test-Path "release-builds/*.exe") {
-              Copy-Item "release-builds/*.exe" "release-artifacts/"
+          Get-ChildItem "release-builds/*.exe" | ForEach-Object {
+            $safeName = $_.Name -replace ' ', '-'
+            Copy-Item $_.FullName (Join-Path "release-artifacts" $safeName) -Force
           }
           if (Test-Path "release-builds/win-unpacked") {
-              Compress-Archive -Path "release-builds/win-unpacked/*" -DestinationPath "release-artifacts/win-unpacked-x64.zip" -CompressionLevel Fastest -Force
+            Compress-Archive -Path "release-builds/win-unpacked/*" -DestinationPath "release-artifacts/win-unpacked-x64.zip" -CompressionLevel Fastest -Force
           }
+          node ./scripts/build-update-manifest.js finalize `
+            --unpacked-dir release-builds/win-unpacked `
+            --artifacts-dir release-artifacts `
+            --repo "${{ github.repository }}" `
+            --notes-file release-notes.md
           Get-ChildItem release-artifacts
-
-      - name: Determine Release Tag
-        id: tag
-        shell: pwsh
-        run: |
-          $appVer = (Get-Content version -Raw).Trim()
-          $tagName = "v$appVer"
-          $existing = (git tag -l $tagName | Out-String).Trim()
-          if ($existing) {
-              $tagName = "v$appVer-r$env:GITHUB_RUN_NUMBER"
-          }
-          "tag=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Selected release tag: $tagName"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: "iMBerio v${{ steps.tag.outputs.version }}"
-          body: |
-            ## iMBerio v${{ steps.tag.outputs.version }} (by iiMBdr)
-
-            ### App & Plugin Manager
-            - **Top-Bar Update Pill & Drawer**: When a new iMBerio update arrives, a sleek **Update** pill appears next to your Profile button — click it to open a dropdown drawer with **What's New** and an **Update Now** button.
-            - **Background Download & Silent Auto-Restart**: Keep browsing while the update downloads in the background; once finished, iMBerio closes itself, silently installs the update, and reopens automatically (no more "app is still running" warnings).
-            - **Optional `Popup Panels` Plugin**: Standalone popup overlays for **Settings**, **Addons**, and **Plugins** (plus hiding Addons & Settings from the left sidebar) are now an optional Hub plugin (**`Popup Panels`**) — without it, iMBerio uses Stremio's default full-page layout.
-            - **Circular Top-Bar Plugin Update Button & Drawer**: When a plugin update is available, a sleek round puzzle icon with a green count badge appears in the top-right bar next to your Profile (visually distinct from the wide App Update pill) — click it to preview **What's New** and click **Update & Reload** in one click.
-            - **Polished Update Pill & Shadow DOM Drawer**: Fixed hover clipping on the top-bar `Update` pill and rebuilt the update changelog drawer inside an isolated Shadow DOM with clean spacing and padding.
-            - **Unified Spacious Popups (`Plugins`, `Addons`, `Settings`)**: Fixed the split double-card bug in `Settings` & `Addons` popups and unified all three standalone popups to a spacious `84%` layout with a 3-column Plugins grid.
-            - **Manual In-App Plugin Updates**: Click **Refresh** in **Plugins** to check for updates, preview **What's New**, and click **Update & Reload** without closing iMBerio.
-
-            ### TVTime Calendar (`v2.9.9`)
-            - **List Picker Global Search**: Browse your watched titles by default, or search to add **any** unwatched movie or series (via Cinemeta + Trakt search).
-            - **Upcoming View Switcher**: Switch between **`By Episode`** and **`By Show`** (collapsible show cards with dynamic episode/show counters).
-            - **Custom & Tier Lists**: Build `S / A / B / C` Tier Lists or custom named lists with green/purple/red status progress bars and color status filters.
-            - **Reorderable Stats Layout**: Drag & drop or use `Top` / `▲` / `▼` in **Arrange Layout** to customize your Stats page order.
-            - **Show Progress Bars**: 100% completed (green), watching progress (purple), and Dropped (red, synced with Trakt) — with **Season 0 Specials excluded everywhere** and strict real-watch thresholds.
-            - **Trakt Comments**: Default to episode comments when opened from an episode, **Like**, **Reply**, **View Replies**, and **Write Comment** with optional Image/GIF URLs.
-
-            ### StremioSync (`v1.9.0`)
-            - **Custom Profile Photo**: Upload your own profile photo from **Manage Profiles** or **Friends** — replaces your avatar across iMBerio and syncs to friends.
-            - **Real-Time Online / Offline**: Instant presence updates on launch and exit.
-            - **Offline Friend Stats**: Background encrypted snapshot sync so you can view your friends' last-synced Stats & Lists even when they're offline.
-            - **Polished Friends List**: Cleaner cards, removed `Now Watching` clutter, and moved `Remove Friend` safely inside the `⋯` menu.
+          body_path: release-notes.md
+          make_latest: 'true'
           files: |
             release-artifacts/*.exe
             release-artifacts/*.zip
+            release-artifacts/*.asar.gz
+            release-artifacts/update-manifest.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

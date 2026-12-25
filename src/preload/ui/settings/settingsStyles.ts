@@ -74,22 +74,34 @@ export const SETTINGS_STYLES = `
     height: 1.25rem;
     flex-shrink: 0;
 }
-.enhanced-nav-footer-link {
-    display: inline !important;
+.enhanced-nav-footer-stack {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 3px !important;
+    text-transform: none !important;
+    line-height: 1.35 !important;
+}
+.enhanced-nav-footer-link,
+.enhanced-nav-footer-name {
+    display: block !important;
     width: auto !important;
     height: auto !important;
     min-height: 0 !important;
     overflow: visible !important;
     padding: 0 !important;
-    margin: 0 0 0 0.35em !important;
+    margin: 0 !important;
     border: none !important;
     border-radius: 0 !important;
     background: transparent !important;
     color: inherit !important;
     font: inherit;
     letter-spacing: inherit;
-    text-transform: none;
+    text-transform: none !important;
     text-decoration: none;
+    white-space: nowrap !important;
+}
+.enhanced-nav-footer-link {
     cursor: pointer;
     transition: color 0.15s ease;
 }

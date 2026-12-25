@@ -320,24 +320,63 @@ class Helpers {
     }
 
     /**
-     * Compare two semantic version strings
+     * Compare two semantic version strings with full prerelease (-beta.N) and rebuild (-rN) support.
      * @returns true if version1 > version2
      */
     public static isNewerVersion(version1: string, version2: string): boolean {
-        const normalize = (v: string): number[] => 
-            v.replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
-        
-        const v1Parts = normalize(version1);
-        const v2Parts = normalize(version2);
-        const maxLength = Math.max(v1Parts.length, v2Parts.length);
-        
-        for (let i = 0; i < maxLength; i++) {
-            const v1 = v1Parts[i] ?? 0;
-            const v2 = v2Parts[i] ?? 0;
-            if (v1 > v2) return true;
-            if (v1 < v2) return false;
+        const parse = (raw: string) => {
+            const clean = String(raw || '').trim().replace(/^v/i, '');
+            const dashIdx = clean.indexOf('-');
+            const coreStr = dashIdx >= 0 ? clean.slice(0, dashIdx) : clean;
+            const suffix = dashIdx >= 0 ? clean.slice(dashIdx + 1) : '';
+            const core = coreStr.split('.').map(n => parseInt(n, 10) || 0);
+            const rebuildOnlyMatch = suffix.match(/^r(\d+)$/i);
+            if (rebuildOnlyMatch) {
+                return { core, isPrerelease: false, preTokens: [] as string[], rebuild: parseInt(rebuildOnlyMatch[1], 10) || 0 };
+            }
+            const rebuildTailMatch = suffix.match(/^(.*)-r(\d+)$/i);
+            const preStr = rebuildTailMatch ? rebuildTailMatch[1] : suffix;
+            const rebuild = rebuildTailMatch ? (parseInt(rebuildTailMatch[2], 10) || 0) : 0;
+            const preTokens = preStr ? preStr.split(/[.-]/).filter(Boolean) : [];
+            return { core, isPrerelease: preTokens.length > 0, preTokens, rebuild };
+        };
+
+        const a = parse(version1);
+        const b = parse(version2);
+        const maxCore = Math.max(a.core.length, b.core.length);
+        for (let i = 0; i < maxCore; i++) {
+            const av = a.core[i] ?? 0;
+            const bv = b.core[i] ?? 0;
+            if (av !== bv) return av > bv;
         }
-        return false;
+
+        if (a.isPrerelease !== b.isPrerelease) {
+            return !a.isPrerelease;
+        }
+
+        if (a.isPrerelease && b.isPrerelease) {
+            const maxPre = Math.max(a.preTokens.length, b.preTokens.length);
+            for (let i = 0; i < maxPre; i++) {
+                const at = a.preTokens[i];
+                const bt = b.preTokens[i];
+                if (at === undefined) return false;
+                if (bt === undefined) return true;
+                const aNum = /^\d+$/.test(at);
+                const bNum = /^\d+$/.test(bt);
+                if (aNum && bNum) {
+                    const an = parseInt(at, 10);
+                    const bn = parseInt(bt, 10);
+                    if (an !== bn) return an > bn;
+                } else if (aNum !== bNum) {
+                    return !aNum;
+                } else {
+                    const cmp = at.toLowerCase().localeCompare(bt.toLowerCase());
+                    if (cmp !== 0) return cmp > 0;
+                }
+            }
+        }
+
+        return a.rebuild > b.rebuild;
     }
 }
 

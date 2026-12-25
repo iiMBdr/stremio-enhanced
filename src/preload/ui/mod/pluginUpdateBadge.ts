@@ -1,13 +1,11 @@
-import { join } from "path";
-import { shell } from "electron";
-import ModManager from "../../../core/ModManager";
-import Properties from "../../../core/Properties";
-import ExtractMetaData from "../../../utils/ExtractMetaData";
-import { FILE_EXTENSIONS } from "../../../constants";
+import { ipcRenderer, shell } from "electron";
+import ModManager, { BatchPluginUpdateItem } from "../../../core/ModManager";
+import { IPC_CHANNELS } from "../../../constants";
 import { getPluginIcon } from "../../../utils/icons";
 import { getLogger } from "../../../utils/logger";
 import { openPluginsModal } from "./pluginsModal";
 import { isPopupPanelsEnabled } from "./routeModal";
+import { findVisibleNavbarAnchor, isMountedInAnchor, onNavbarChange } from "../updates/navbarAnchor";
 
 const logger = getLogger("PluginUpdateBadge");
 
@@ -15,16 +13,7 @@ const PILL_WRAP_ID = "imberio-plugin-upd-wrap";
 const DRAWER_HOST_ID = "imberio-plugin-upd-drawer-host";
 const STYLE_ID = "imberio-plugin-upd-css";
 
-export interface PendingPluginUpdate {
-    fileName: string;
-    name: string;
-    currentVersion: string;
-    newVersion: string;
-    newContent: string;
-    changelog: string;
-    updateUrl?: string;
-    registryVersion?: string | null;
-}
+export type PendingPluginUpdate = BatchPluginUpdateItem;
 
 interface PluginUpdateBadgeState {
     updates: PendingPluginUpdate[];
@@ -32,6 +21,7 @@ interface PluginUpdateBadgeState {
     checking: boolean;
     updatingFile: string; // "" | "__all__" | fileName
     errorMsg: string;
+    unifiedAppUpdateActive: boolean;
 }
 
 const badgeState: PluginUpdateBadgeState = {
@@ -40,10 +30,73 @@ const badgeState: PluginUpdateBadgeState = {
     checking: false,
     updatingFile: "",
     errorMsg: "",
+    unifiedAppUpdateActive: false,
 };
 
+const updateSubscribers = new Set<(updates: PendingPluginUpdate[]) => void>();
 let listenersBound = false;
-let periodicTimer: ReturnType<typeof setInterval> | null = null;
+let checkInFlight: Promise<PendingPluginUpdate[]> | null = null;
+
+function notifySubscribers(): void {
+    const snapshot = [...badgeState.updates];
+    for (const cb of updateSubscribers) {
+        try {
+            cb(snapshot);
+        } catch {
+            // ignore subscriber error
+        }
+    }
+}
+
+export function onPendingPluginUpdatesChanged(cb: (updates: PendingPluginUpdate[]) => void): () => void {
+    updateSubscribers.add(cb);
+    return () => {
+        updateSubscribers.delete(cb);
+    };
+}
+
+export function getPendingPluginUpdates(): PendingPluginUpdate[] {
+    return [...badgeState.updates];
+}
+
+export function setUnifiedAppUpdateActive(active: boolean): void {
+    if (badgeState.unifiedAppUpdateActive === active) return;
+    badgeState.unifiedAppUpdateActive = active;
+    if (active) badgeState.drawerOpen = false;
+    renderPluginUpdateBadgeUI();
+}
+
+export async function reloadAppClean(): Promise<void> {
+    try {
+        const ok = await ipcRenderer.invoke(IPC_CHANNELS.RELOAD_APP_CLEAN);
+        if (ok) return;
+    } catch {
+        // fallback below
+    }
+    location.reload();
+}
+
+/**
+ * Atomically writes pending plugin updates to disk without triggering a page reload.
+ * Returns human-readable labels for the updated plugins.
+ */
+export function applyPendingPluginUpdatesToDisk(targets?: PendingPluginUpdate[]): string[] {
+    const list = targets ? [...targets] : [...badgeState.updates];
+    if (!list.length) return [];
+    const appliedLabels: string[] = [];
+    const appliedFiles = new Set<string>();
+    for (const item of list) {
+        ModManager.saveModFile(item.fileName, "plugin", item.newContent);
+        appliedFiles.add(item.fileName);
+        appliedLabels.push(`${item.name} v${item.newVersion}`);
+    }
+    badgeState.updates = badgeState.updates.filter((u) => !appliedFiles.has(u.fileName));
+    badgeState.drawerOpen = false;
+    badgeState.updatingFile = "";
+    notifySubscribers();
+    renderPluginUpdateBadgeUI();
+    return appliedLabels;
+}
 
 function escapeHtml(text: string): string {
     return String(text || "")
@@ -390,18 +443,12 @@ function getDrawerShadowStyles(): string {
     `;
 }
 
-function applyPluginUpdates(targets: PendingPluginUpdate[]): void {
-    if (!targets.length) return;
+export async function applyPluginUpdatesAndReload(targets?: PendingPluginUpdate[]): Promise<void> {
+    const list = targets ? [...targets] : [...badgeState.updates];
+    if (!list.length) return;
     try {
-        for (const item of targets) {
-            ModManager.saveModFile(item.fileName, "plugin", item.newContent);
-        }
-        badgeState.drawerOpen = false;
-        badgeState.updates = badgeState.updates.filter((u) => !targets.some((t) => t.fileName === u.fileName));
-        renderPluginUpdateBadgeUI();
-        setTimeout(() => {
-            location.reload();
-        }, 180);
+        applyPendingPluginUpdatesToDisk(list);
+        await reloadAppClean();
     } catch (err) {
         badgeState.updatingFile = "";
         badgeState.errorMsg = (err as Error).message || "Could not apply plugin update";
@@ -414,7 +461,8 @@ export function renderPluginUpdateBadgeUI(): void {
     const existingWrap = document.getElementById(PILL_WRAP_ID);
     const existingDrawer = document.getElementById(DRAWER_HOST_ID);
 
-    if (count === 0) {
+    // Suppress separate circular plugin button when Unified App+Plugins Update pill is active
+    if (count === 0 || badgeState.unifiedAppUpdateActive) {
         existingWrap?.remove();
         existingDrawer?.remove();
         badgeState.drawerOpen = false;
@@ -423,17 +471,15 @@ export function renderPluginUpdateBadgeUI(): void {
 
     ensureBadgeStyles();
 
+    const anchor = findVisibleNavbarAnchor();
     let wrap = existingWrap;
-    if (!wrap || !wrap.isConnected) {
-        const anchor =
-            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"] [class*="buttons-container"]') ||
-            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"] [class*="menu-button-container"]')?.parentElement ||
-            document.querySelector<HTMLElement>('[class*="horizontal-nav-bar"]');
-        if (anchor) {
+    if (anchor) {
+        if (!wrap) {
             wrap = document.createElement("div");
             wrap.id = PILL_WRAP_ID;
             wrap.className = "imberio-pupd-wrap";
-            // Place right after the App Update pill if present, otherwise first on the top-right action bar
+        }
+        if (!isMountedInAnchor(wrap, anchor)) {
             const appPill = anchor.querySelector("#imberio-update-pill-wrap");
             if (appPill && appPill.parentElement === anchor) {
                 appPill.insertAdjacentElement("afterend", wrap);
@@ -558,7 +604,7 @@ export function renderPluginUpdateBadgeUI(): void {
         if (badgeState.updatingFile) return;
         badgeState.updatingFile = "__all__";
         renderPluginUpdateBadgeUI();
-        applyPluginUpdates([...badgeState.updates]);
+        void applyPluginUpdatesAndReload([...badgeState.updates]);
     });
     shadow.querySelectorAll<HTMLElement>("[data-pupd-one]").forEach((btn) => {
         btn.addEventListener("click", (e) => {
@@ -569,7 +615,7 @@ export function renderPluginUpdateBadgeUI(): void {
             if (!hit) return;
             badgeState.updatingFile = hit.fileName;
             renderPluginUpdateBadgeUI();
-            applyPluginUpdates([hit]);
+            void applyPluginUpdatesAndReload([hit]);
         });
     });
     shadow.querySelectorAll<HTMLElement>("[data-pupd-src]").forEach((btn) => {
@@ -585,48 +631,29 @@ export function renderPluginUpdateBadgeUI(): void {
 
 export function setPendingPluginUpdates(updates: PendingPluginUpdate[]): void {
     badgeState.updates = updates;
+    notifySubscribers();
     renderPluginUpdateBadgeUI();
 }
 
-export async function checkInstalledPluginUpdates(): Promise<PendingPluginUpdate[]> {
-    if (badgeState.checking) return badgeState.updates;
+export async function checkInstalledPluginUpdates(forceRefresh = false): Promise<PendingPluginUpdate[]> {
+    if (checkInFlight) return checkInFlight;
     badgeState.checking = true;
-    try {
-        const installedFiles = ModManager.getInstalledPlugins().filter((f) => f.endsWith(FILE_EXTENSIONS.PLUGIN));
-        const results = await Promise.all(
-            installedFiles.map(async (fileName): Promise<PendingPluginUpdate | null> => {
-                try {
-                    const localMeta = ExtractMetaData.extractMetadataFromFile(join(Properties.pluginsPath, fileName));
-                    if (!localMeta) return null;
-                    const u = await ModManager.checkUpdateData(fileName);
-                    if (u?.hasUpdate && u.newMetaData && u.newContent) {
-                        return {
-                            fileName,
-                            name: localMeta.name || u.newMetaData.name || fileName,
-                            currentVersion: localMeta.version || "1.0.0",
-                            newVersion: u.newMetaData.version,
-                            newContent: u.newContent,
-                            changelog: u.changelog || u.newMetaData.changelog || "",
-                            updateUrl: u.updateUrl,
-                            registryVersion: u.registryVersion,
-                        };
-                    }
-                    return null;
-                } catch {
-                    return null;
-                }
-            })
-        );
-        const found = results.filter((x): x is PendingPluginUpdate => Boolean(x));
-        badgeState.updates = found;
-        renderPluginUpdateBadgeUI();
-        return found;
-    } catch (err) {
-        logger.warn(`Plugin update check failed: ${(err as Error).message}`);
-        return badgeState.updates;
-    } finally {
-        badgeState.checking = false;
-    }
+    checkInFlight = (async () => {
+        try {
+            const found = await ModManager.checkAllInstalledPluginUpdates(forceRefresh);
+            badgeState.updates = found;
+            notifySubscribers();
+            renderPluginUpdateBadgeUI();
+            return found;
+        } catch (err) {
+            logger.warn(`Plugin update check failed: ${(err as Error).message}`);
+            return badgeState.updates;
+        } finally {
+            badgeState.checking = false;
+            checkInFlight = null;
+        }
+    })();
+    return checkInFlight;
 }
 
 export function setupPluginUpdateBadge(): void {
@@ -650,26 +677,12 @@ export function setupPluginUpdateBadge(): void {
         }
     });
 
-    const obs = new MutationObserver(() => {
-        if (badgeState.updates.length > 0 && !document.getElementById(PILL_WRAP_ID)?.isConnected) {
+    onNavbarChange(() => {
+        if (badgeState.updates.length === 0 || badgeState.unifiedAppUpdateActive) return;
+        const wrap = document.getElementById(PILL_WRAP_ID);
+        const anchor = findVisibleNavbarAnchor();
+        if (anchor && !isMountedInAnchor(wrap, anchor)) {
             renderPluginUpdateBadgeUI();
         }
     });
-    if (document.body) {
-        obs.observe(document.body, { childList: true, subtree: true });
-    } else {
-        window.addEventListener("DOMContentLoaded", () => {
-            if (document.body) obs.observe(document.body, { childList: true, subtree: true });
-        }, { once: true });
-    }
-
-    // Initial check shortly after boot (non-blocking) + every 15 minutes
-    setTimeout(() => {
-        void checkInstalledPluginUpdates();
-    }, 4000);
-    if (!periodicTimer) {
-        periodicTimer = setInterval(() => {
-            void checkInstalledPluginUpdates();
-        }, 15 * 60 * 1000);
-    }
 }

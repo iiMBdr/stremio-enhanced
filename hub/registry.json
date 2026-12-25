@@ -1,6 +1,24 @@
 {
   "plugins": [
     {
+      "name": "Board Catalog Switcher",
+      "author": "iiMBdr",
+      "description": "Adds native Stremio < > arrows right next to the Home Series & Movie row titles to switch between New, Popular, and Featured using Stremio's own native cards (defaults to New).",
+      "version": "1.1.4",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/BoardCatalogSwitcher.plugin.js",
+      "default": false
+    },
+    {
+      "name": "Continue Watching Spotlight",
+      "author": "iiMBdr",
+      "description": "Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
+      "version": "1.1.4",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/ContinueWatchingSpotlight.plugin.js",
+      "default": false
+    },
+    {
       "name": "Discover Series New",
       "author": "iiMBdr",
       "description": "Opens Stremio Discover directly on Series → New (latest year) instead of Movie → Popular.",
@@ -31,7 +49,7 @@
       "name": "StremioSync",
       "author": "LogicalKarma & iiMBdr",
       "description": "Watch together, find friends, and view their shared TVTime calendars over end-to-end encrypted Nostr messages.",
-      "version": "1.9.0",
+      "version": "1.9.1",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/StremioSync.plugin.js",
       "default": true
@@ -40,7 +58,7 @@
       "name": "TVTime Calendar",
       "author": "iiMBdr",
       "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
-      "version": "3.0.6",
+      "version": "3.1.5",
       "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/main/hub/plugins/TVTimeCalendar.plugin.js",
       "default": true

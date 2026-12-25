@@ -4,7 +4,7 @@ import { settingsBuilder } from "../settings/settingsBuilder";
 import Properties from "../../../core/Properties";
 import helpers from '../../../utils/Helpers';
 import { getLogger } from "../../../utils/logger";
-import { STORAGE_KEYS, SELECTORS, CLASSES, FILE_EXTENSIONS } from "../../../constants";
+import { IPC_CHANNELS, STORAGE_KEYS, SELECTORS, CLASSES, FILE_EXTENSIONS } from "../../../constants";
 import { settingsAPI } from "../../api/settings";
 import { pluginOptionsModal } from "../../../components/plugin-settings-modal/pluginSettingsModal";
 
@@ -108,6 +108,7 @@ export const modController = {
                 shell: window.StremioEnhancedAPI.shell,
                 player: _scopedPlayer,
                 captureBackdrop: window.StremioEnhancedAPI.captureBackdrop,
+                oauthAuthorize: window.StremioEnhancedAPI.oauthAuthorize,
                 showPrompt: (title, message, defaultValue) => window.StremioEnhancedAPI.showPrompt(${pluginBaseJson}, title, message, defaultValue)
             };
 
@@ -403,7 +404,9 @@ export const modController = {
         ModManager.saveModFile(itemFile, type, newContent);
         settingsBuilder.removeItem(itemFile);
         settingsBuilder.addItem(type, itemFile, newMetaData);
-        logger.info(`Update successful for ${itemFile}; reloading UI to apply.`);
-        setTimeout(() => { location.reload(); }, 250);
+        logger.info(`Update successful for ${itemFile}; clean-reloading UI to apply.`);
+        ipcRenderer.invoke(IPC_CHANNELS.RELOAD_APP_CLEAN).catch(() => {
+            location.reload();
+        });
     }
 };

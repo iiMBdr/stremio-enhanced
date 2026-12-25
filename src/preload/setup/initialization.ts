@@ -83,7 +83,7 @@ export function loadEnabledPlugins(): void {
     });
 
     // Install missing @default true plugins on first launch (never silently auto-update installed plugins)
-    void syncHubPlugins();
+    void syncMissingDefaultHubPlugins(true);
     setupAccountMenuPluginsShortcut();
     setupRouteModals();
     setupPluginUpdateBadge();
@@ -181,13 +181,14 @@ function setupAccountMenuPluginsShortcut(): void {
     }
 }
 
-async function syncHubPlugins(): Promise<void> {
+export async function syncMissingDefaultHubPlugins(loadImmediately = true): Promise<string[]> {
+    const installedNames: string[] = [];
     try {
         const hub = await ModManager.fetchCustomHubMods();
         const plugins = Array.isArray(hub.plugins)
             ? (hub.plugins as Array<{ name?: string; version?: string; download?: string; default?: boolean }>)
             : [];
-        if (plugins.length === 0) return;
+        if (plugins.length === 0) return installedNames;
 
         let dismissed: string[] = [];
         try {
@@ -202,13 +203,27 @@ async function syncHubPlugins(): Promise<void> {
             const fileName = Helpers.getFileNameFromUrl(mod.download);
             const installed = ModManager.isPluginInstalled(fileName);
 
-            // Only auto-install missing default plugins on first launch; updates are always manual via Plugins -> Refresh
             if (!installed && mod.default && !dismissed.includes(fileName)) {
                 try {
                     const savedPath = await ModManager.downloadMod(mod.download, "plugin");
                     const savedName = basename(savedPath);
-                    modController.loadPlugin(savedName);
-                    window.dispatchEvent(new Event("stremio-enhanced:hub-plugin-changed"));
+                    if (loadImmediately) {
+                        modController.loadPlugin(savedName);
+                        window.dispatchEvent(new Event("stremio-enhanced:hub-plugin-changed"));
+                    } else {
+                        let enabled: string[] = [];
+                        try {
+                            const rawEnabled = JSON.parse(localStorage.getItem(STORAGE_KEYS.ENABLED_PLUGINS) || "[]");
+                            if (Array.isArray(rawEnabled)) enabled = rawEnabled;
+                        } catch {
+                            enabled = [];
+                        }
+                        if (!enabled.includes(savedName)) {
+                            enabled.push(savedName);
+                            localStorage.setItem(STORAGE_KEYS.ENABLED_PLUGINS, JSON.stringify(enabled));
+                        }
+                    }
+                    installedNames.push(mod.name || savedName);
                     logger.info(`Auto-installed default Hub plugin: ${savedName}`);
                 } catch (err) {
                     logger.warn(`Failed to auto-install default Hub plugin ${fileName}: ${(err as Error).message}`);
@@ -218,4 +233,5 @@ async function syncHubPlugins(): Promise<void> {
     } catch (err) {
         logger.warn(`Hub startup sync skipped: ${(err as Error).message}`);
     }
+    return installedNames;
 }

@@ -6,7 +6,7 @@ import Helpers from "../../../utils/Helpers";
 import logger from "../../../utils/logger";
 import ExtractMetaData from "../../../utils/ExtractMetaData";
 import { getDefaultThemeTemplate } from "../../../components/default-theme/defaultTheme";
-import { STORAGE_KEYS, SELECTORS, FILE_EXTENSIONS } from "../../../constants";
+import { CHANNEL, STORAGE_KEYS, SELECTORS, FILE_EXTENSIONS } from "../../../constants";
 import {
     getThemeIcon,
     getPluginIcon,
@@ -46,8 +46,8 @@ export function checkSettings() {
     const pluginsList = safeList(properties.pluginsPath, FILE_EXTENSIONS.PLUGIN);
 
     logger.info("Adding 'Enhanced' sections...");
-    settingsBuilder.addSection("enhanced", "iMBerio");
-    settingsBuilder.addNavGroup("iMBerio", [
+    settingsBuilder.addSection("enhanced", CHANNEL.appName);
+    settingsBuilder.addNavGroup(CHANNEL.appName, [
         { id: "themes", label: "Themes", icon: getThemeIcon(), summary: "Customize the look and feel" },
         { id: "plugins", label: "Plugins", icon: getPluginIcon(), summary: "Manage and browse plugins" },
         { id: "player", label: "Player", icon: getPlayerIcon(), summary: "Thumbnails, chapters, shaders, and playback" },
