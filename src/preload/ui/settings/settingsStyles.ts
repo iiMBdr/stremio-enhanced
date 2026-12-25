@@ -75,17 +75,17 @@ export const SETTINGS_STYLES = `
     flex-shrink: 0;
 }
 /* Hide relocated native Settings items in sidebar & hub (never inside search results) */
-[class*="settings-content-"] > nav a[data-page="content"],
-[class*="settings-content-"] > nav a[data-page="manage-profiles"],
-[class*="settings-content-"] > nav a[data-page="help"],
-[class*="settings-content-"] [class*="hub-"] a[data-page="content"],
-[class*="settings-content-"] [class*="hub-"] a[data-page="manage-profiles"],
-[class*="settings-content-"] [class*="hub-"] a[data-page="help"] {
+[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]) a[href="#/settings/content"],
+[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]) a[href="#/settings/manage-profiles"],
+[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]) a[href="#/settings/help"],
+[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]) a[href="#/settings/content"],
+[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]) a[href="#/settings/manage-profiles"],
+[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]) a[href="#/settings/help"] {
     display: none !important;
 }
-[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]):not(:has(a:not([data-page="content"]):not([data-page="manage-profiles"]):not([data-page="help"]))),
-[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not(:has(a:not([data-page="content"]):not([data-page="manage-profiles"]):not([data-page="help"]))),
-[class*="settings-content-"] [class*="hub-"] > div[class*="label-"]:has(+ div[class*="card-"]:not(:has(a:not([data-page="content"]):not([data-page="manage-profiles"]):not([data-page="help"])))) {
+[class*="settings-content-"] > nav > div[class*="group-"]:not([data-enhanced-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"]))),
+[class*="settings-content-"] [class*="hub-"] > div[class*="card-"]:not([data-enhanced-hub-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"]))),
+[class*="settings-content-"] [class*="hub-"] > div[class*="label-"]:not([data-enhanced-hub-nav]):has(+ div[class*="card-"]:not([data-enhanced-hub-nav]):not(:has(a:not([href="#/settings/content"]):not([href="#/settings/manage-profiles"]):not([href="#/settings/help"])))) {
     display: none !important;
 }
 

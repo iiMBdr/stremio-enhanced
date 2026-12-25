@@ -33,6 +33,7 @@ let fetchInFlight = false;
 let lastFetchAt = 0;
 let lastRenderedSignature = "";
 let lastAccountPageEl: Element | null = null;
+let syncTimer: number | null = null;
 
 function resolveProfileAvatarUrl(profile: RawUserProfile): string | null {
     if (typeof profile.gravatar === "string" && GRAVATAR_RE.test(profile.gravatar)) {
@@ -54,12 +55,9 @@ async function fetchAccountSnapshot(): Promise<AccountCtxSnapshot | null> {
     try {
         const result = (await Helpers._eval(`(async () => {
             try {
-                const c = window.core && typeof window.core.getState === "function"
-                    ? window.core
-                    : (window.services && window.services.core && window.services.core.transport);
-                if (!c || typeof c.getState !== "function") return null;
-                const ctx = await c.getState("ctx");
-                const ss = await c.getState("streaming_server").catch(() => null);
+                if (typeof core === "undefined" || !core || typeof core.getState !== "function") return null;
+                const ctx = await core.getState("ctx");
+                const ss = await core.getState("streaming_server").catch(() => null);
                 const profile = ctx && ctx.profile ? ctx.profile : null;
                 const user = profile && profile.auth ? profile.auth.user : null;
                 const userProfiles = Array.isArray(ctx && ctx.userProfiles) ? ctx.userProfiles : [];
@@ -86,7 +84,8 @@ async function fetchAccountSnapshot(): Promise<AccountCtxSnapshot | null> {
             } catch {
                 return null;
             }
-        })()`)) as AccountCtxSnapshot | null;
+        })()`, 4000)) as AccountCtxSnapshot | null;
+        if (!result || typeof result !== "object" || !("loggedIn" in result)) return null;
         return result;
     } catch {
         return null;
@@ -168,7 +167,7 @@ function renderProfilesSection(
         item.title = `Edit ${name}`;
 
         const avatarWrap = document.createElement("div");
-        avatarWrap.className = "enhanced-profile-avatar avatar-container-enh";
+        avatarWrap.className = "enhanced-profile-avatar";
         const avatarUrl = resolveProfileAvatarUrl(profile);
         if (avatarUrl) {
             const img = document.createElement("img");
@@ -420,38 +419,68 @@ function renderHelpSection(page: HTMLElement, serverVersion: string | null): voi
     page.appendChild(section);
 }
 
+function cleanupAccountInjections(): void {
+    document.querySelectorAll(`[${PROFILES_ATTR}], [${HELP_ATTR}]`).forEach((el) => el.remove());
+}
+
+function runSyncAccountPage(): void {
+    try {
+        const found = findAccountPage();
+        if (!found) {
+            cleanupAccountInjections();
+            lastAccountPageEl = null;
+            lastRenderedSignature = "";
+            lastFetchAt = 0;
+            helpExpanded = false;
+            return;
+        }
+
+        const { page } = found;
+        if (lastAccountPageEl !== page) {
+            lastAccountPageEl = page;
+            lastRenderedSignature = "";
+            lastFetchAt = 0;
+            helpExpanded = false;
+        }
+
+        renderHelpSection(page, null);
+
+        if (fetchInFlight || Date.now() - lastFetchAt < 1500) return;
+        fetchInFlight = true;
+        lastFetchAt = Date.now();
+        void fetchAccountSnapshot()
+            .then((snapshot) => {
+                if (!snapshot) return;
+                const current = findAccountPage();
+                if (!current || current.page !== page) return;
+                renderProfilesSection(current.page, current.identityGroup, snapshot);
+                renderHelpSection(current.page, snapshot.serverVersion);
+            })
+            .catch(() => {})
+            .finally(() => {
+                fetchInFlight = false;
+            });
+    } catch {
+        // Never disrupt Stremio's native Account page
+    }
+}
+
 export function syncAccountPage(): void {
-    const found = findAccountPage();
-    if (!found) {
+    if (!location.hash.startsWith("#/settings/account")) {
+        if (syncTimer !== null) {
+            window.clearTimeout(syncTimer);
+            syncTimer = null;
+        }
+        cleanupAccountInjections();
         lastAccountPageEl = null;
         lastRenderedSignature = "";
         lastFetchAt = 0;
         helpExpanded = false;
         return;
     }
-
-    const { page } = found;
-    if (lastAccountPageEl !== page) {
-        lastAccountPageEl = page;
-        lastRenderedSignature = "";
-        lastFetchAt = 0;
-        helpExpanded = false;
-    }
-
-    renderHelpSection(page, null);
-
-    if (fetchInFlight || Date.now() - lastFetchAt < 1200) return;
-    fetchInFlight = true;
-    lastFetchAt = Date.now();
-    void fetchAccountSnapshot()
-        .then((snapshot) => {
-            if (!snapshot) return;
-            const current = findAccountPage();
-            if (!current || current.page !== page) return;
-            renderProfilesSection(current.page, current.identityGroup, snapshot);
-            renderHelpSection(current.page, snapshot.serverVersion);
-        })
-        .finally(() => {
-            fetchInFlight = false;
-        });
+    if (syncTimer !== null) return;
+    syncTimer = window.setTimeout(() => {
+        syncTimer = null;
+        runSyncAccountPage();
+    }, 60);
 }

@@ -549,7 +549,7 @@ function injectDesktopNav(title: string, items: NavItem[]): boolean {
         link.setAttribute("data-enhanced-item", item.id);
         link.setAttribute("tabindex", navGroupExpanded ? "0" : "-1");
         const nativeIcon = item.href
-            ? nav.querySelector<SVGElement>(`a[data-page="${item.id}"] svg`)
+            ? nav.querySelector<SVGElement>(`a[href="${item.href}"] svg`)
             : null;
         if (nativeIcon) {
             const clonedIcon = nativeIcon.cloneNode(true) as SVGElement;
@@ -617,7 +617,7 @@ function injectHubNav(title: string, items: NavItem[]): boolean {
         link.href = item.href ?? `${ENHANCED_ROUTE}/${item.id}`;
         link.setAttribute("data-enhanced-item", item.id);
         const nativeIcon = item.href
-            ? hub.querySelector<SVGElement>(`a[data-page="${item.id}"] svg`)
+            ? hub.querySelector<SVGElement>(`a[href="${item.href}"] svg`)
             : null;
         if (nativeIcon) {
             const clonedIcon = nativeIcon.cloneNode(true) as SVGElement;
@@ -666,13 +666,18 @@ function observeSettingsNav(content: Element): void {
     if (observedSettingsContent === content && navObserver) return;
     navObserver?.disconnect();
     observedSettingsContent = content;
-    navObserver = new MutationObserver(() => {
+    navObserver = new MutationObserver((mutations) => {
         if (!observedSettingsContent?.isConnected) {
             navObserver?.disconnect();
             navObserver = null;
             observedSettingsContent = null;
             return;
         }
+        const onlyEnhancedAccount = mutations.every((m) => {
+            const targetEl = m.target instanceof Element ? m.target : m.target.parentElement;
+            return Boolean(targetEl?.closest("[data-enhanced-account-profiles], [data-enhanced-account-help]"));
+        });
+        if (onlyEnhancedAccount) return;
         settingsBuilder.syncNav();
         settingsSearch.sync(observedSettingsContent);
         syncAccountPage();
