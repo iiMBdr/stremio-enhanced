@@ -1,5 +1,5 @@
 import { ipcRenderer } from "electron";
-import { ICONS, IPC_CHANNELS, SELECTORS } from "../../constants";
+import { CHANNEL, ICONS, IPC_CHANNELS, SELECTORS } from "../../constants";
 import { getTitleBarTemplate } from "../../components/title-bar/titleBar";
 import logger from "../../utils/logger";
 
@@ -119,4 +119,77 @@ export function addTitleBar(): void {
         if ((e.target as HTMLElement).closest('.title-bar-buttons')) return;
         ipcRenderer.send(IPC_CHANNELS.MAXIMIZE_WINDOW);
     });
+}
+
+let transparentTitleBarInitialized = false;
+
+export function setupTransparentWindowsTitleBar(): void {
+    if (process.platform !== "win32" || transparentTitleBarInitialized) return;
+    transparentTitleBarInitialized = true;
+
+    const applyFullscreenClass = (fs: boolean) => {
+        isWindowFullscreen = fs;
+        document.documentElement.classList.toggle("is-fullscreen", fs);
+        document.body?.classList.toggle("is-fullscreen", fs);
+    };
+
+    ipcRenderer.on(IPC_CHANNELS.FULLSCREEN_CHANGED, (_, isFullscreen: boolean) => {
+        applyFullscreenClass(Boolean(isFullscreen));
+    });
+
+    if (!document.getElementById("enhanced-win-titlebar-style")) {
+        const style = document.createElement("style");
+        style.id = "enhanced-win-titlebar-style";
+        style.textContent = `
+            html.enhanced-win-titlebar-active:not(.is-fullscreen) {
+                --safe-area-inset-top: 32px !important;
+            }
+            html.enhanced-win-titlebar-active.is-fullscreen {
+                --safe-area-inset-top: 0px !important;
+            }
+            #enhanced-win-titlebar {
+                position: fixed;
+                top: 0;
+                left: 0;
+                right: 0;
+                height: 32px;
+                z-index: 9998;
+                display: flex;
+                align-items: center;
+                padding: 0 140px 0 14px;
+                box-sizing: border-box;
+                background: transparent !important;
+                -webkit-app-region: drag;
+                user-select: none;
+                pointer-events: auto;
+            }
+            #enhanced-win-titlebar-label {
+                font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+                font-size: 12px;
+                font-weight: 500;
+                letter-spacing: 0.01em;
+                color: rgba(255, 255, 255, 0.86);
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                pointer-events: none;
+            }
+            html.is-fullscreen #enhanced-win-titlebar,
+            body.is-fullscreen #enhanced-win-titlebar {
+                display: none !important;
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    if (!document.getElementById("enhanced-win-titlebar") && document.body) {
+        const bar = document.createElement("div");
+        bar.id = "enhanced-win-titlebar";
+        const label = document.createElement("span");
+        label.id = "enhanced-win-titlebar-label";
+        label.textContent = CHANNEL.appName;
+        bar.appendChild(label);
+        document.body.prepend(bar);
+    }
+    document.documentElement.classList.add("enhanced-win-titlebar-active");
 }

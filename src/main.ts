@@ -153,40 +153,6 @@ function setupMacApplicationMenu(): void {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function applyNativeWinTitleBarColor(win: BrowserWindow, hexColor = "#19163A", textHex = "#FFFFFF"): void {
-    if (process.platform !== "win32" || transparencyEnabled || win.isDestroyed()) return;
-    try {
-        const handleBuf = win.getNativeWindowHandle();
-        if (!handleBuf || handleBuf.length < 4) return;
-        const hwndStr = handleBuf.length >= 8
-            ? handleBuf.readBigUInt64LE(0).toString()
-            : String(handleBuf.readUInt32LE(0));
-        const toColorRef = (hex: string, fallback: number): number => {
-            const m = hex.trim().match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
-            if (!m) return fallback;
-            return (parseInt(m[3], 16) << 16) | (parseInt(m[2], 16) << 8) | parseInt(m[1], 16);
-        };
-        const capRef = toColorRef(hexColor, 0x003A1619);
-        const txtRef = toColorRef(textHex, 0x00FFFFFF);
-        const ps = [
-            'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class Dwm { [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size); }\'',
-            `$h = [IntPtr]::new([Int64]${hwndStr})`,
-            `$c = ${capRef}`,
-            `$t = ${txtRef}`,
-            "[void][Dwm]::DwmSetWindowAttribute($h, 35, [ref]$c, 4)",
-            "[void][Dwm]::DwmSetWindowAttribute($h, 36, [ref]$t, 4)",
-        ].join("\n");
-        const encoded = Buffer.from(ps, "utf16le").toString("base64");
-        const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded], {
-            stdio: "ignore",
-            windowsHide: true,
-        });
-        child.on("error", () => {});
-    } catch {
-        // Ignore on unsupported Windows versions
-    }
-}
-
 async function createWindow() {
     const windowState = new WindowStateManager(() => pipController.isPipActive());
     const bounds = windowState.getBounds();
@@ -226,14 +192,15 @@ async function createWindow() {
         transparent: transparencyEnabled,
         hasShadow: !transparencyEnabled,
         accentColor: false,
-        backgroundColor: transparencyEnabled ? "#00000000" : "#19163A",
-    });
-
-    applyNativeWinTitleBarColor(mainWindow, "#19163A", "#FFFFFF");
-    mainWindow.on("show", () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-            applyNativeWinTitleBarColor(mainWindow, "#19163A", "#FFFFFF");
-        }
+        backgroundColor: transparencyEnabled ? "#00000000" : "#0c0b11",
+        ...(process.platform === "win32" && !transparencyEnabled ? {
+            titleBarStyle: "hidden" as const,
+            titleBarOverlay: {
+                color: "#00000000",
+                symbolColor: "#e2e0f0",
+                height: 32,
+            },
+        } : {}),
     });
 
     configureWindowFullscreen(mainWindow, { useSimpleFullscreen: useMacSimpleFullscreen });
@@ -251,7 +218,19 @@ async function createWindow() {
 
     if (transparencyEnabled) {
         attachWindowControls(mainWindow);
+    }
 
+    if (transparencyEnabled || process.platform === "win32") {
+        mainWindow.on("enter-full-screen", () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send(IPC_CHANNELS.FULLSCREEN_CHANGED, true);
+            }
+        });
+        mainWindow.on("leave-full-screen", () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send(IPC_CHANNELS.FULLSCREEN_CHANGED, false);
+            }
+        });
         mainWindow.webContents.on('did-finish-load', () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send(IPC_CHANNELS.FULLSCREEN_CHANGED, isWindowFullscreen(mainWindow));
