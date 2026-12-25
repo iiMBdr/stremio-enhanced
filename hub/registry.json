@@ -1,6 +1,15 @@
 {
   "plugins": [
     {
+      "name": "Board Catalog Switcher",
+      "author": "iiMBdr",
+      "description": "Adds a native Stremio dropdown arrow next to the Home Series & Movie rows so you can switch between New, Popular, and Featured right on the Home screen — defaults to New automatically.",
+      "version": "1.0.0",
+      "repo": "https://github.com/iiMBdr/stremio-enhanced/blob/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
+      "download": "https://raw.githubusercontent.com/iiMBdr/stremio-enhanced/beta/hub/plugins/BoardCatalogSwitcher.plugin.js",
+      "default": false
+    },
+    {
       "name": "Continue Watching Spotlight",
       "author": "iiMBdr",
       "description": "Replaces the Home Spotlight hero banner with your Continue Watching shows & movies, showing a Resume button and live progress bar whenever you are mid-episode or mid-movie.",
