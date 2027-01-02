@@ -103,11 +103,11 @@
       "name": "StremioSync",
       "author": "LogicalKarma & iiMBdr",
       "description": "Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.",
-      "version": "2.3.9",
+      "version": "2.4.0",
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/stremio-sync.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/StremioSync.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js",
-      "sha256": "d8455441afcbc87ad81ba820e70a87c598c6c99d5a40c633595b6211d016ec94",
+      "sha256": "bfa7ca61f91340edca96cbc54d3367cac60435c3d0302f69258d912731db74b9",
       "default": true
     },
     {

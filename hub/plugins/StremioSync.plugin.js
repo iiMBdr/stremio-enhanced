@@ -2,7 +2,7 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.9
+ * @version 2.4.0
  * @author LogicalKarma & iiMBdr
  * @default true
  * @license AGPL-3.0-or-later
@@ -9344,7 +9344,7 @@ ${SERVERS_CSS}
 .fr-row.fr-clean:not(.is-room-row):hover .fr-acts.is-idle-empty,.fr-row.fr-clean:not(.is-room-row):focus-within .fr-acts.is-idle-empty,.fr-row.fr-clean:not(.is-room-row).is-invited .fr-acts.is-idle-empty{margin-left:0}
 .fr-row.fr-clean:not(.is-room-row) .fr-btn.inv-hover{max-width:0;padding-left:0;padding-right:0;opacity:0;overflow:hidden;pointer-events:none;white-space:nowrap;transition:max-width .16s cubic-bezier(.22,1,.36,1),padding .16s cubic-bezier(.22,1,.36,1),opacity .13s ease,margin-left .16s cubic-bezier(.22,1,.36,1),background-color .15s,color .15s}
 .fr-row.fr-clean:not(.is-room-row):hover .fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row):focus-within .fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row).is-invited .fr-btn.inv-hover{max-width:110px;padding-left:14px;padding-right:14px;opacity:1;pointer-events:auto}
-.fr-row.fr-clean:not(.is-room-row):hover .ss-chat-unread-dot+.fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row):focus-within .ss-chat-unread-dot+.fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row).is-invited .ss-chat-unread-dot+.fr-btn.inv-hover{margin-left:8px}
+.fr-row.fr-clean:not(.is-room-row):hover .fr-btn.chat-ic-unread+.fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row):focus-within .fr-btn.chat-ic-unread+.fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row).is-invited .fr-btn.chat-ic-unread+.fr-btn.inv-hover{margin-left:6px}
 @keyframes frDdIn{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
 .fr-dd-pill{position:fixed;z-index:2147483004;width:214px;padding:6px;border-radius:20px;background:#1b1834;border:1px solid rgba(167,139,250,.22);box-shadow:0 18px 44px rgba(0,0,0,.78);display:flex;flex-direction:column;gap:3px;animation:frDdIn 130ms cubic-bezier(.16,1,.3,1)}
 .fr-dd-item{display:flex;align-items:center;gap:9px;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.88);font-size:12px;font-weight:600;cursor:pointer;text-align:left;transition:background-color .13s,color .13s;outline:none}
@@ -9361,10 +9361,10 @@ ${SERVERS_CSS}
 .ss-dd-opt{display:flex;align-items:center;justify-content:space-between;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.84);font-size:12.5px;font-weight:600;text-align:left;cursor:pointer;transition:background-color .13s,color .13s;outline:none}
 .ss-dd-opt:hover{background:rgba(255,255,255,.08);color:#fff}
 .ss-dd-opt.on{background:rgba(123,91,245,.26);color:#ede9fe}
-.fr-row.fr-clean .fr-btn.chat-ic{position:relative;width:28px;height:28px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:rgba(255,255,255,.06);border:1px solid transparent;color:rgba(255,255,255,.72);transition:background-color .15s,color .15s,border-color .15s}
-.fr-row.fr-clean .fr-btn.chat-ic:hover{background:rgba(123,91,245,.24);border-color:rgba(167,139,250,.45);color:#fff;opacity:1}
-.fr-row.fr-clean .fr-btn.chat-ic svg{width:14px;height:14px;display:block;pointer-events:none}
-.fr-chat-dot{position:absolute;top:-1px;right:-1px;width:8px;height:8px;border-radius:50%;background:var(--ss-accent,#7b5bf5);box-shadow:0 0 0 2px var(--ss-modal,#141320)}
+.fr-row.fr-clean .fr-btn.chat-ic-unread{position:relative;width:28px;height:28px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:rgba(123,91,245,.14);border:1px solid rgba(167,139,250,.28);color:#e2d9ff;transition:background-color .14s,border-color .14s,color .14s}
+.fr-row.fr-clean .fr-btn.chat-ic-unread:hover{background:rgba(123,91,245,.34);border-color:rgba(196,181,253,.65);color:#fff;opacity:1}
+.fr-row.fr-clean .fr-btn.chat-ic-unread svg{width:14px;height:14px;display:block;pointer-events:none}
+.fr-chat-dot{position:absolute;top:-1px;right:-1px;width:8px;height:8px;border-radius:50%;background:#8b5cf6;box-shadow:0 0 0 2px var(--ss-modal,#141320),0 0 8px rgba(139,92,246,.85);pointer-events:none}
 /* 1B Stacked Dual Party Tab */
 .ss-party-card{padding:13px;border-radius:16px;background:linear-gradient(135deg,rgba(123,91,245,.16),rgba(123,91,245,.05));border:1px solid rgba(167,139,250,.28)}
 .ss-party-card-hd{font-size:13px;font-weight:800;color:#fff;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between}
@@ -12310,6 +12310,7 @@ ${SERVERS_CSS}
         }
 
         if (accepted.length) {
+          const CHAT_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
           const renderRow = (f) => {
             const st = statusOf(f.pub);
             const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
@@ -12318,17 +12319,19 @@ ${SERVERS_CSS}
             const invCls = recentlyInvited ? " ok" : (!st.online && !compactForRoom ? " off-inv" : "");
             const unreadDm = unreadChatFor(f.pub);
             const watchCard = st.online && st.watching ? friendWatchCardHTML(st) : "";
-            const rowAction = compactForRoom ? "friendcalendar" : "openchat";
-            const rowAria = compactForRoom ? `View ${displayLabel(f)} profile` : `Chat with ${displayLabel(f)}`;
-            const rowTitle = compactForRoom ? "" : ` title="Click to chat · Right-click for options"`;
+            const rowAria = `View ${displayLabel(f)} profile`;
+            const rowTitle = compactForRoom ? "" : ` title="Click for profile · Middle-click to chat · Right-click for options"`;
             const actsCls = compactForRoom ? "fr-acts" : `fr-acts${unreadDm > 0 ? "" : " is-idle-empty"}`;
+            const unreadBtn = !compactForRoom && unreadDm > 0
+              ? `<button type="button" class="fr-btn chat-ic-unread" data-a="openchat" data-pub="${esc(f.pub)}" title="${unreadDm} unread message${unreadDm > 1 ? "s" : ""} — click to chat" aria-label="Chat with ${esc(displayLabel(f))} (${unreadDm} unread)">${CHAT_IC}<span class="fr-chat-dot"></span></button>`
+              : "";
             return `<div class="fr-row fr-clean${compactForRoom ? " is-room-row" : ""}${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}${recentlyInvited ? " is-invited" : ""}${watchCard ? " has-watch" : ""}"${compactForRoom ? "" : ` data-friend-pub="${esc(f.pub)}"`}>
               <div class="fr-row-top">
-                <button type="button" class="fr-prof-hit" data-a="${rowAction}" data-pub="${esc(f.pub)}" aria-label="${esc(rowAria)}"${rowTitle}>
+                <button type="button" class="fr-prof-hit" data-a="friendcalendar" data-pub="${esc(f.pub)}" aria-label="${esc(rowAria)}"${rowTitle}>
                   <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st ${st.watching ? "watch" : "on"}"></span>` : ""}</span>
                   <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${esc(topSub)}</div></span>
                 </button>
-                <div class="${actsCls}">${!compactForRoom && unreadDm > 0 ? `<span class="ss-chat-unread-dot" title="${unreadDm} unread message${unreadDm > 1 ? "s" : ""}"></span>` : ""}<button class="fr-btn${compactForRoom ? "" : " inv-hover"}${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button></div>
+                <div class="${actsCls}">${unreadBtn}<button class="fr-btn${compactForRoom ? "" : " inv-hover"}${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button></div>
               </div>
               ${watchCard}
             </div>`;
@@ -14840,6 +14843,22 @@ ${SERVERS_CSS}
       })).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
       refreshAvatarUI();
       root.addEventListener("click", onClick);
+      root.addEventListener("mousedown", (e) => {
+        if (e.button !== 1) return;
+        const row = e.target && e.target.closest ? e.target.closest(".fr-row.fr-clean[data-friend-pub]") : null;
+        if (row && !e.target.closest(".fr-watch-card")) {
+          e.preventDefault();
+        }
+      });
+      root.addEventListener("auxclick", (e) => {
+        if (e.button !== 1) return;
+        const row = e.target && e.target.closest ? e.target.closest(".fr-row.fr-clean[data-friend-pub]") : null;
+        if (!row || e.target.closest(".fr-watch-card")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        Friends.closeFriendMenu(true);
+        if (row.dataset.friendPub) Friends.openChatWith(row.dataset.friendPub);
+      });
       root.addEventListener("contextmenu", (e) => {
         const row = e.target && e.target.closest ? e.target.closest(".fr-row.fr-clean[data-friend-pub]") : null;
         if (!row) {
