@@ -854,31 +854,6 @@ function getUpdateDrawerShadowStyles(): string {
             opacity: 0.6;
             cursor: default;
         }
-        .btn-sec {
-            flex: 0 0 auto;
-            padding: 0 15px;
-            height: 40px;
-            border: 1px solid rgba(255, 255, 255, 0.16);
-            border-radius: 999px;
-            background: rgba(255, 255, 255, 0.06);
-            color: rgba(244, 244, 248, 0.9);
-            font-size: 12.5px;
-            font-weight: 600;
-            font-family: inherit;
-            cursor: pointer;
-            transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
-            outline: none;
-            white-space: nowrap;
-        }
-        .btn-sec:hover:not(:disabled) {
-            background: rgba(255, 255, 255, 0.14);
-            border-color: rgba(255, 255, 255, 0.3);
-            color: #ffffff;
-        }
-        .btn-sec:disabled {
-            opacity: 0.5;
-            cursor: default;
-        }
     `;
 }
 
@@ -968,7 +943,7 @@ function renderNavbarUpdateUI(): void {
                         ? "Restarting…"
                         : st.stage === "error"
                           ? "Retry Update"
-                          : "Update & Restart";
+                          : "Update now";
 
     let host = oldHost;
     const isNewHost = !host;
@@ -1034,7 +1009,6 @@ function renderNavbarUpdateUI(): void {
                 </div>
                 <div class="foot">
                     <button type="button" class="btn" id="upd-start-btn" data-upd-start="1"></button>
-                    <button type="button" class="btn-sec" id="upd-quit-btn" data-upd-quit="1"></button>
                 </div>
             </div>
         `;
@@ -1050,14 +1024,6 @@ function renderNavbarUpdateUI(): void {
                 void applyStagedUpdateNowFromDrawer();
             } else {
                 void startBackgroundClientUpdate(false);
-            }
-        });
-        shadow.querySelector("[data-upd-quit]")?.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (navUpdateState?.stage === "staged") {
-                void cancelStagedUpdateFromDrawer();
-            } else {
-                void startBackgroundClientUpdate(true);
             }
         });
     }
@@ -1089,13 +1055,6 @@ function renderNavbarUpdateUI(): void {
         startBtn.disabled = busy;
         startBtn.textContent = btnLabel;
     }
-    const quitBtn = shadow.getElementById("upd-quit-btn") as HTMLButtonElement | null;
-    if (quitBtn) {
-        const showQuitBtn = process.platform === "win32";
-        quitBtn.style.display = showQuitBtn ? "" : "none";
-        quitBtn.disabled = busy;
-        quitBtn.textContent = st.stage === "staged" ? "Cancel" : "Install on Quit";
-    }
     const scrollEl = shadow.querySelector<HTMLElement>(".body-scroll");
     if (scrollEl) scrollEl.scrollTop = prevScroll;
 }
@@ -1116,17 +1075,6 @@ async function applyStagedUpdateNowFromDrawer(): Promise<void> {
         navUpdateState.errorMsg = (err as Error).message || "Failed to apply staged update";
         renderNavbarUpdateUI();
     }
-}
-
-async function cancelStagedUpdateFromDrawer(): Promise<void> {
-    if (!navUpdateState) return;
-    await Updater.cancelStagedUpdate();
-    if (!navUpdateState) return;
-    navUpdateState.stage = "idle";
-    navUpdateState.pct = 0;
-    navUpdateState.detail = "";
-    navUpdateState.errorMsg = "";
-    renderNavbarUpdateUI();
 }
 
 async function startBackgroundClientUpdate(installOnQuit = false): Promise<void> {
