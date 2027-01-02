@@ -1,7 +1,7 @@
 /**
  * @name TVTime Calendar
  * @description TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.
- * @version 3.4.6
+ * @version 3.4.7
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/TVTimeCalendar.plugin.js
@@ -13108,9 +13108,20 @@
                 }
                 e.stopPropagation();
                 const dest = openEl.getAttribute("data-open-link");
-                if (dest && (!state.friendView || /^#\/detail\/(series|movie)\/tt\d+/i.test(dest))) location.hash = dest;
+                if (dest && (!state.friendView || /^#\/detail\/(series|movie)\/tt\d+/i.test(dest))) {
+                    captureCalendarScrollSnapshot();
+                    location.hash = dest;
+                }
             }
         });
+
+        shadowRoot.addEventListener(
+            "scroll",
+            () => {
+                if (isCalendarRoute()) captureCalendarScrollSnapshot();
+            },
+            { capture: true, passive: true }
+        );
 
         const closeFeedCtxMenu = () => {
             shadowRoot?.getElementById("tvtc-feed-ctx-menu")?.remove();
@@ -16711,6 +16722,47 @@
         }, 30000);
     }
 
+    let lastKnownCalendarScroll = null;
+    let pendingCalendarScrollRestore = null;
+
+    function captureCalendarScrollSnapshot() {
+        if (!shadowRoot) return;
+        const wrap = shadowRoot.querySelector(".wrap");
+        const wrapTop = wrap ? Math.round(wrap.scrollTop || 0) : 0;
+        const hostTop = hostEl ? Math.round(hostEl.scrollTop || 0) : 0;
+        const tierScrolls = Array.from(shadowRoot.querySelectorAll(".clist-strip")).map((el) =>
+            Math.round(el.scrollLeft || 0)
+        );
+        lastKnownCalendarScroll = { wrapTop, hostTop, tierScrolls };
+    }
+
+    function applyCalendarScrollRestore(snap) {
+        if (!snap || !shadowRoot) return;
+        let cancelled = false;
+        const cancel = () => { cancelled = true; };
+        shadowRoot.addEventListener("wheel", cancel, { once: true, passive: true });
+        shadowRoot.addEventListener("pointerdown", cancel, { once: true, passive: true });
+        const run = () => {
+            if (cancelled || !shadowRoot || !isCalendarRoute()) return;
+            const wrap = shadowRoot.querySelector(".wrap");
+            if (wrap && snap.wrapTop > 0) wrap.scrollTop = snap.wrapTop;
+            if (hostEl && snap.hostTop > 0) hostEl.scrollTop = snap.hostTop;
+            if (Array.isArray(snap.tierScrolls) && snap.tierScrolls.length) {
+                const strips = shadowRoot.querySelectorAll(".clist-strip");
+                strips.forEach((el, idx) => {
+                    const left = snap.tierScrolls[idx];
+                    if (typeof left === "number" && left > 0) el.scrollLeft = left;
+                });
+            }
+        };
+        run();
+        requestAnimationFrame(() => {
+            run();
+            requestAnimationFrame(run);
+        });
+        addTimeout(run, 140);
+    }
+
     function syncCalendarMount() {
         ensureGlobalStyle();
         const onCalendar = isCalendarRoute();
@@ -16724,8 +16776,19 @@
             if (popupModalOpen && hostEl && hostEl.isConnected && currentContainer && currentContainer.classList.contains("tvtc-active")) {
                 return;
             }
-            state.friendView = null;
-            state.heroInsightsExpanded = false;
+            const isDrillDown = /^#\/(?:detail|metadetails|player)(?:\/|$)/i.test(location.hash || "");
+            if (isDrillDown) {
+                // Preserve friendView, active sub-tab, and exact scroll position when drilling into Details/Player
+                // so clicking Back lands right back on the friend's profile / tier list / scroll position!
+                if (lastKnownCalendarScroll) {
+                    pendingCalendarScrollRestore = lastKnownCalendarScroll;
+                }
+            } else {
+                state.friendView = null;
+                state.heroInsightsExpanded = false;
+                pendingCalendarScrollRestore = null;
+                lastKnownCalendarScroll = null;
+            }
             if (currentContainer) currentContainer.classList.remove("tvtc-active");
             if (hostEl && hostEl.parentElement) hostEl.style.display = "none";
             return;
@@ -16755,7 +16818,14 @@
 
         startCountdownTicker();
         render();
-        loadCalendarData(false);
+        if (pendingCalendarScrollRestore) {
+            const snap = pendingCalendarScrollRestore;
+            pendingCalendarScrollRestore = null;
+            applyCalendarScrollRestore(snap);
+        }
+        if (!state.friendView) {
+            loadCalendarData(false);
+        }
     }
 
     // -------------------- Top-Right Navbar Fire Streak Badge --------------------

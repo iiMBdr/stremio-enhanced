@@ -1,7 +1,7 @@
 /**
  * @name Discover Series Filters
  * @description Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.
- * @version 1.0.4
+ * @version 1.0.5
  * @author iiMBdr
  * @default true
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js
@@ -127,6 +127,7 @@
         nativeLabel3: "",
         candidateQueue: [],
         activeRouteOverride: null,
+        lastGridScrollTop: 0,
     };
 
     let cachedClasses = null;
@@ -2074,6 +2075,7 @@
             grid.addEventListener(
                 "scroll",
                 () => {
+                    state.lastGridScrollTop = Math.max(0, Math.round(grid.scrollTop || 0));
                     state.autoChainCount = 0;
                     if (state.loading || state.loadingMore || !state.hasMore) return;
                     if (grid.scrollHeight - grid.scrollTop - grid.clientHeight < 950) {
@@ -2101,6 +2103,7 @@
                 if (Number.isFinite(idx) && idx >= 0 && idx < state.items.length) {
                     if (state.selectedIndex === idx) {
                         const it = state.items[idx];
+                        state.lastGridScrollTop = Math.max(0, Math.round(grid.scrollTop || 0));
                         if (it) window.location.hash = `#/detail/${encodeURIComponent(it.type || "series")}/${encodeURIComponent(it.id)}`;
                         return;
                     }
@@ -2119,6 +2122,7 @@
                 const it = state.items[idx];
                 if (it) {
                     e.preventDefault();
+                    state.lastGridScrollTop = Math.max(0, Math.round(grid.scrollTop || 0));
                     window.location.hash = `#/detail/${encodeURIComponent(it.type || "series")}/${encodeURIComponent(it.id)}`;
                 }
             });
@@ -2135,6 +2139,7 @@
             }
             grid.innerHTML = "";
             grid.scrollTop = 0;
+            state.lastGridScrollTop = 0;
             state.renderedCount = 0;
         }
 
@@ -2534,7 +2539,22 @@
         if (hasActiveFilter()) {
             const hasCustomGrid = Boolean(routeRoot.querySelector('[data-imberio-dsf-grid="1"]'));
             if (!hasCustomGrid && !state.loading) {
-                void loadFilteredBatch(true);
+                if (state.items.length > 0) {
+                    // Returning from Details — remount already-loaded filtered items & restore exact scroll immediately!
+                    state.renderedCount = 0;
+                    syncFilteredGridIncremental(routeRoot, false);
+                    renderFilteredPreview(routeRoot, false);
+                    const restoredGrid = routeRoot.querySelector('[data-imberio-dsf-grid="1"]');
+                    if (restoredGrid && state.lastGridScrollTop > 0) {
+                        const targetTop = state.lastGridScrollTop;
+                        restoredGrid.scrollTop = targetTop;
+                        requestAnimationFrame(() => {
+                            if (restoredGrid.isConnected) restoredGrid.scrollTop = targetTop;
+                        });
+                    }
+                } else {
+                    void loadFilteredBatch(true);
+                }
             } else {
                 const nativeGrid = routeRoot.querySelector('[class*="meta-items-container-"]:not([data-imberio-dsf-grid])');
                 const unhiddenNativePreview = routeRoot.querySelector('[class*="meta-preview-"]:not([data-imberio-dsf-preview]):not([data-imberio-dsf-hidden="1"])');
@@ -2581,6 +2601,7 @@
         state.statusFilter = null;
         state.seasonFilter = "";
         state.seasonsOpen = false;
+        state.lastGridScrollTop = 0;
         state.userPickedExtraAfterStatus = false;
         state.explicitGenrePicked = false;
         state.ignoreRouteGenre = false;

@@ -40,6 +40,7 @@ import { setupSubtitleSyncControl, installSubSyncPageBridge } from "./ui/player/
 import { installStremioToastBridge } from "./ui/stremioToastBridge";
 import { setupPreloadTestBridge } from "./ui/testBridgePreload";
 import { setupKeyboardNavigationFix } from "./ui/keyboardNavFix";
+import { setupNavigationHistory } from "./ui/navigationHistory";
 import { setupEscKeyManager } from "./ui/escKeyManager";
 import { setupLibrarySortMenu } from "./ui/librarySortMenu";
 import { setupNativeTooltip } from "./ui/nativeTooltip";
@@ -96,6 +97,7 @@ webFrame.executeJavaScript(`
 `);
 
 setupKeyboardNavigationFix();
+setupNavigationHistory();
 setupEscKeyManager();
 setupCustomShortcuts();
 setupControllerShim();

@@ -48,11 +48,11 @@
       "name": "Discover Series Filters",
       "author": "iiMBdr",
       "description": "Adds Ended and Ongoing filters to Discover's catalog dropdown plus a native Seasons count filter dropdown (1–10+ Seasons) for Series and Anime.",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/discover-series-filters.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/DiscoverSeriesFilters.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/DiscoverSeriesFilters.plugin.js",
-      "sha256": "5a28e1b7e2bed9e8be5e6887cfe53602286a9498a2c734e02ea99ea8225b464c",
+      "sha256": "731b76869426d094d97fc434914cacd98a66dabcea86784fad564acbdb0bdfa8",
       "default": true
     },
     {
@@ -114,11 +114,11 @@
       "name": "TVTime Calendar",
       "author": "iiMBdr",
       "description": "TV Time-style upcoming schedule, Trakt watch stats, and read-only friends' calendars through StremioSync.",
-      "version": "3.4.6",
+      "version": "3.4.7",
       "icon": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/icons/tvtime-calendar.png",
       "repo": "https://github.com/iiMBdr/iMBerio/blob/main/hub/plugins/TVTimeCalendar.plugin.js",
       "download": "https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/TVTimeCalendar.plugin.js",
-      "sha256": "553140840307c835e5a2f5fc3f31407549795890d1a20883ff98c32bfb98dcb2",
+      "sha256": "bf15ec6e4d33349eaf3d8ec96b89b924e193c1bd43a3b399225e84017dd90331",
       "default": true
     },
     {
