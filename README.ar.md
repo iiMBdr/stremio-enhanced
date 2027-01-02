@@ -124,8 +124,7 @@ iMBerio مبني على Stremio Enhanced، وهذا الفرق بينهم الي
 
 أول ما تسجّل دخولك تنضاف لحسابك Torrentio و TorrentsDB و OpenSubtitles PRO (عربي وإنجليزي) و Streaming Catalogs و Anime Kitsu. وتقدر تحذف أي وحدة منها من صفحة **Addons**.
 
-> [!NOTE]
-> ملف التثبيت ما عليه توقيع رقمي، فممكن يطلع لك تحذير SmartScreen من ويندوز. اضغط **More info** ثم **Run anyway**.
+> **ملاحظة:** ملف التثبيت ما عليه توقيع رقمي، فممكن يطلع لك تحذير SmartScreen من ويندوز. اضغط **More info** ثم **Run anyway**.
 
 <a id="faq"></a>
 
