@@ -49,6 +49,6 @@ All contributors are expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md
 
 ## Questions?
 
-If you have any questions, reach out on the GitHub Discussions tab or Discord (link in README.md).
+If you have any questions, open an [issue](https://github.com/iiMBdr/iMBerio/issues).
 
 Thank you for contributing!
