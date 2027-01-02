@@ -2,169 +2,186 @@
 
 <p align="center">
   <a href="https://github.com/iiMBdr/iMBerio/releases/latest">
-    <img src="./docs/assets/hero-banner-ar.png" alt="iMBerio — تجربة Stremio المتكاملة بواجهة عصرية" width="100%" />
+    <img src="./docs/assets/hero-banner-ar.webp" alt="iMBerio: ستريمو، بكل اللي كان ناقصه" width="100%">
   </a>
 </p>
 
 <p align="center">
-  <a href="./README.ar.md"><img src="https://img.shields.io/badge/اللغة-العربية-7B5BF5?style=for-the-badge" alt="العربية" /></a>
-  <a href="./README.md"><img src="https://img.shields.io/badge/Language-English-1E1B3A?style=for-the-badge" alt="English" /></a>
+  <a href="https://github.com/iiMBdr/iMBerio/releases/latest"><img src="./docs/assets/download-button-ar.webp" alt="حمّله لويندوز" width="260"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/iiMBdr/iMBerio/releases/latest">
-    <img src="https://img.shields.io/github/v/release/iiMBdr/iMBerio?label=%D8%A2%D8%AE%D8%B1%20%D8%A5%D8%B5%D8%AF%D8%A7%D8%B1&style=for-the-badge&color=7B5BF5" alt="آخر إصدار" />
-  </a>
-  <a href="https://github.com/iiMBdr/iMBerio/releases">
-    <img src="https://img.shields.io/github/downloads/iiMBdr/iMBerio/total?label=%D8%A7%D9%84%D8%AA%D8%AD%D9%85%D9%8A%D9%84%D8%A7%D8%AA&style=for-the-badge&color=5B42D6" alt="إجمالي التحميلات" />
-  </a>
-  <a href="https://discord.gg/jDsgcehrp7">
-    <img src="https://img.shields.io/badge/Discord-%D8%A7%D9%86%D8%B6%D9%85%20%D9%84%D9%84%D8%B3%D9%8A%D8%B1%D9%81%D8%B1-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord" />
-  </a>
+  <a href="https://github.com/iiMBdr/iMBerio/releases/latest"><img src="https://img.shields.io/github/v/release/iiMBdr/iMBerio?label=version&color=7B5BF5" alt="آخر إصدار"></a>
+  <img src="https://img.shields.io/badge/Windows-x64-7B5BF5" alt="ويندوز x64">
+  <a href="./LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-7B5BF5" alt="رخصة MIT"></a>
 </p>
 
 <p align="center">
-  <b>حمّل البرنامج. سجّل دخولك. واستمتع فوراً.</b><br/>
-  نسخة مطوّرة وشاملة من Stremio لسطح المكتب من تطوير <a href="https://github.com/iiMBdr"><b>iiMBdr</b></a> و <a href="https://github.com/iMAboud"><b>iMAboud</b></a> — تجمع بين <b>ربط Trakt كامل</b>، <b>تقويم وإحصائيات بمستوى TVTime</b>، <b>الأصدقاء والمشاهدة الجماعية وتطابق الذوق</b>، <b>إضافات وترجمة جاهزة فوراً</b>، <b>مشغل MPV مدمج</b>، و<b>متجر بلوقنز رسمي موحّد</b>.
+  <a href="./README.md">English</a> · <b>العربية</b>
 </p>
 
 <p align="center">
-  <a href="#-التحميل"><b>📥 التحميل</b></a> ·
-  <a href="#-ليه-تحمل-imberio"><b>✨ ليه iMBerio؟</b></a> ·
-  <a href="#-جولة-بالصور"><b>🖼️ جولة بالصور</b></a> ·
-  <a href="#-بلوقنز-imberio-الرسمية"><b>🧩 البلوقنز الرسمية</b></a> ·
-  <a href="#-مميزات-المشغل-والنظام"><b>🎬 المشغل والنظام</b></a> ·
-  <a href="./README.md"><b>🇬🇧 English</b></a>
+  <a href="#features">المميزات</a> ·
+  <a href="#compare">وش الزايد في نسختنا</a> ·
+  <a href="#plugins">البلوقنز</a> ·
+  <a href="#download">التحميل</a> ·
+  <a href="#faq">أسئلة شائعة</a>
 </p>
 
----
+**iMBerio** برنامج مجاني لـ [Stremio](https://www.stremio.com/) على الكمبيوتر، مبني على مشروع [Stremio Enhanced](https://github.com/REVENGE977/stremio-enhanced) مفتوح المصدر. تدخل بحساب ستريمو العادي وتلقى مكتبتك مثل ما هي، ومعها ربط Trakt، وكالندر حقيقي للحلقات، ومشاهدة جماعية مع أخوياك، وإضافات مضبوطة من أول تشغيل.
 
-## ✨ ليه تحمّل iMBerio؟
+<a id="features"></a>
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>🔄 1. ربط Trakt كامل — ما عاد تحتاج تدخل موقع Trakt</h3>
-      اربط حسابك في Trakt مرة واحدة وتحكّم بكل شيء من داخل <b>iMBerio</b>: مزامنة كاملة بالاتجاهين، تحديد المشاهدة للمسلسل كامل أو حتى <b>موسم وحلقة محددة</b> بضغطة كلك يمين، تتبع المسلسلات الموقوفة والمكتملة، وإحصائيات فورية بدون ما تفتح المتصفح نهائياً.
-    </td>
-    <td width="50%" valign="top">
-      <h3>📅 2. ريورك كامل للكالندر — صار نفس TVTime بالضبط</h3>
-      بدل كالندر ستريمو الفاضي، صار عندك تجربة <b>TVTime</b> متكاملة: عدّ تنازلي لموعد كل حلقة قادمة (<code>S02E14 · In 2 days</code>)، صفحة <b>My Shows</b> للأفلام والمسلسلات مع شريط الإنجاز، إحصائيات وقت المشاهدة الكامل، وقوائم <b>Tier List (S / A / B / C)</b> مع تصديرها كصورة PNG.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>👥 3. أخوياك، مشاهدة جماعية، ومقارنة الذوق والتير لست</h3>
-      أضف أخوياك باليوزر <code>@username</code> بتشفير كامل عبر Nostr، سو غرفة مشاهدة جماعية بضغطة زر وادعهم مباشرة، تصفّح تقويم وإحصائيات وتير لست أخوياك، وشوف نسبة <b>تطابق الذوق (Taste Match %)</b> والأعمال المشتركة وتوصياتهم اللي ما شفتها.
-    </td>
-    <td width="50%" valign="top">
-      <h3>⚡ 4. بلوق آند بلاي (Plug &amp; Play) — تابع على طول!</h3>
-      لا تتعب نفسك بالبحث عن الإضافات. من أول ما تفتح <b>iMBerio</b> تتثبّت تلقائياً أقوى الإضافات الجاهزة: <b>Torrentio</b>، <b>TorrentsDB</b>، <b>OpenSubtitles PRO (ترجمة عربية + إنجليزية)</b>، <b>Streaming Catalogs</b>، و<b>Anime Kitsu</b>.
-    </td>
-  </tr>
-</table>
+## المميزات
 
-<p align="center">
-  <img src="./docs/assets/showcase-plug-and-play-ar.png" alt="إضافات iMBerio الجاهزة تلقائياً" width="100%" />
-</p>
+### اعرف متى تنزل الحلقة الجاية
 
----
+الكالندر يعدّ لك كم باقي على كل حلقة، ويوريك وين وصلت في كل مسلسل. اربط Trakt ويتزامن سجلك بالاتجاهين، وعلّم على حلقة أو موسم أو مسلسل كامل وأنت داخل البرنامج.
 
-## 🖼️ جولة بالصور
+<img src="./docs/assets/screen-calendar.webp" alt="الكالندر مع العد التنازلي للحلقات ونسبة التقدم في كل مسلسل" width="100%">
 
-### 🏠 واجهة الهوم و Continue Watching Spotlight
-تحويل البانر العلوي إلى مسلسلاتك وأفلامك اللي تتابعها حالياً مع شريط التقدم المباشر وزر **Resume**، وتحتها صفوف **New - Series** و **New - Movie** الرسمية بالترتيب اللي يناسبك.
+### تابع مع أخوياك
 
-<p align="center">
-  <img src="./docs/assets/showcase-home.png" alt="واجهة الهوم في iMBerio" width="100%" />
-</p>
+أضف أخوياك باليوزر <code dir="ltr">@username</code>، وافتح غرفة مشاهدة متزامنة، وادعهم بضغطة. الشات مشفّر من الطرف للطرف. وادخل على بروفايل خويك تشوف نسبة تطابق ذوقكم، والأعمال اللي تحبونها كلكم، واللي عجبه وأنت ما شفته.
 
-### 📅 كالندر TVTime وقائمة أعمالك (My Shows)
-تابع كل حلقة جاية بالعدّ التنازلي مع شريط نسبة الإنجاز، وخيارات **Complete / Drop / Hide** مرتبطة مباشرة بحسابك في Trakt.
+<img src="./docs/assets/screen-taste-match.webp" alt="بروفايل صديق فيه نسبة تطابق 60% والأعمال المشتركة ووقت المشاهدة" width="100%">
 
-<p align="center">
-  <img src="./docs/assets/showcase-calendar.png" alt="كالندر TVTime وقائمة My Shows" width="100%" />
-</p>
+### شوف إحصائياتك ورتّب المفضلة عندك
 
-### 📊 إحصائيات المشاهدة وقوائم Tier Lists
-احسب إجمالي وقت مشاهدتك بالأشهر والأيام والساعات، وتصنيف ذوقك (Viewer Profile)، ورتّب أفضل أعمالك في قوائم **S / A / B / C Tier** واحفظها كصورة **PNG** بضغطة زر.
+كم قضيت من وقتك تتابع، وعاداتك في المشاهدة، ومعها قوائم S / A / B / C تقدر تحفظها كصورة.
 
-<p align="center">
-  <img src="./docs/assets/showcase-stats-tiers.png" alt="إحصائيات المشاهدة والتير لست" width="100%" />
-</p>
+<img src="./docs/assets/screen-stats.webp" alt="إحصائيات وقت المشاهدة وقائمة S-Tier" width="100%">
 
-### 👥 الأصدقاء، المشاهدة الجماعية، وتطابق الذوق (Taste Match)
-ابحث عن أخوياك وأرسل دعوة مشاهدة جماعية فوراً، وادخل على كالندر أي صديق لمشاهدة نسبة التطابق بينكم، الأعمال المشتركة، توصياته لك، وإحصائياته وتير لسته الكاملة.
+### كمّل من وين ما وقفت
 
-<p align="center">
-  <img src="./docs/assets/showcase-friends-social.png" alt="قائمة الأصدقاء والمشاهدة الجماعية وتطابق الذوق" width="100%" />
-</p>
+خلّ المسلسلات اللي تتابعها فوق في الهوم، مع شريط التقدم وزر Resume. واختر الصفوف اللي تحتها ورتّبها بالسحب.
 
-### 🎚️ تخصيص صفوف الهوم بالسحب والإفلات (Board Catalogs)
-بدّل `Popular` إلى `New` رسمياً، فعّل حتى 6 صفوف من Cinemeta أو أضف تصنيفات Netflix والأنمي، ورتّب الصفوف بالسحب والإفلات (**Drag & Drop**) بأنيميشن ناعم ليظهر بنفس ترتيبك بالضبط في الهوم.
+<img src="./docs/assets/screen-home.webp" alt="الهوم وفيه زر Resume على المسلسل الحالي" width="100%">
 
-<p align="center">
-  <img src="./docs/assets/showcase-board-catalogs.png" alt="تخصيص وترتيب صفوف الهوم" width="100%" />
-</p>
+### وأنت تتفرج
 
-### 🧩 النوافذ العائمة ومتجر البلوقنز الرسمي (Popup Panels & Hub)
-إعدادات وإضافات وبلوقنز داخل نافذة عائمة أنيقة بخلفيّة ضبابية حيّة وتبديل فوري بدون رفرش، مع تحكم كامل بتشغيل أو إطفاء كل بلوقن بضغطة واحدة.
+| | |
+| :--- | :--- |
+| **تخطي المقدمة والملخص والنهاية** | يطلع لك زر التخطي في وقته، أو اضغط <kbd>S</kbd>. وتقدر تتراجع. |
+| **Cast X-Ray** | وقّف الحلقة وشوف مين الممثلين فيها. اختر أي ممثل تطلع لك أعماله الثانية. |
+| **صورة أوضح** | مشغل MPV مدمج مع Anime4K و FSRCNNX و ArtCNN و AMD CAS. بدّل بينها وأنت تتابع: <span dir="ltr"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>U</kbd></span> |
+| **الصق الرابط ويفتح لك** | الصق رابط من IMDb أو Trakt أو Letterboxd أو TMDB في البحث ويفتح لك العمل على طول. |
+| **كلك يمين على أي بوستر** | علّمه كمشاهد، أو أضفه لمكتبتك أو لقائمة Tier، أو أرسله لخويك، أو افتحه في IMDb. |
+| **يد التحكم** | تشتغل يد Xbox و PlayStation و Nintendo في البرنامج كله. |
 
-<p align="center">
-  <img src="./docs/assets/showcase-plugins-hub.png" alt="متجر بلوقنز iMBerio الرسمي" width="100%" />
-</p>
+<a id="compare"></a>
 
----
+## وش الزايد في نسختنا
 
-## 🧩 بلوقنز iMBerio الرسمية
+iMBerio مبني على Stremio Enhanced، وهذا الفرق بينهم اليوم:
 
-كل البلوقنز أدناه مصممة خصيصاً لـ **iMBerio** وتصلك تحديثاتها مباشرة من هذا الريبو بضغطة زر مع أيقونات موحّدة وتنبيهات فورية:
+| | iMBerio | Stremio Enhanced |
+| :--- | :---: | :---: |
+| كالندر الحلقات والإحصائيات وقوائم Tier | ✅ | – |
+| مزامنة Trakt بالاتجاهين | ✅ | – |
+| الأصدقاء والشات وتطابق الذوق | ✅ | – |
+| Cast X-Ray | ✅ | – |
+| إضافات جاهزة من أول تشغيل | ✅ | – |
+| الترجمة العربية هي الأساسية | ✅ | – |
+| فتح الروابط باللصق وكلك يمين على البوسترات | ✅ | – |
+| المشاهدة الجماعية | مدمجة | بلوقن خارجي |
+| تخطي المقدمة | مدمج | بلوقن خارجي |
+| مشغل MPV وتحسين الصورة ويد التحكم وحالة ديسكورد | ✅ | ✅ |
+| الأنظمة | ويندوز x64 | ويندوز وماك ولينكس |
 
-| الأيقونة | البلوقن | وش يسوي؟ |
+<a id="plugins"></a>
+
+## البلوقنز
+
+هذي 12 بلوقن من متجر iMBerio نفسه. خمسة منها شغالة من أول ما تفتح البرنامج، والباقي تشغّله بضغطة من صفحة **Plugins**.
+
+<img src="./docs/assets/screen-plugins.webp" alt="صفحة البلوقنز وفيها زر تشغيل وإيقاف لكل بلوقن" width="100%">
+
+| | البلوقن | وش يسوي |
 | :---: | :--- | :--- |
-| <img src="./hub/icons/tvtime-calendar.png" width="44" alt="TVTime Calendar" /> | **TVTime Calendar** | ريورك كامل للكالندر نفس TVTime: عدّ تنازلي للحلقات القادمة، My Shows، ربط Trakt كامل، تحديد الحلقة بالضبط من الكلك يمين، إحصائيات المشاهدة، وقوائم Tier List مع تصدير PNG. |
-| <img src="./hub/icons/stremio-sync.png" width="44" alt="StremioSync" /> | **StremioSync** | نظام الأصدقاء والمشاهدة الجماعية المشفّر عبر Nostr: إضافة `@friends`، إنشاء/دخول غرف مشاهدة متزامنة، دعوات فورية، واستعراض كالندر وإحصائيات وتير لست أخوياك ونسبة Taste Match. |
-| <img src="./hub/icons/continue-watching-spotlight.png" width="44" alt="Continue Watching Spotlight" /> | **Continue Watching Spotlight** | يحوّل السبوت لايت في الهوم إلى قائمة أعمالك التي تتابعها حالياً مع شريط التقدم المباشر وزر **Resume** ودعم كامل للكلك يمين. |
-| <img src="./hub/icons/board-catalogs.png" width="44" alt="Board Catalogs" /> | **Board Catalogs** | تخصيص رسمي لصفوف الهوم والسبوت لايت: تحويل Popular إلى New، تفعيل حتى 6 صفوف، إضافة قوائم Netflix والأنمي، وترتيبها بالسحب والإفلات بأنيميشن مع مزامنة لحسابك. |
-| <img src="./hub/icons/popup-panels.png" width="44" alt="Popup Panels" /> | **Popup Panels** | يفتح Settings و Addons و Plugins داخل نافذة عائمة فخمة (16:9 Cinema Sheet) مع خلفية ضبابية حيّة وتنقل سلس بدون رفرش. |
-| <img src="./hub/icons/profile-hub.png" width="44" alt="Profile Hub" /> | **Profile Hub** | يدمج قائمة البروفايل فوق يمين (**Settings** · **Plugins** · **Addons**) مع قائمة الـ **Watch Party والأصدقاء** (`StremioSync`) داخل نافذة زجاجية موحّدة واحدة تحت صورتك. |
-| <img src="./hub/icons/ui-customizer.png" width="44" alt="UI Customizer" /> | **UI Customizer** | يضيف تبويب **UI** داخل الإعدادات يتيح لك إخفاء أو إظهار أي عنصر في واجهة البرنامج عبر معاينة حيّة 1:1. |
-| <img src="./hub/icons/addon-toggle.png" width="44" alt="Addon Toggle" /> | **Addon Toggle** | يضيف زر تشغيل/إيقاف مباشر لكل Addon مثبّت لتعطيله مؤقتاً بدون حذف إعداداته أو مفاتيح الـ API. |
-| <img src="./hub/icons/discover-series-new.png" width="44" alt="Discover Series New" /> | **Discover Series New** | يفتح صفحة Discover تلقائياً على **Series → New (None)** بدل Movie → Popular. |
-| <img src="./hub/icons/discover-series-filters.png" width="44" alt="Discover Series Filters" /> | **Discover Series Filters** | يضيف فلاتر **Ended** (منتهي) و **Ongoing** (مستمر) مع فلتر عدد المواسم (**1–10+ Seasons**) للمسلسلات والأنمي داخل Discover. |
+| | **شغالة من البداية** | |
+| <img src="./hub/icons/tvtime-calendar.png" width="40" alt=""> | **TVTime Calendar** | كالندر الحلقات ومزامنة Trakt والإحصائيات وقوائم Tier. |
+| <img src="./hub/icons/stremio-sync.png" width="40" alt=""> | **StremioSync** | الأصدقاء والشات المشفّر والمشاهدة الجماعية. |
+| <img src="./hub/icons/addon-toggle.png" width="40" alt=""> | **Addon Toggle** | يوقف أي إضافة ويرجّعها بدون ما تضيع إعداداتها أو مفاتيح الـ API. |
+| <img src="./hub/icons/discover-series-filters.png" width="40" alt=""> | **Discover Series Filters** | يفلتر Discover بالمنتهي والمستمر وعدد المواسم. |
+| <img src="./hub/icons/discover-series-new.png" width="40" alt=""> | **Discover Series New** | يفتح Discover على المسلسلات الجديدة بدل الأفلام المشهورة. |
+| | **شغّلها إذا احتجتها** | |
+| <img src="./hub/icons/smart-stream-cleaner.png" width="40" alt=""> | **Smart Stream Cleaner** | يقدّم أعلى جودة بالصوت الأصلي ويرتّب قائمة الروابط، مع 8 أشكال تختار منها. |
+| <img src="./hub/icons/ambient-glow.png" width="40" alt=""> | **Ambient Glow** | يعبّي الأطراف السوداء بإضاءة حيّة من الفيديو. |
+| <img src="./hub/icons/continue-watching-spotlight.png" width="40" alt=""> | **Continue Watching Spotlight** | يحط اللي تتابعه حالياً في البانر الكبير بالهوم. |
+| <img src="./hub/icons/board-catalogs.png" width="40" alt=""> | **Board Catalogs** | يختار صفوف الهوم ويرتّبها. |
+| <img src="./hub/icons/popup-panels.png" width="40" alt=""> | **Popup Panels** | يفتح الإعدادات والإضافات والبلوقنز في نافذة عائمة. |
+| <img src="./hub/icons/profile-hub.png" width="40" alt=""> | **Profile Hub** | يجمع قائمة البروفايل وقائمة الأصدقاء في مكان واحد. |
+| <img src="./hub/icons/ui-customizer.png" width="40" alt=""> | **UI Customizer** | يخفي أي جزء من الواجهة بالضغط عليه في المعاينة. |
 
----
+<a id="download"></a>
 
-## 🎬 مميزات المشغل والنظام
+## التحميل
 
-- **مشغل MPV مدمج + شيدرز تحسين الصورة** — دعم **Anime4K** و **FSRCNNX** و **ArtCNN** و **AMD FidelityFX CAS** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd>)، تنعيم الحركة، معاينة المصغرات عند التقديم، وإحصائيات التشغيل (<kbd>I</kbd>).
-- **قائمة كلك يمين ذكية على البوسترات والسبوت لايت** — تحديد الفيلم أو المسلسل كمشاهد (كامل أو حتى موسم وحلقة محددة مع مزامنة Trakt)، الإضافة للمكتبة أو التير لست، دعوة صديق للمشاهدة، أو فتح IMDb.
-- **جرس إشعارات وتحديثات تلقائية** — تنبيهات فورية لأي بلوقن جديد أو تحديث للبرنامج والبلوقنز من البار العلوي مباشرة.
-- **تجربة نظيفة بدون إزعاج** — إخفاء دائم لرسالة *"Streaming server is not available"*، دعم الثيمات (بما فيها **Pure Black OLED**)، دعم Discord Rich Presence، ودعم كامل ليد التحكم (Xbox / PlayStation / Nintendo).
+1. حمّل `iMBerio-Setup` من [آخر إصدار](https://github.com/iiMBdr/iMBerio/releases/latest) وشغّله.
+2. سجّل دخولك بحساب ستريمو.
+3. إذا تبي تتبّع اللي تشوفه، افتح **Calendar** واربط Trakt. هذي الخطوة اختيارية.
 
----
+أول ما تسجّل دخولك تنضاف لحسابك Torrentio و TorrentsDB و OpenSubtitles PRO (عربي وإنجليزي) و Streaming Catalogs و Anime Kitsu. وتقدر تحذف أي وحدة منها من صفحة **Addons**.
 
-## 📥 التحميل
+> [!NOTE]
+> ملف التثبيت ما عليه توقيع رقمي، فممكن يطلع لك تحذير SmartScreen من ويندوز. اضغط **More info** ثم **Run anyway**.
 
-<p align="center">
-  <a href="https://github.com/iiMBdr/iMBerio/releases/latest">
-    <img src="https://img.shields.io/badge/%D8%AA%D8%AD%D9%85%D9%8A%D9%84%20iMBerio%20%D9%84%D9%88%D9%8A%D9%86%D8%AF%D9%88%D8%B2-%D8%A2%D8%AE%D8%B1%20%D8%A5%D8%B5%D8%AF%D8%A7%D8%B1%20(x64)-7B5BF5?style=for-the-badge&logo=windows&logoColor=white" alt="تحميل iMBerio لويندوز" />
-  </a>
-  &nbsp;
-  <a href="https://github.com/iiMBdr/iMBerio/releases">
-    <img src="https://img.shields.io/badge/%D8%AC%D9%85%D9%8A%D8%B9%20%D8%A7%D9%84%D8%A5%D8%B5%D8%AF%D8%A7%D8%B1%D8%A7%D8%AA%20%D9%88%D8%A7%D9%84%D8%A8%D9%8A%D8%AA%D8%A7-GitHub-1E1B3A?style=for-the-badge&logo=github&logoColor=white" alt="جميع الإصدارات" />
-  </a>
-</p>
+<a id="faq"></a>
 
-> [!TIP]
-> **كل شيء جاهز من أول تشغيل:** ثبّت `iMBerio-Setup`، سجّل دخولك بحساب ستريمو، واربط **Trakt** من صفحة الكالندر — وستجد Torrentio و TorrentsDB والترجمة العربية والإنجليزية مضبوطة جاهزة تلقائياً.
+## أسئلة شائعة
 
----
+<details>
+<summary><b>أحتاج حساب جديد؟</b></summary>
+<br>
 
-## 🙏 الحقوق والتنويه
+لا، ادخل بحساب ستريمو اللي عندك.
+</details>
 
-- تطوير وتخصيص: [**iiMBdr**](https://github.com/iiMBdr) و [**iMAboud**](https://github.com/iMAboud).
-- مبني على الأساس مفتوح المصدر لمشروع [REVENGE977/stremio-enhanced](https://github.com/REVENGE977/stremio-enhanced).
-- **تنويه:** مشروع iMBerio مجتمعي ومستقل تماماً ولا يتبع رسمياً لشركة Stremio أو Trakt أو TV Time.
+<details>
+<summary><b>كيف أغيّر لغة الترجمة من العربي؟</b></summary>
+<br>
+
+البرنامج يضبطها على العربي مرة وحدة، وبس إذا ما كنت مغيّر لغة ستريمو الافتراضية. اختر لغة ثانية من **Settings** وتثبت عليها.
+</details>
+
+<details>
+<summary><b>وش يصير ببياناتي في Trakt؟</b></summary>
+<br>
+
+البرنامج يتصل بـ Trakt مباشرة من جهازك، وما فيه سيرفر لنا بالنص. [سياسة الخصوصية](./PRIVACY.md) فيها بالتفصيل وش يقرأ ووش يرسل.
+</details>
+
+<details>
+<summary><b>كيف أحدّث البرنامج؟</b></summary>
+<br>
+
+يطلع لك تنبيه في الشريط العلوي إذا نزل تحديث، وتثبّته من نفس المكان.
+</details>
+
+<details>
+<summary><b>كيف أبنيه من السورس؟</b></summary>
+<br>
+
+<div dir="ltr">
+
+```bash
+git clone https://github.com/iiMBdr/iMBerio.git
+cd iMBerio
+npm install
+npm run dev        # run in development mode
+npm run build:win  # build the Windows installer
+```
+
+</div>
+</details>
+
+## الحقوق
+
+- تطوير [iiMBdr](https://github.com/iiMBdr) و [iMAboud](https://github.com/iMAboud).
+- مبني على [Stremio Enhanced](https://github.com/REVENGE977/stremio-enhanced) من REVENGE977.
+- بلوقن StremioSync مبني على [StremioSync](https://github.com/t6fb3m59/stremiosync-plugin) من LogicalKarma (رخصة AGPL-3.0).
+
+<sub>iMBerio مشروع مجتمعي مستقل، وما له علاقة رسمية بـ Stremio أو Trakt أو TV Time. البرنامج ما يستضيف أي محتوى. الإضافات تديرها جهات خارجية، وأنت مسؤول عن طريقة استخدامك لها.</sub>
 
 </div>
