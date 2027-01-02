@@ -1,7 +1,7 @@
 /**
  * @name Popup Panels
  * @description Opens Settings, Addons, and Plugins as a sleek Cinema Floating Sheet with centered layouts, smooth depth-zoom animations, persistent zero-refresh tab switching, and a live real-time blurred background.
- * @version 2.7.1
+ * @version 2.7.2
  * @author iiMBdr
  * @default false
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/beta/hub/plugins/PopupPanels.plugin.js
@@ -1272,20 +1272,101 @@
             }
 
             /* ================================================================
-               CENTERED INNER LAYOUT FOR SETTINGS, ADDONS & PLUGINS
+               SETTINGS TAB: FULL-WIDTH 2-COLUMN BENTO LAYOUT (ZERO WASTED SPACE)
                ================================================================ */
-            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="sections-container"],
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] {
+                width: 100% !important;
+                height: 100% !important;
+            }
+
+            /* Sleek Left Navigation Rail with subtle glass divider */
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] > nav[class*="menu-"] {
+                width: 244px !important;
+                min-width: 244px !important;
+                max-width: 244px !important;
+                padding: 14px 14px 24px 18px !important;
+                border-right: 1px solid rgba(255, 255, 255, 0.065) !important;
+                background: rgba(255, 255, 255, 0.015) !important;
+                box-sizing: border-box !important;
+            }
+
+            /* Full-Width Right Content Pane */
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="pane-"] {
+                flex: 1 1 auto !important;
+                min-width: 0 !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                padding: 16px 28px 44px !important;
+                box-sizing: border-box !important;
+            }
+
+            /* Remove Stremio's narrow 644px cap so Settings fills the 16:9 Popup Sheet cleanly */
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-container-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] #enhanced {
+                width: 100% !important;
+                max-width: 100% !important;
+                margin: 0 !important;
+                box-sizing: border-box !important;
+            }
+
+            /* Smart 2-Column Bento Grid whenever a Settings page has 2+ sections */
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page):has(> section[class*="group-"]:nth-of-type(2)) {
+                display: grid !important;
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                grid-auto-rows: max-content !important;
+                grid-auto-flow: dense !important;
+                gap: 18px 20px !important;
+                align-items: start !important;
+                width: 100% !important;
+            }
+            @media (max-width: 980px) {
+                html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page):has(> section[class*="group-"]:nth-of-type(2)) {
+                    grid-template-columns: 1fr !important;
+                }
+            }
+
+            /* Page title header & any non-section banners always span full width across both columns */
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page) > :not(section[class*="group-"]) {
+                grid-column: 1 / -1 !important;
+            }
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page) > [class*="head-"] {
+                margin-bottom: 2px !important;
+            }
+
+            /* Tall media-preview sections (e.g. Subtitles preview in Player, Spotlight Board preview in Interface)
+               span multiple rows so compact sibling cards stack cleanly beside them with zero empty voids! */
+            @media (min-width: 981px) {
+                html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page):has(> section[class*="group-"]:nth-of-type(2)) > section[class*="group-"]:first-of-type:has(img) {
+                    grid-column: 1 !important;
+                    grid-row: 2 / span 3 !important;
+                }
+                html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page):has(> section[class*="group-"]:nth-of-type(2)) > section[class*="group-"]:nth-of-type(2):has(img) {
+                    grid-column: 2 !important;
+                    grid-row: 2 / span 2 !important;
+                }
+            }
+
+            /* Keep every section intact inside its Bento column */
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page) > section[class*="group-"] {
+                min-width: 0 !important;
+                width: 100% !important;
+                margin: 0 !important;
+                box-sizing: border-box !important;
+            }
+
+            /* Unified Cinema Glass Card Styling matching Addons & Plugins tabs */
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page) > section[class*="group-"] > [class*="card-"],
+            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="settings-content-"] [class*="page-"]:not(.enhanced-page) > section[class*="group-"] > [class*="list-"] {
+                border-radius: 16px !important;
+                background: rgba(255, 255, 255, 0.036) !important;
+                border: 1px solid rgba(255, 255, 255, 0.075) !important;
+            }
+
+            /* Legacy / fallback sections-container support */
             html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="sections-container"] {
                 padding-left: 36px !important;
                 padding-right: 36px !important;
                 align-items: center !important;
-            }
-
-            html.imberio-route-modal-active[data-imberio-route-modal="settings"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="sections-container"] > * {
-                width: 100% !important;
-                max-width: 720px !important;
-                margin-left: auto !important;
-                margin-right: auto !important;
             }
 
             html.imberio-route-modal-active[data-imberio-route-modal="plugins"]:not(.imberio-rm-finishing) .route-container:last-child:not([${BG_ATTR}="1"]) > .route-content [class*="sections-container"] > * {
