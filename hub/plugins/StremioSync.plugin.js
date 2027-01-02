@@ -2,7 +2,7 @@
  * @name StremioSync
  * @description Watch together, find friends, chat with clickable movie/show embeds, and view shared TVTime calendars over end-to-end encrypted Nostr messages.
  * @updateUrl https://raw.githubusercontent.com/iiMBdr/iMBerio/main/hub/plugins/StremioSync.plugin.js
- * @version 2.3.8
+ * @version 2.3.9
  * @author LogicalKarma & iiMBdr
  * @default true
  * @license AGPL-3.0-or-later
@@ -9210,7 +9210,8 @@ ${SERVERS_CSS}
 .fr-profile-trigger:hover{color:var(--ss-accent-light,#b4a2f8);text-decoration:underline}
 .fr-sub{font-size:11px;color:var(--ss-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .fr-acts{display:flex;align-items:center;gap:5px;flex:none}
-.fr-btn{cursor:pointer;border:none;border-radius:999px;padding:5px 12px;font-size:11.5px;font-weight:700;color:#fff;background:var(--ss-accent,#7b5bf5);transition:opacity .15s}
+.fr-btn{cursor:pointer;border:none;border-radius:999px;padding:5px 12px;font-size:11.5px;font-weight:700;color:#fff;background:var(--ss-accent,#7b5bf5);outline:none;transition:opacity .15s}
+.fr-btn:focus-visible{box-shadow:0 0 0 2px rgba(167,139,250,.75)}
 .fr-btn:hover{opacity:.88}
 .fr-btn:disabled{opacity:.55;cursor:default}
 .fr-btn.ok{background:var(--ss-action,#22b365)}
@@ -9331,18 +9332,21 @@ ${SERVERS_CSS}
 .fr-prof-hit{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:0;border:0;background:none;text-align:left;cursor:pointer;color:inherit;outline:none}
 .fr-prof-hit:hover .fr-av{box-shadow:0 0 0 2px #a78bfa;transform:scale(1.04)}
 .fr-prof-hit:hover .fr-nick{color:#c4b5fd}
-.fr-name-line{display:flex;align-items:baseline;gap:4px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.fr-nick{font-size:13.5px;font-weight:700;color:var(--ss-fg);overflow:hidden;text-overflow:ellipsis;transition:color .15s}
-.fr-user{font-size:11.5px;font-weight:500;color:rgba(255,255,255,.44);flex-shrink:0}
+.fr-name-line{display:flex;align-items:baseline;gap:5px;min-width:0;white-space:nowrap;overflow:hidden}
+.fr-nick{font-size:13.5px;font-weight:700;color:var(--ss-fg);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:color .15s}
+.fr-name-line>.fr-nick{flex:0 0 auto;max-width:100%}
+.fr-user{font-size:11.5px;font-weight:500;color:rgba(255,255,255,.44);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .fr-row.fr-clean .fr-sub{font-size:11px}
 .fr-row.fr-clean .fr-btn.off-inv{background:rgba(255,255,255,.08);color:rgba(255,255,255,.85)}
 .fr-row.fr-clean .fr-btn.off-inv:hover{background:var(--ss-accent);color:#fff;opacity:1}
-.fr-row.fr-clean .fr-btn.menu{width:28px;height:28px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:transparent;color:rgba(255,255,255,.5);letter-spacing:0}
-.fr-row.fr-clean .fr-btn.menu:hover,.fr-row.fr-clean .fr-btn.menu.open{background:rgba(255,255,255,.1);color:#fff}
-.fr-row.fr-clean .fr-btn.menu svg{width:15px;height:15px;display:block;pointer-events:none}
+.fr-row.fr-clean:not(.is-room-row) .fr-acts{gap:0}
+.fr-row.fr-clean:not(.is-room-row) .fr-acts.is-idle-empty{margin-left:-10px;transition:margin-left .16s cubic-bezier(.22,1,.36,1)}
+.fr-row.fr-clean:not(.is-room-row):hover .fr-acts.is-idle-empty,.fr-row.fr-clean:not(.is-room-row):focus-within .fr-acts.is-idle-empty,.fr-row.fr-clean:not(.is-room-row).is-invited .fr-acts.is-idle-empty{margin-left:0}
+.fr-row.fr-clean:not(.is-room-row) .fr-btn.inv-hover{max-width:0;padding-left:0;padding-right:0;opacity:0;overflow:hidden;pointer-events:none;white-space:nowrap;transition:max-width .16s cubic-bezier(.22,1,.36,1),padding .16s cubic-bezier(.22,1,.36,1),opacity .13s ease,margin-left .16s cubic-bezier(.22,1,.36,1),background-color .15s,color .15s}
+.fr-row.fr-clean:not(.is-room-row):hover .fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row):focus-within .fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row).is-invited .fr-btn.inv-hover{max-width:110px;padding-left:14px;padding-right:14px;opacity:1;pointer-events:auto}
+.fr-row.fr-clean:not(.is-room-row):hover .ss-chat-unread-dot+.fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row):focus-within .ss-chat-unread-dot+.fr-btn.inv-hover,.fr-row.fr-clean:not(.is-room-row).is-invited .ss-chat-unread-dot+.fr-btn.inv-hover{margin-left:8px}
 @keyframes frDdIn{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
-.fr-dd-pill{position:absolute;right:6px;top:calc(100% + 5px);z-index:40;width:214px;padding:6px;border-radius:20px;background:#1b1834;border:1px solid rgba(167,139,250,.22);box-shadow:0 18px 44px rgba(0,0,0,.78);display:flex;flex-direction:column;gap:3px;animation:frDdIn 130ms cubic-bezier(.16,1,.3,1)}
-.fr-dd-pill.up{top:auto;bottom:calc(100% + 5px)}
+.fr-dd-pill{position:fixed;z-index:2147483004;width:214px;padding:6px;border-radius:20px;background:#1b1834;border:1px solid rgba(167,139,250,.22);box-shadow:0 18px 44px rgba(0,0,0,.78);display:flex;flex-direction:column;gap:3px;animation:frDdIn 130ms cubic-bezier(.16,1,.3,1)}
 .fr-dd-item{display:flex;align-items:center;gap:9px;width:100%;padding:8px 13px;border:0;border-radius:999px;background:transparent;color:rgba(255,255,255,.88);font-size:12px;font-weight:600;cursor:pointer;text-align:left;transition:background-color .13s,color .13s;outline:none}
 .fr-dd-item:hover{background:rgba(139,92,246,.26);color:#fff}
 .fr-dd-item.danger{color:#fda4af}
@@ -9465,7 +9469,7 @@ ${SERVERS_CSS}
 .fr-dm-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.08)}
 .fr-dm-bar i{display:block;width:100%;height:100%;background:linear-gradient(90deg,#7b5bf5,#c4b5fd);transform-origin:left center;transform:scaleX(1);will-change:transform}
 `;
-    let root, pill, panel, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
+    let root, pill, panel, frCtxMenu, toasts, frPopups, uiBuilt = false, lastView = "", createModeMenuOpen = false;
     let chatForceScrollBottom = false, chatAutoFocusPending = false, chatClearConfirmPub = "", chatClearConfirmTimer = 0;
     const Friends = (function() {
       const KIND = 20692;
@@ -9498,6 +9502,7 @@ ${SERVERS_CSS}
       const pendingInvitePubs = new Set();
       const pendingCalendar = new Map(); // request id -> { pub, parts, total, encoding, timer }
       let openFriendMenuPub = null;
+      let openFriendMenuPos = null;
       const pendingStoredCal = new Map(); // subId -> { pub, bestEv, bestAt, doneCount, total, timer }
       const batchCalSeen = new Map(); // pub -> newest created_at processed by background prefetch
       let batchCalSub = "";
@@ -10606,17 +10611,66 @@ ${SERVERS_CSS}
         render();
       }
 
+      function renderFriendCtxMenu() {
+        if (!frCtxMenu) return;
+        if (!openFriendMenuPub || !S.open) {
+          if (frCtxMenu.innerHTML) frCtxMenu.innerHTML = "";
+          return;
+        }
+        const f = settings.friends.find((x) => x.pub === openFriendMenuPub && x.status === "friend");
+        if (!f) {
+          openFriendMenuPub = null;
+          openFriendMenuPos = null;
+          if (frCtxMenu.innerHTML) frCtxMenu.innerHTML = "";
+          return;
+        }
+        const CAL_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`;
+        const CHAT_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+        const INV_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>`;
+        const TRASH_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`;
+        frCtxMenu.innerHTML = `<div class="fr-dd-pill" role="menu">
+          <button type="button" class="fr-dd-item" data-a="friendcalendar" data-pub="${esc(f.pub)}">${CAL_IC}<span>View Stats &amp; Calendar</span></button>
+          <button type="button" class="fr-dd-item" data-a="openchat" data-pub="${esc(f.pub)}">${CHAT_IC}<span>Open Chat</span></button>
+          <button type="button" class="fr-dd-item" data-a="invitefriend" data-pub="${esc(f.pub)}">${INV_IC}<span>Invite to Watch Party</span></button>
+          <button type="button" class="fr-dd-item danger" data-a="removefriend" data-pub="${esc(f.pub)}">${TRASH_IC}<span>Remove Friend</span></button>
+        </div>`;
+        const menu = frCtxMenu.firstElementChild;
+        if (!menu) return;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const mw = menu.offsetWidth || 214;
+        const mh = menu.offsetHeight || 164;
+        let x = openFriendMenuPos ? openFriendMenuPos.x : Math.round(vw / 2 - mw / 2);
+        let y = openFriendMenuPos ? openFriendMenuPos.y : Math.round(vh / 2 - mh / 2);
+        if (x + mw + 10 > vw) x = Math.max(10, x - mw);
+        if (y + mh + 10 > vh) y = Math.max(10, y - mh);
+        x = Math.max(10, Math.min(vw - mw - 10, x));
+        y = Math.max(10, Math.min(vh - mh - 10, y));
+        menu.style.left = x + "px";
+        menu.style.top = y + "px";
+      }
+
+      function openFriendMenu(pub, x, y) {
+        if (!pub) return;
+        openFriendMenuPub = pub;
+        openFriendMenuPos = typeof x === "number" && typeof y === "number" ? { x, y } : null;
+        renderFriendCtxMenu();
+        render();
+      }
+
       function toggleFriendMenu(pub) {
         openFriendMenuPub = openFriendMenuPub === pub ? null : pub;
-        lastView = "";
+        openFriendMenuPos = null;
+        renderFriendCtxMenu();
         render();
       }
 
       function closeFriendMenu(silent) {
         if (!openFriendMenuPub) return false;
         openFriendMenuPub = null;
+        openFriendMenuPos = null;
+        renderFriendCtxMenu();
         if (!silent) {
-          lastView = "";
           render();
         }
         return true;
@@ -11653,11 +11707,21 @@ ${SERVERS_CSS}
         return reqs + incomingInvites.size;
       }
 
+      function sameNameAndUser(rawNick, rawUser) {
+        const aRaw = String(rawNick || "").trim().toLowerCase();
+        const bRaw = String(rawUser || "").trim().toLowerCase();
+        if (!aRaw || !bRaw) return false;
+        if (aRaw === bRaw) return true;
+        const a = aRaw.replace(/[^a-z0-9]/g, "");
+        const b = bRaw.replace(/[^a-z0-9]/g, "");
+        return !!(a && b && a === b);
+      }
+
       function displayLabel(f) {
         const live = f && f.pub ? online.get(f.pub) : null;
         const rawNick = String((live && live.name) || f.name || "").replace(/^@+/, "").trim();
         const rawUser = String((live && live.username) || f.username || "").replace(/^@+/, "").trim();
-        if (rawUser && rawNick && rawNick.toLowerCase() !== rawUser.toLowerCase()) {
+        if (rawUser && rawNick && !sameNameAndUser(rawNick, rawUser)) {
           return rawNick + " (@" + rawUser + ")";
         }
         return rawNick || (rawUser ? "@" + rawUser : shortId(f.pub));
@@ -11668,7 +11732,7 @@ ${SERVERS_CSS}
         const rawNick = String((live && live.name) || f.name || "").replace(/^@+/, "").trim();
         const rawUser = String((live && live.username) || f.username || "").replace(/^@+/, "").trim();
         const nick = rawNick || rawUser || shortId(f.pub);
-        if (rawUser) {
+        if (rawUser && rawNick && !sameNameAndUser(rawNick, rawUser)) {
           return `<span class="fr-name-line"><span class="fr-nick">${esc(nick)}</span><span class="fr-user">(@${esc(rawUser)})</span></span>`;
         }
         return `<span class="fr-name-line"><span class="fr-nick">${esc(nick)}</span></span>`;
@@ -12246,11 +12310,7 @@ ${SERVERS_CSS}
         }
 
         if (accepted.length) {
-          const DOTS_V = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
-          const CHAT_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
-          const CAL_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`;
-          const TRASH_IC = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`;
-          const renderRow = (f, openUp) => {
+          const renderRow = (f) => {
             const st = statusOf(f.pub);
             const recentlyInvited = Date.now() - (invitedAt.get(f.pub) || 0) < 4e3;
             const topSub = st.online ? (st.inRoom ? "In a Watch Room" : st.watching ? "Watching now" : "Active now") : "Offline";
@@ -12258,30 +12318,31 @@ ${SERVERS_CSS}
             const invCls = recentlyInvited ? " ok" : (!st.online && !compactForRoom ? " off-inv" : "");
             const unreadDm = unreadChatFor(f.pub);
             const watchCard = st.online && st.watching ? friendWatchCardHTML(st) : "";
-            return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}${watchCard ? " has-watch" : ""}">
+            const rowAction = compactForRoom ? "friendcalendar" : "openchat";
+            const rowAria = compactForRoom ? `View ${displayLabel(f)} profile` : `Chat with ${displayLabel(f)}`;
+            const rowTitle = compactForRoom ? "" : ` title="Click to chat · Right-click for options"`;
+            const actsCls = compactForRoom ? "fr-acts" : `fr-acts${unreadDm > 0 ? "" : " is-idle-empty"}`;
+            return `<div class="fr-row fr-clean${compactForRoom ? " is-room-row" : ""}${st.online ? "" : " is-offline"}${menuOpen ? " menu-open" : ""}${recentlyInvited ? " is-invited" : ""}${watchCard ? " has-watch" : ""}"${compactForRoom ? "" : ` data-friend-pub="${esc(f.pub)}"`}>
               <div class="fr-row-top">
-                <button type="button" class="fr-prof-hit" data-a="friendcalendar" data-pub="${esc(f.pub)}" aria-label="View ${esc(displayLabel(f))} profile">
+                <button type="button" class="fr-prof-hit" data-a="${rowAction}" data-pub="${esc(f.pub)}" aria-label="${esc(rowAria)}"${rowTitle}>
                   <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st ${st.watching ? "watch" : "on"}"></span>` : ""}</span>
                   <span class="fr-info">${displayLabelHTML(f)}<div class="fr-sub">${esc(topSub)}</div></span>
                 </button>
-                <div class="fr-acts">${compactForRoom ? "" : `<button type="button" class="fr-btn chat-ic" data-a="openchat" data-pub="${esc(f.pub)}" title="Chat with ${esc(displayLabel(f))}" aria-label="Chat with ${esc(displayLabel(f))}">${CHAT_IC}${unreadDm > 0 ? `<span class="fr-chat-dot"></span>` : ""}</button>`}<button class="fr-btn${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button>${compactForRoom ? "" : `<button type="button" class="fr-btn menu${menuOpen ? " open" : ""}" data-a="friendmenu" data-pub="${esc(f.pub)}" aria-label="More options">${DOTS_V}</button>`}</div>
+                <div class="${actsCls}">${!compactForRoom && unreadDm > 0 ? `<span class="ss-chat-unread-dot" title="${unreadDm} unread message${unreadDm > 1 ? "s" : ""}"></span>` : ""}<button class="fr-btn${compactForRoom ? "" : " inv-hover"}${invCls}" data-a="invitefriend" data-pub="${esc(f.pub)}"${recentlyInvited ? " disabled" : ""}>${recentlyInvited ? "Invited ✓" : "Invite"}</button></div>
               </div>
               ${watchCard}
-              ${menuOpen ? `<div class="fr-dd-pill${openUp ? " up" : ""}" role="menu"><button type="button" class="fr-dd-item" data-a="friendcalendar" data-pub="${esc(f.pub)}">${CAL_IC}<span>View Stats &amp; Calendar</span></button><button type="button" class="fr-dd-item danger" data-a="removefriend" data-pub="${esc(f.pub)}">${TRASH_IC}<span>Remove Friend</span></button></div>` : ""}
             </div>`;
           };
           if (compactForRoom) {
-            out += `<div class="fr-list" style="gap:4px">` + accepted.map((f) => renderRow(f, false)).join("") + `</div>`;
+            out += `<div class="fr-list" style="gap:4px">` + accepted.map((f) => renderRow(f)).join("") + `</div>`;
           } else {
             const onlineFriends = accepted.filter((f) => statusOf(f.pub).online);
             const offlineFriends = accepted.filter((f) => !statusOf(f.pub).online);
-            const lastPub = (offlineFriends.length ? offlineFriends[offlineFriends.length - 1] : onlineFriends[onlineFriends.length - 1])?.pub || "";
-            const shouldFlipLast = outgoing.length === 0;
             if (onlineFriends.length) {
-              out += `<div class="fr-grp-hd online">Online — ${onlineFriends.length}</div><div class="fr-list" style="gap:3px">` + onlineFriends.map((f) => renderRow(f, shouldFlipLast && f.pub === lastPub)).join("") + `</div>`;
+              out += `<div class="fr-grp-hd online">Online — ${onlineFriends.length}</div><div class="fr-list" style="gap:3px">` + onlineFriends.map((f) => renderRow(f)).join("") + `</div>`;
             }
             if (offlineFriends.length) {
-              out += `<div class="fr-grp-hd">Offline — ${offlineFriends.length}</div><div class="fr-list" style="gap:3px">` + offlineFriends.map((f) => renderRow(f, shouldFlipLast && f.pub === lastPub)).join("") + `</div>`;
+              out += `<div class="fr-grp-hd">Offline — ${offlineFriends.length}</div><div class="fr-list" style="gap:3px">` + offlineFriends.map((f) => renderRow(f)).join("") + `</div>`;
             }
           }
         } else {
@@ -12492,7 +12553,7 @@ ${SERVERS_CSS}
               } else {
                 prev = (last.fromMe ? "You: " : "") + (last.text || "");
               }
-              return `<div class="fr-row fr-clean">
+              return `<div class="fr-row fr-clean${openFriendMenuPub === f.pub ? " menu-open" : ""}" data-friend-pub="${esc(f.pub)}">
                 <div class="fr-row-top">
                   <button type="button" class="fr-prof-hit" data-a="openchat" data-pub="${esc(f.pub)}">
                     <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
@@ -12510,7 +12571,7 @@ ${SERVERS_CSS}
           out += `<div class="fr-grp-hd" style="margin-top:${withMsgs.length ? "14px" : "4px"}">Start a Chat</div><div class="fr-list" style="gap:3px">` +
             withoutMsgs.map((f) => {
               const st = statusOf(f.pub);
-              return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}">
+              return `<div class="fr-row fr-clean${st.online ? "" : " is-offline"}${openFriendMenuPub === f.pub ? " menu-open" : ""}" data-friend-pub="${esc(f.pub)}">
                 <div class="fr-row-top">
                   <button type="button" class="fr-prof-hit" data-a="openchat" data-pub="${esc(f.pub)}">
                     <span class="fr-av" style="background:${colorFor(f.pub)}33;color:${colorFor(f.pub)}">${esc((f.name || f.username || "?")[0].toUpperCase())}<img src="${esc(pictureFor(f.avatar))}" alt="">${st.online ? `<span class="fr-st on"></span>` : ""}</span>
@@ -12582,8 +12643,10 @@ ${SERVERS_CSS}
         publishProfile,
         pickAvatar,
         resetAvatar,
+        openFriendMenu,
         toggleFriendMenu,
         closeFriendMenu,
+        renderFriendCtxMenu,
         searchUsers,
         addFriendByPub,
         acceptFriend,
@@ -12840,9 +12903,17 @@ ${SERVERS_CSS}
       document.documentElement.appendChild(host);
       root = host.attachShadow({ mode: "open" });
       host.addEventListener("mousedown", (e) => e.stopPropagation());
-      root.innerHTML = `<style>${CSS}</style><div class="pill" id="pill" hidden><span class="dot" id="pdot"></span><span id="plabel">Watch together</span><span class="pace" id="ppace" hidden>0.0s</span></div><div class="panel" id="panel" hidden></div><div class="toasts" id="toasts"></div><div class="fr-popups" id="frPopups"></div><div class="wait" id="wait" role="status" aria-live="polite" hidden></div><div class="cover" id="cover" hidden><div class="cover-card" role="status" aria-live="polite"><div class="cover-spin" aria-hidden="true"></div><div class="cover-title"></div><div class="cover-sub"></div><button class="btn ghost" data-a="showsources">Show sources</button></div></div>`;
+      root.innerHTML = `<style>${CSS}</style><div class="pill" id="pill" hidden><span class="dot" id="pdot"></span><span id="plabel">Watch together</span><span class="pace" id="ppace" hidden>0.0s</span></div><div class="panel" id="panel" hidden></div><div id="frCtxMenu"></div><div class="toasts" id="toasts"></div><div class="fr-popups" id="frPopups"></div><div class="wait" id="wait" role="status" aria-live="polite" hidden></div><div class="cover" id="cover" hidden><div class="cover-card" role="status" aria-live="polite"><div class="cover-spin" aria-hidden="true"></div><div class="cover-title"></div><div class="cover-sub"></div><button class="btn ghost" data-a="showsources">Show sources</button></div></div>`;
       pill = root.getElementById("pill");
       panel = root.getElementById("panel");
+      frCtxMenu = root.getElementById("frCtxMenu");
+      panel.addEventListener("scroll", () => Friends.closeFriendMenu(), { passive: true });
+      onGlobal(window, "keydown", (e) => {
+        if (alive && e.key === "Escape" && Friends.closeFriendMenu()) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true);
       panel.addEventListener("animationend", (e) => {
         if (e.target === panel) panel.classList.remove("opening");
       });
@@ -14275,6 +14346,7 @@ ${SERVERS_CSS}
         return el ? el.value.trim() : "";
       };
       if (t.dataset.tab) {
+        Friends.closeFriendMenu(true);
         settings.tab = t.dataset.tab;
         save();
         lastView = "";
@@ -14499,9 +14571,11 @@ ${SERVERS_CSS}
           if (t.dataset.pub) Friends.removeFriend(t.dataset.pub);
           break;
         case "invitefriend":
+          Friends.closeFriendMenu(true);
           if (t.dataset.pub) Friends.inviteFriend(t.dataset.pub);
           break;
         case "openchat":
+          Friends.closeFriendMenu(true);
           if (t.dataset.pub) Friends.openChatWith(t.dataset.pub);
           break;
         case "openchatpop":
@@ -14766,6 +14840,16 @@ ${SERVERS_CSS}
       })).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
       refreshAvatarUI();
       root.addEventListener("click", onClick);
+      root.addEventListener("contextmenu", (e) => {
+        const row = e.target && e.target.closest ? e.target.closest(".fr-row.fr-clean[data-friend-pub]") : null;
+        if (!row) {
+          Friends.closeFriendMenu();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        Friends.openFriendMenu(row.dataset.friendPub, e.clientX, e.clientY);
+      });
       root.addEventListener("error", (e) => {
         if (e.target && e.target.classList && e.target.classList.contains("fr-watch-poster")) {
           e.target.style.display = "none";
